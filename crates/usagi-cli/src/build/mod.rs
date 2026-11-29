@@ -338,6 +338,28 @@ pub fn run(options: &Options) -> Result<bool, String> {
     }
     reporter.compile_started();
 
+    // With `--dumpint`, a package that changed has its localization exported
+    // as soon as it's compiled, while UCC compiles the rest: leaving one of
+    // the `jobs` for UCC until it's done.
+    let changed: Vec<&str> = to_compile
+        .iter()
+        .filter(|p| p.status == Status::Changed)
+        .map(|p| p.name.as_str())
+        .collect();
+    let ucc = ucc::Ucc::find(&target.sys_dir, &options.wine)?;
+    let mut exports = None;
+    if target.dumpint && !changed.is_empty() {
+        let ticker = reporter.dumpint_started(changed.len());
+        let exporter = ucc.exporter(
+            &changed,
+            &target.ucc_args,
+            options.jobs,
+            options.jobs.saturating_sub(1),
+            ticker.clone(),
+        )?;
+        exports = Some((exporter, ticker));
+    }
+
     // Remove the packages being rebuilt, so UCC compiles them.
     let sys_dir = target.sys_dir.clone();
     for package in &to_compile {
@@ -349,7 +371,6 @@ pub fn run(options: &Options) -> Result<bool, String> {
         }
     }
 
-    let ucc = ucc::Ucc::find(&sys_dir, &options.wine)?;
     let mut make_args = vec!["Editor.MakeCommandlet".to_string()];
     make_args.extend(target.ucc_args.iter().cloned());
     if options.debug {
@@ -357,43 +378,71 @@ pub fn run(options: &Options) -> Result<bool, String> {
     }
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
     let mut rewriter = diagnostic::Rewriter::new(packages.iter().flat_map(|p| &p.files), cwd);
+    // UCC saves each package before its heading for the next one.
+    let mut compiling: Option<String> = None;
+    let mut export_compiled = |package: Option<String>| {
+        let (Some((exporter, _)), Some(package)) = (&mut exports, package) else {
+            return;
+        };
+        let changed = changed.iter().find(|c| c.eq_ignore_ascii_case(&package));
+        if let Some(&name) = changed
+            && find_ci(&sys_dir, &format!("{}.u", name)).is_some()
+        {
+            exporter.push(name);
+        }
+    };
     let status = ucc.run_streaming(&make_args, &mut |line| {
+        if let Some(package) = progress::heading(line) {
+            export_compiled(compiling.replace(package.to_string()));
+        }
         if !diagnostic::is_ignored(line) {
             reporter.ucc_line(&rewriter.rewrite(line))
         }
     })?;
+    export_compiled(compiling.take());
 
-    // Dumping localization overwrites UCC.log, which editors read for errors.
+    // Exports write their own logs (`-LOG=`), not UCC.log, but in case one
+    // does: editors read errors from it.
     let log_path = find_ci(&sys_dir, "UCC.log");
     let log = log_path.as_ref().and_then(|p| fs::read(p).ok());
 
-    let mut compiled = Vec::new();
-    for package in &to_compile {
-        if let Some(path) = find_ci(&sys_dir, &format!("{}.u", package.name)) {
-            move_to(&path, target.out_dir.as_deref())?;
-            compiled.push(*package);
-        }
-    }
+    let compiled: Vec<&Package> = to_compile
+        .iter()
+        .copied()
+        .filter(|p| find_ci(&sys_dir, &format!("{}.u", p.name)).is_some())
+        .collect();
     reporter.compile_finished(&compiled);
 
-    if target.dumpint {
-        let changed: Vec<&str> = compiled
-            .iter()
-            .filter(|p| p.status == Status::Changed)
-            .map(|p| p.name.as_str())
-            .collect();
-        if !changed.is_empty() {
-            let ticker = reporter.dumpint_started(changed.len());
-            let results = ucc.dumpint(&changed, &target.ucc_args, options.jobs, &ticker)?;
-            reporter.dumpint_finished(&results);
+    if let Some((mut exporter, ticker)) = exports {
+        // Any whose heading wasn't seen.
+        let mut exported = 0;
+        for package in compiled.iter().filter(|p| p.status == Status::Changed) {
+            exporter.push(&package.name);
+            exported += 1;
         }
-        for package in &to_compile {
-            if let Some(path) = find_ci(&sys_dir, &format!("{}.int", package.name)) {
-                move_to(&path, target.out_dir.as_deref())?;
-            }
+        ticker.set_length(exported);
+        exporter.set_limit(options.jobs);
+        let results = exporter.finish();
+        if !results.is_empty() {
+            reporter.dumpint_finished(&results);
         }
         if let (Some(path), Some(log)) = (&log_path, &log) {
             fs::write(path, log).map_err(|e| format!("{}: {}", path.display(), e))?;
+        }
+    }
+
+    // Only once every export is done, as one may still be reading a package.
+    let extensions: &[&str] = if target.dumpint {
+        &["u", "int"]
+    } else {
+        &["u"]
+    };
+    for package in &compiled {
+        for extension in extensions {
+            let file_name = format!("{}.{}", package.name, extension);
+            if let Some(path) = find_ci(&sys_dir, &file_name) {
+                move_to(&path, target.out_dir.as_deref())?;
+            }
         }
     }
 

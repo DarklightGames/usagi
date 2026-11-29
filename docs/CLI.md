@@ -87,7 +87,11 @@ A file's package is the folder that holds its `Classes` folder
 a class of any package.
 
 The index is also built when a lint that looks at other classes is selected
-(`C017 undeclared-default-property`, `S018 non-exhaustive-switch`, `S019 could-be-static`). Those lints are **opt-in**: only a
+(`C017 undeclared-default-property`, `C018 actor-reference-in-object`,
+`C019 unassigned-object-local`, `C020 unassigned-bool-condition`,
+`S018 non-exhaustive-switch`, `S019 could-be-static`,
+`S020 unassigned-out-argument`). Those lints are **opt-in**, as is
+`S022 unchecked-spawn`, which needs no project: only a
 selector that names one, by its code or its name, selects it, so `ALL`, `C` and
 `correctness` don't. Select one with `--select C017` or `--extend-select C017`,
 or `extend-select = ["C017"]` in `usagi.toml` (also in a `lint.per-path` entry).
@@ -266,17 +270,27 @@ A build does the following:
 8. Removes the out-of-date packages and runs UCC. UCC's progress messages
    are hidden unless `--verbose` is given; on a terminal, they drive the
    progress bars (see [Output](#output)).
-9. With a mod, moves the compiled packages to `<root>/<Mod>/System`.
-10. With `--dumpint`, exports the localization (`.int` files) of the
-    packages whose sources changed. The exports run in parallel; their
-    output is shown only for the ones that fail, or with `--verbose`. An
+9. With `--dumpint`, exports the localization (`.int` files) of the
+    packages whose sources changed, each as soon as UCC has compiled it
+    (when UCC logs the heading of the next package, or exits), while UCC
+    compiles the rest. One fewer export than `--jobs` runs at once while
+    UCC is running, leaving it a job, and up to `--jobs` once it's done; with
+    `--jobs 1`, they wait for UCC. Each export writes its own log
+    (`-LOG=usagi-dumpint-<Package>.log` in `System/`, removed afterwards), so
+    that `System/UCC.log` stays the build's. Their output is shown only for
+    the ones that fail, or with `--verbose`, after the compile. An
     export succeeds when UCC reports no errors (a package with no localizable
-    strings gets no `.int` file, which isn't an error), except one: DumpInt treats its own name on the command line as a package
-    to export, so it always reports `No packages found matching
-    Editor.DumpIntCommandlet!`. That error is ignored and not shown. With a
+    strings gets no `.int` file, which isn't an error), except those for
+    the words of its own command line: DumpInt treats each as a package to
+    export, so it always reports `No packages found matching
+    Editor.DumpIntCommandlet!`, and the same for `-ini=...` (without a mod)
+    and `-LOG=...`; it skips only `-mod=`. Those errors are ignored and not
+    shown. With a
     mod, the `.int` files are moved to `<root>/<Mod>/System`.
-    `System/UCC.log` is restored to the log of the build, for editors that
-    read errors from it.
+    `System/UCC.log` is restored to the log of the build in any case, for
+    editors that read errors from it.
+10. With a mod, moves the compiled packages to `<root>/<Mod>/System`, once
+    every export is done.
 11. Records each compiled package's sources in `.usagi-build.toml`, in the
     mod folder or the game directory. A package that failed to compile isn't
     recorded, so it's rebuilt next time.
@@ -391,7 +405,8 @@ On a terminal, or with `--progress always`, it shows live progress instead:
   `Compiling` and `Importing Defaults for` messages.
 - The next few packages are listed as waiting, and a bar shows the whole
   build's progress through parsing and compiling.
-- Exporting localization has a bar of the packages exported.
+- Exporting localization has a bar of the packages exported, below the
+  waiting list, from when UCC starts: exports run while it compiles.
 - A finished step stays as a line: `✓` with its time and any warnings, or
   `✗` with its errors. A package that UCC didn't get to is `not compiled`.
 - UCC's errors and warnings are collected and printed at the end, under the
