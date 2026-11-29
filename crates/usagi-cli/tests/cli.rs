@@ -1246,18 +1246,26 @@ fn format_config() {
 /// and new ones are written to `System/`; with `-ini=`, the packages are that
 /// INI's `EditPackages`, all in `System/`. `dumpint` writes the package's
 /// `.int` (unless a source mentions `NoStrings`: one with no localizable
-/// strings gets none), and fails with the error that the real DumpInt reports for its own
-/// name. Both overwrite `UCC.log`.
+/// strings gets none), and fails with the errors that the real DumpInt reports for its own
+/// name, `-ini=` and `-LOG=`. Both overwrite `UCC.log`, or the log `-LOG=` names. If `wait-for`
+/// names a package (in `System/`), the make waits for that package's `.int`
+/// before compiling a package after it, for a few seconds at most, and logs
+/// `exported early` if it came: proof that exports overlap the compile.
 #[cfg(unix)]
 const FAKE_UCC: &str = r#"cmd=$1
 shift
 mod=
 ini=
 pkg=
+log=UCC.log
+# DumpInt skips only `-auto` and `-mod=`: every other word is a package
+# to it, its own name included (see UDumpIntCommandlet.cpp).
+unmatched="$cmd"
 for a in "$@"; do
   case "$a" in
     -mod=*) mod=${a#-mod=} ;;
-    -ini=*) ini=${a#-ini=} ;;
+    -ini=*) ini=${a#-ini=}; unmatched="$unmatched $a" ;;
+    -LOG=*) log=${a#-LOG=}; unmatched="$unmatched $a" ;;
     -debug) ;;
     *) pkg=$a ;;
   esac
@@ -1271,9 +1279,16 @@ if [ "$cmd" = Editor.MakeCommandlet ]; then
     list=$(sed -n 's/^EditPackages=//p' $ini | tr -d '\r')
     out=.
   fi
+  wait=$(cat wait-for 2>/dev/null)
   for p in $list; do
     printf -- '--------------------%s - Release--------------------\r\n' "$p"
     [ -f $out/$p.u ] && continue
+    if [ -n "$wait" ] && [ "$wait" != "$p" ] && [ -f $wait.u ]; then
+      i=0
+      while [ ! -f $wait.int ] && [ $i -lt 40 ]; do sleep 0.05; i=$((i + 1)); done
+      [ -f $wait.int ] && echo "exported early"
+      wait=
+    fi
     echo "Analyzing..."
     for f in ../$p/Classes/*.uc; do echo "Parsing $(basename "$f" .uc)"; done
     for f in ../$p/Classes/*.uc; do echo "Compiling $(basename "$f" .uc)"; done
@@ -1295,10 +1310,14 @@ if [ "$cmd" = Editor.MakeCommandlet ]; then
   echo make > UCC.log
 else
   p=${pkg%.u}
-  echo "No packages found matching Editor.DumpIntCommandlet!"
+  errors=0
+  for w in $unmatched; do
+    echo "No packages found matching $w!"
+    errors=$((errors + 1))
+  done
   grep -q NoStrings ../$p/Classes/*.uc || echo "[Public]" > $p.int
-  echo "Failure - 1 error(s), 0 warning(s)"
-  echo dumpint > UCC.log
+  echo "Failure - $errors error(s), 0 warning(s)"
+  echo dumpint > $log
   exit 1
 fi
 "#;
@@ -1542,6 +1561,24 @@ fn build_live_progress_collects_errors() {
     assert!(out.contains("x Checked sources"), "{}", out);
     assert!(out.contains("1 of 4 files didn't parse"), "{}", out);
     assert!(out.contains("1 file didn't parse"), "{}", out);
+}
+
+#[cfg(unix)]
+#[test]
+fn build_live_progress_exports_while_compiling() {
+    let dir = game();
+    let root = dir.path();
+    fs::write(root.join("System/wait-for"), "A").unwrap();
+    let (code, out) = build_live(root, &["--dumpint", "-j", "2"], "C");
+    assert_eq!(code, 0, "{}", out);
+    assert!(out.contains("Exporting localization"), "{}", out);
+    assert!(out.contains("+ Localization"), "{}", out);
+    assert!(out.contains("3 packages"), "{}", out);
+    // Each package's row is printed once, whatever order the bars finish in.
+    for package in ["+ A ", "+ B ", "+ C "] {
+        assert_eq!(out.matches(package).count(), 1, "{}\n{}", package, out);
+    }
+    assert!(out.contains("Build succeeded"), "{}", out);
 }
 
 #[cfg(unix)]
@@ -1833,6 +1870,47 @@ fn dumpint_without_localizable_strings_is_not_an_error() {
     assert!(!out.contains("no C.int was written"), "{}", out);
     assert!(root.join("System/A.int").is_file());
     assert!(!root.join("System/C.int").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn dumpint_exports_packages_while_the_rest_compile() {
+    let dir = game();
+    let root = dir.path();
+    // The fake make waits for A's `.int` before compiling B.
+    fs::write(root.join("System/wait-for"), "A").unwrap();
+    let (code, out) = build(root, &["--dumpint", "-j", "2"]);
+    assert_eq!(code, 0, "{}", out);
+    assert!(out.contains("exported early"), "{}", out);
+    assert!(
+        out.contains("Exported localization: 3 succeeded"),
+        "{}",
+        out
+    );
+    for file in ["A.u", "B.u", "C.u", "A.int", "B.int", "C.int"] {
+        assert!(root.join("Mod/System").join(file).is_file(), "{}", file);
+    }
+    // Each export has its own log, removed after; UCC.log is the make's.
+    let logs: Vec<_> = fs::read_dir(root.join("System"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.ends_with(".log"))
+        .collect();
+    assert_eq!(logs, ["UCC.log"]);
+    assert_eq!(
+        fs::read_to_string(root.join("System/UCC.log")).unwrap(),
+        "make\n"
+    );
+
+    // With one job, UCC has it until it's done.
+    let (code, out) = build(root, &["--clean", "-j", "1"]);
+    assert_eq!(code, 0, "{}", out);
+    assert!(!out.contains("exported early"), "{}", out);
+    assert!(
+        out.contains("Exported localization: 3 succeeded"),
+        "{}",
+        out
+    );
 }
 
 #[cfg(unix)]

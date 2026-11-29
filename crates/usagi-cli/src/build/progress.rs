@@ -21,10 +21,17 @@ use super::{Package, print_header};
 use crate::cli::ProgressChoice;
 
 /// Ticks a progress bar from any thread, if there is one.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Ticker(Option<ProgressBar>);
 
 impl Ticker {
+    /// Sets how many ticks the bar counts to.
+    pub fn set_length(&self, len: usize) {
+        if let Some(bar) = &self.0 {
+            bar.set_length(len as u64);
+        }
+    }
+
     pub fn tick(&self) {
         if let Some(bar) = &self.0 {
             bar.inc(1);
@@ -48,6 +55,8 @@ pub trait Reporter {
     fn ucc_line(&mut self, line: &str);
     /// After UCC exits, with the packages it compiled.
     fn compile_finished(&mut self, _compiled: &[&Package]) {}
+    /// Just after [`Reporter::compile_started`], when localization will be
+    /// exported, for up to `packages`: each as soon as it's compiled.
     fn dumpint_started(&mut self, _packages: usize) -> Ticker {
         Ticker::default()
     }
@@ -319,10 +328,12 @@ struct Live {
     count_width: usize,
     rows: Vec<Row>,
     current: Option<usize>,
-    /// The step in progress: checking, a package, or localization.
+    /// The step in progress: checking, or a package.
     active: Option<ProgressBar>,
     /// The packages waiting to be compiled.
     waiting: Option<ProgressBar>,
+    /// Localization being exported, while packages compile and after.
+    exports: Option<ProgressBar>,
     overall: Option<ProgressBar>,
     /// UCC's errors and warnings before any package's heading.
     diagnostics: Vec<String>,
@@ -345,6 +356,7 @@ impl Live {
             current: None,
             active: None,
             waiting: None,
+            exports: None,
             overall: None,
             diagnostics: Vec::new(),
             other: Vec::new(),
@@ -367,7 +379,8 @@ impl Live {
     /// A new animated bar for the step in progress, above the waiting list.
     fn start_active(&mut self, template: &str, len: u64) -> ProgressBar {
         let bar = ProgressBar::new(len).with_style(self.style(template));
-        let bar = match self.waiting.as_ref().or(self.overall.as_ref()) {
+        let below = self.waiting.as_ref().or(self.exports.as_ref());
+        let bar = match below.or(self.overall.as_ref()) {
             Some(below) => self.multi.insert_before(below, bar),
             None => self.multi.add(bar),
         };
@@ -537,10 +550,13 @@ impl Live {
 
     /// Clears the bars still showing.
     fn clear(&mut self) {
-        for bar in [self.active.take(), self.waiting.take(), self.overall.take()]
-            .into_iter()
-            .flatten()
-        {
+        let bars = [
+            self.active.take(),
+            self.waiting.take(),
+            self.exports.take(),
+            self.overall.take(),
+        ];
+        for bar in bars.into_iter().flatten() {
             bar.finish_and_clear();
             self.multi.remove(&bar);
         }
@@ -801,17 +817,27 @@ impl Reporter for Live {
             " {{spinner:.cyan}} {{prefix:.bold}}\n   {{bar:{}.cyan/dim}} {{pos:>3}}/{{len}} packages",
             BAR_WIDTH
         );
-        let bar = self.start_active(&template, packages as u64);
+        // Below the waiting list, above the overall bar.
+        let bar = ProgressBar::new(packages as u64).with_style(self.style(&template));
+        let bar = match &self.overall {
+            Some(overall) => self.multi.insert_before(overall, bar),
+            None => self.multi.add(bar),
+        };
+        bar.enable_steady_tick(TICK);
         bar.set_prefix("Exporting localization");
+        self.exports = Some(bar.clone());
         Ticker(Some(bar))
     }
 
     fn dumpint_finished(&mut self, results: &[DumpResult]) {
-        let elapsed = self
-            .active
-            .as_ref()
-            .map(|b| b.elapsed())
-            .unwrap_or_default();
+        let elapsed = match self.exports.take() {
+            Some(bar) => {
+                bar.finish_and_clear();
+                self.multi.remove(&bar);
+                bar.elapsed()
+            }
+            None => Duration::default(),
+        };
         let failed: Vec<&str> = results
             .iter()
             .filter(|r| !r.ok)
@@ -842,7 +868,7 @@ impl Reporter for Live {
                 w = self.width
             )
         };
-        self.end_active(line);
+        self.println(line);
         self.dumpint_failures
             .extend(results.iter().filter(|r| !r.ok).cloned());
     }
