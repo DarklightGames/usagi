@@ -114,6 +114,9 @@ pub struct FileReport {
     pub fixed: usize,
     /// The file's symbol table, when asked for (`CheckOptions::project`).
     pub symbols: Option<SymbolTable>,
+    /// The safe fixes of the problems the project lints found, which are
+    /// applied once they've all run (see [`apply_project_fixes`]).
+    pub project_fixes: Vec<usagi_core::Fix>,
 }
 
 pub struct CheckOptions<'a> {
@@ -152,11 +155,50 @@ pub fn add_project_errors(
             error.span.end,
         );
         problem.is_error = error.severity == ProgramErrorSeverity::Error;
+        if let Some(fix) = &error.fix {
+            problem.fix = Some((fix.title.clone(), fix.applicability));
+            if fix.applicability == Applicability::Safe {
+                report.project_fixes.push(fix.clone());
+            }
+        }
         report.problems.push(problem);
     }
     report
         .problems
         .sort_by_key(|p| (p.start, p.end, p.kind.code()));
+}
+
+/// Applies the project lints' safe fixes to each report's source (after any
+/// fixes made while checking it), as if they'd been made while checking:
+/// `source`, `original`, `fixed_bytes` and `fixed` say what changed. Returns
+/// how many were applied. The problems aren't updated: lint the files again
+/// to see what's left.
+pub fn apply_project_fixes(reports: &mut [FileReport]) -> usize {
+    let mut total = 0;
+    for report in reports {
+        if report.project_fixes.is_empty() {
+            continue;
+        }
+        let (text, count) = usagi_core::fix::apply(&report.source, &report.project_fixes);
+        let bytes = match &report.fixed_bytes {
+            Some(bytes) => bytes.clone(),
+            None => std::fs::read(&report.path).unwrap_or_default(),
+        };
+        let encoding = usagi_core::decode_source(&bytes).encoding;
+        // A fix whose text the file's encoding can't store isn't applied.
+        let Some(encoded) = usagi_core::encode(&text, encoding) else {
+            continue;
+        };
+        if count == 0 {
+            continue;
+        }
+        let before = std::mem::replace(&mut report.source, text);
+        report.original.get_or_insert(before);
+        report.fixed_bytes = Some(encoded);
+        report.fixed += count;
+        total += count;
+    }
+    total
 }
 
 pub fn check_file(path: &Path, options: &CheckOptions) -> FileReport {
@@ -173,6 +215,7 @@ pub fn check_file(path: &Path, options: &CheckOptions) -> FileReport {
                 fixed_bytes: None,
                 fixed: 0,
                 symbols: None,
+                project_fixes: Vec::new(),
             };
         }
     };
@@ -219,6 +262,7 @@ pub fn check_file(path: &Path, options: &CheckOptions) -> FileReport {
         fixed_bytes,
         fixed,
         symbols,
+        project_fixes: Vec::new(),
     }
 }
 

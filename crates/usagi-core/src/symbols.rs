@@ -100,7 +100,12 @@ pub enum SymbolKind {
         type_: TypeRef,
         /// The size of a static array, if known.
         array_size: Option<i64>,
+        /// The const a static array's size names, if the file doesn't
+        /// declare it (a parent may).
+        size_const: Option<Identifier>,
         modifiers: Vec<VarModifier>,
+        /// Whether it's declared with a category, `var()`.
+        has_category: bool,
     },
     Argument {
         type_: TypeRef,
@@ -364,6 +369,11 @@ pub struct SymbolTable {
     default_value_names: Vec<Identifier>,
     /// The functions whose body does nothing, or only returns a literal.
     stubs: std::collections::HashSet<SymbolId>,
+    /// The structs that extend another, and the one each extends.
+    struct_parents: HashMap<SymbolId, Identifier>,
+    /// The text of the `defaultproperties` block, between its braces, and
+    /// where it starts in the file.
+    default_properties: Option<(usize, String)>,
 }
 
 /// A name that a file uses but doesn't declare.
@@ -408,6 +418,8 @@ impl SymbolTable {
             flow_problems: Vec::new(),
             default_value_names: Vec::new(),
             stubs: std::collections::HashSet::new(),
+            struct_parents: HashMap::new(),
+            default_properties: None,
         };
         table.add_scope(ScopeKind::Class, None);
         table.declare_program(program);
@@ -536,6 +548,19 @@ impl SymbolTable {
     /// functions assigned to delegates, among others (`ROLE_None`).
     pub fn default_value_names(&self) -> &[Identifier] {
         &self.default_value_names
+    }
+
+    /// The struct that struct `id` extends, if it extends one.
+    pub fn struct_parent(&self, id: SymbolId) -> Option<&Identifier> {
+        self.struct_parents.get(&id)
+    }
+
+    /// The text of the class's `defaultproperties` block, between its
+    /// braces, and where it starts in the file; `None` if it has none.
+    pub fn default_properties(&self) -> Option<(usize, &str)> {
+        self.default_properties
+            .as_ref()
+            .map(|(start, text)| (*start, text.as_str()))
     }
 
     /// The problems the flow pass found in the file's functions by itself,
@@ -683,6 +708,9 @@ impl SymbolTable {
 
     fn declare_struct(&mut self, s: &AstNode<StructDeclaration>) {
         let id = self.add(ScopeId::CLASS, &s.name, SymbolKind::Struct, Access::Public);
+        if let Some(parent) = &s.parent {
+            self.struct_parents.insert(id, parent.data.clone());
+        }
         let scope = self.add_scope(ScopeKind::Struct(id), Some(ScopeId::CLASS));
         for member in &s.members {
             self.declare_inline_types(&member.type_);
@@ -853,10 +881,19 @@ impl SymbolTable {
                         _ => None,
                     }));
                     for name in &v.names {
+                        let array_size = self.resolve_size(ScopeId::CLASS, &name.size);
+                        let size_const = match name.size.as_ref().map(|s| &s.data) {
+                            Some(VarSize::Identifier(id)) if array_size.is_none() => {
+                                Some(id.data.clone())
+                            }
+                            _ => None,
+                        };
                         let kind = SymbolKind::Variable {
                             type_: (&v.type_).into(),
-                            array_size: self.resolve_size(ScopeId::CLASS, &name.size),
+                            array_size,
+                            size_const,
                             modifiers: modifiers.clone(),
+                            has_category: v.category.is_some(),
                         };
                         self.add(ScopeId::CLASS, &name.identifier, kind, access);
                     }
@@ -1172,6 +1209,7 @@ impl Resolver<'_> {
 
     fn default_properties(&mut self, d: &AstNode<DefaultProperties>) {
         use t3d::syntax::StatementKind;
+        self.table.default_properties = Some((d.body.span.start, d.body.data.clone()));
         self.delegate_values(&d.statements);
         // Only top-level assignments set the class's own properties.
         for statement in &d.statements {

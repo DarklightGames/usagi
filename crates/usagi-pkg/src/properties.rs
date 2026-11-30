@@ -119,6 +119,21 @@ pub struct Property {
     /// [`Value::Struct`]).
     pub tag_size: usize,
     pub value: Value,
+    /// Whether it was read by its declaration, as the engine reads it.
+    pub reading: Reading,
+}
+
+/// How a [`Property`] was read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Reading {
+    /// By its declaration, as the engine reads it into the object.
+    Declared,
+    /// The engine skips it: its declaration isn't in its class or any
+    /// superclass, its tag doesn't match it, or it isn't stored.
+    Skipped,
+    /// Without its declaration: none was looked for, or one couldn't be
+    /// read (the class, a superclass, or a declaration its value needs).
+    Undeclared,
 }
 
 impl Property {
@@ -430,11 +445,16 @@ fn read_property(
             schema.packages.find_property(schema.scope, property_name),
         )
     });
-    let declared = match &lookup {
+    let (declared, reading) = match &lookup {
         Some((schema, Lookup::Found(decl))) => {
-            declared_value(package, *schema, decl, &tag, r, depth)?
+            match declared_value(package, *schema, decl, &tag, r, depth)? {
+                Declared::Value(value) => (Some(value), Reading::Declared),
+                Declared::Skipped => (None, Reading::Skipped),
+                Declared::Unreadable => (None, Reading::Undeclared),
+            }
         }
-        _ => None,
+        Some((_, Lookup::Missing)) => (None, Reading::Skipped),
+        _ => (None, Reading::Undeclared),
     };
     let value = match declared {
         Some(value) => value,
@@ -465,6 +485,7 @@ fn read_property(
         size: r.pos() - value_offset,
         tag_size,
         value,
+        reading,
     }))
 }
 
@@ -552,10 +573,19 @@ fn sized_value(package: &Package, tag: &Tag, r: &mut Reader) -> Result<Value> {
     })
 }
 
+/// What reading a value by its property's declaration gave.
+enum Declared {
+    Value(Value),
+    /// The engine skips it: its tag doesn't match the declaration, or it
+    /// isn't stored.
+    Skipped,
+    /// A declaration it needs couldn't be read.
+    Unreadable,
+}
+
 /// A value read by its property's declaration, as
-/// `UStruct::SerializeTaggedProperties` does; `None` if the engine would
-/// skip it (its tag doesn't match the declaration, or it isn't stored), or
-/// if a declaration it needs couldn't be read.
+/// `UStruct::SerializeTaggedProperties` does. Leaves `r` where it was if
+/// it's skipped or unreadable.
 fn declared_value(
     package: &Package,
     schema: Schema,
@@ -563,7 +593,7 @@ fn declared_value(
     tag: &Tag,
     r: &mut Reader,
     depth: usize,
-) -> Result<Option<Value>> {
+) -> Result<Declared> {
     let start = r.pos();
     let licensee = package.summary.licensee_version();
     let value = match &decl.ty {
@@ -573,26 +603,28 @@ fn declared_value(
         }
         // Old packages: a byte saved before it became a float.
         Type::Float if tag.id == 1 => Some(Value::Float(f32::from(r.u8("property value")?))),
-        ty if ty.id() != tag.id => return Ok(None),
-        _ if tag.array_index >= decl.array_dim.max(0) as u32 => return Ok(None),
+        ty if ty.id() != tag.id => return Ok(Declared::Skipped),
+        _ if tag.array_index >= decl.array_dim.max(0) as u32 => return Ok(Declared::Skipped),
         Type::Struct(name, _)
             if !tag
                 .struct_name
                 .is_some_and(|tag_name| tag_name.eq_ignore_ascii_case(name)) =>
         {
-            return Ok(None);
+            return Ok(Declared::Skipped);
         }
-        _ if !decl.is_stored() => return Ok(None),
+        _ if !decl.is_stored() => return Ok(Declared::Skipped),
         Type::Bool => Some(Value::Bool(tag.array_bit)),
         ty => typed_value(package, schema.packages, ty, r, depth)?,
     };
-    if value.is_none() {
+    let Some(value) = value else {
         r.seek(start);
-    } else if licensee < TAGGED_STRUCTS_LICENSEE_VERSION && r.pos() != start + tag.size {
+        return Ok(Declared::Unreadable);
+    };
+    if licensee < TAGGED_STRUCTS_LICENSEE_VERSION && r.pos() != start + tag.size {
         // Before tagged structs, the engine trusts the size.
         r.seek(start + tag.size);
     }
-    Ok(value)
+    Ok(Declared::Value(value))
 }
 
 /// A value of type `ty`, as its property's `SerializeItem` reads it; `None`
@@ -707,6 +739,7 @@ fn typed_value(
                             size,
                             tag_size: size,
                             value,
+                            reading: Reading::Declared,
                         });
                     }
                 }

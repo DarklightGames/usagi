@@ -566,6 +566,20 @@ package or a superclass can't be read, it guesses as above. This reads every
 class's defaults in UT2004's, Red Orchestra's and Darkest Hour's `.u` files
 (15,147 classes) to their last byte.
 
+### A class's defaults
+
+A class's tagged properties are only what it changes. The loader starts the
+class's defaults as a copy of its superclass's, with zero for the properties
+the class adds (`UClass::Serialize` calls `UObject::InitClassDefaultObject`,
+whose `InitProperties` copies them), then reads each tag into the element it
+names, replacing it whole: a dynamic array or a struct is replaced, not
+merged. When it saves a class, it writes a tag for every element of every
+stored property that differs from the superclass's (`UProperty::Matches`), or
+from zero for a property the superclass doesn't have (one past the end of its
+defaults, by offset). Nothing records what a class sets to the value it
+inherits. [DEFAULTS.md](DEFAULTS.md) describes how usagi works out a class's
+defaults from this, which `usagi pkg defaults` prints.
+
 ## Native data
 
 After an object's tagged properties (after their `None`) comes its class's

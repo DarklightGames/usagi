@@ -1,5 +1,5 @@
 # Builds the usagi binary for Linux and Windows and attaches it to a GitHub
-# release, then publishes usagi-core, usagi-pkg, usagi-io and usagi-cli to crates.io. Runs when a
+# release, then publishes usagi-object, usagi-core, usagi-pkg, usagi-io and usagi-cli to crates.io. Runs when a
 # tag like `v0.3.0` is pushed; it can also be run by hand, which builds the
 # archives without publishing anything.
 #
@@ -103,7 +103,7 @@ jobs:
       # way, or published by hand) is skipped, so a failed release can be run
       # again.
       run: |
-        for crate in usagi-core usagi-pkg usagi-io usagi-cli; do
+        for crate in usagi-object usagi-core usagi-pkg usagi-io usagi-cli; do
           version=$(cargo metadata --no-deps --format-version 1 | jq -r --arg crate "$crate" '.packages[] | select(.name == $crate) | .version')
           if curl -sf -A "usagi release workflow (https://github.com/DarklightGames/usagi)" \
               "https://crates.io/api/v1/crates/$crate/$version" > /dev/null; then

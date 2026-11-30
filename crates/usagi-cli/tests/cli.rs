@@ -5655,3 +5655,316 @@ fn add_ignore_names_lints_by_default() {
         text
     );
 }
+
+const DEFAULTS_NAMES: &[&str] = &[
+    "None",
+    "Core",
+    "Package",
+    "Class",
+    "IntProperty",
+    "StrProperty",
+    "Base",
+    "Derived",
+    "Count",
+    "Title",
+    "Orphan",
+    "Nowhere",
+    "Gone",
+    "Stats",
+];
+
+fn defaults_name(text: &str) -> i32 {
+    DEFAULTS_NAMES.iter().position(|&n| n == text).unwrap() as i32
+}
+
+/// A property tag of `name` for a value of 1 to 255 bytes.
+fn defaults_prop(name: &str, kind: u8, value: &[u8]) -> Vec<u8> {
+    let mut out = compact_index(defaults_name(name));
+    out.push(kind | 0x50);
+    out.push(value.len() as u8);
+    out.extend(value);
+    out
+}
+
+/// A class's data: its superclass, first field and name, no script, then
+/// its defaults (tagged properties, ended by `None`).
+fn defaults_class(super_class: i32, children: i32, name: &str, defaults: &[u8]) -> Vec<u8> {
+    let mut data = compact_index(super_class); // SuperField
+    data.push(0); // Next
+    data.push(0); // ScriptText
+    data.extend(compact_index(children));
+    data.extend(compact_index(defaults_name(name))); // FriendlyName
+    data.extend(0u32.to_le_bytes()); // StructFlags
+    data.extend(0i32.to_le_bytes()); // Line
+    data.extend(0i32.to_le_bytes()); // TextPos
+    data.extend(0i32.to_le_bytes()); // Script size
+    data.extend([0; 8 + 8 + 2 + 4]); // ProbeMask, IgnoreMask, LabelTableOffset, StateFlags
+    data.extend(0u32.to_le_bytes()); // ClassFlags
+    data.extend([0; 16]); // ClassGuid
+    data.extend([0, 0]); // Dependencies, PackageImports
+    data.push(0); // ClassWithin
+    data.extend(compact_index(defaults_name("None"))); // ClassConfigName
+    data.push(0); // HideCategories
+    data.extend(defaults);
+    data.push(0);
+    data
+}
+
+/// A property declaration: no tagged properties, then `SuperField`,
+/// `Next`, `ArrayDim`, `PropertyFlags` and `Category`.
+fn defaults_decl(next: i32, category: &str) -> Vec<u8> {
+    let mut data = vec![0, 0];
+    data.extend(compact_index(next));
+    data.extend(1i32.to_le_bytes());
+    data.extend(0u32.to_le_bytes());
+    data.extend(compact_index(defaults_name(category)));
+    data
+}
+
+/// ```text
+/// -1  Core.Package  Core
+/// -2  Core.Class    Core.IntProperty
+/// -3  Core.Class    Core.StrProperty
+/// -4  Core.Package  Nowhere
+/// -5  Core.Class    Nowhere.Gone
+///  1  Class        Base      Count=5, Title="Hi"
+///  2  Class        Derived   extends Base: Count=7
+///  3  IntProperty  Base.Count
+///  4  StrProperty  Base.Title
+///  5  Class        Orphan    extends Nowhere.Gone
+///  6  Class        None      (deleted: no data)
+/// ```
+fn defaults_package() -> Vec<u8> {
+    let n = defaults_name;
+    let imports = [
+        (n("Core"), n("Package"), 0, n("Core")),
+        (n("Core"), n("Class"), -1, n("IntProperty")),
+        (n("Core"), n("Class"), -1, n("StrProperty")),
+        (n("Core"), n("Package"), 0, n("Nowhere")),
+        (n("Core"), n("Class"), -4, n("Gone")),
+    ];
+    let mut base = defaults_prop("Count", 2, &5i32.to_le_bytes());
+    base.extend(defaults_prop("Title", 13, &[3, b'H', b'i', 0]));
+    let derived = defaults_prop("Count", 2, &7i32.to_le_bytes());
+    let flags = 0x00070004;
+    package_file(
+        DEFAULTS_NAMES,
+        &imports,
+        &[
+            (0, 0, n("Base"), flags, defaults_class(0, 3, "Base", &base)),
+            (
+                0,
+                0,
+                n("Derived"),
+                flags,
+                defaults_class(1, 0, "Derived", &derived),
+            ),
+            (-2, 1, n("Count"), flags, defaults_decl(4, "Stats")),
+            (-3, 1, n("Title"), flags, defaults_decl(0, "None")),
+            (
+                0,
+                0,
+                n("Orphan"),
+                flags,
+                defaults_class(-5, 0, "Orphan", &[]),
+            ),
+            (0, 0, n("None"), 0, vec![]),
+        ],
+    )
+}
+
+fn pkg_defaults(dir: &Path, args: &[&str]) -> assert_cmd::assert::Assert {
+    usagi(dir)
+        .args(["pkg", "defaults", "Defs.u", "--color", "never"])
+        .args(args)
+        .assert()
+}
+
+fn defaults_dir() -> TempDir {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("Defs.u"), defaults_package()).unwrap();
+    dir
+}
+
+#[test]
+fn pkg_defaults_prints_what_each_class_changes() {
+    let dir = defaults_dir();
+    pkg_defaults(dir.path(), &["Defs.Base", "Class'Defs.Derived'"])
+        .code(0)
+        .stdout(
+            "// Class'Defs.Base'\n\
+             defaultproperties\n{\n    Count=5\n    Title=\"Hi\"\n}\n\
+             \n\
+             // Class'Defs.Derived' extends Class'Defs.Base'\n\
+             defaultproperties\n{\n    Count=7\n}\n",
+        );
+    // With `--all`, what it inherits too.
+    pkg_defaults(dir.path(), &["Defs.Derived", "--all"])
+        .code(0)
+        .stdout(
+            "// Class'Defs.Derived' extends Class'Defs.Base'\n\
+             defaultproperties\n{\n    Count=7\n    Title=\"Hi\"\n}\n",
+        );
+}
+
+#[test]
+fn pkg_defaults_reports_classes_it_cant_work_out() {
+    let dir = defaults_dir();
+    // Every class: the deleted one isn't one.
+    let out = pkg_defaults(dir.path(), &[]).code(1).get_output().clone();
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.ends_with(
+        "// Class'Defs.Orphan' extends Class'Nowhere.Gone'\n\
+         // its defaults can't be worked out: the superclass of Class'Defs.Orphan', \
+         Class'Nowhere.Gone', can't be found\n"
+    ));
+    assert_eq!(stdout.matches("// Class'").count(), 3);
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        "usagi: Defs.u: Class'Defs.Orphan': its defaults can't be worked out: the superclass \
+         of Class'Defs.Orphan', Class'Nowhere.Gone', can't be found\n"
+    );
+}
+
+#[test]
+fn pkg_defaults_as_json() {
+    let dir = defaults_dir();
+    let out = pkg_defaults(dir.path(), &["--format", "json"])
+        .code(1)
+        .get_output()
+        .stdout
+        .clone();
+    let json: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(
+        json,
+        serde_json::json!([
+            {
+                "class": "Class'Defs.Base'",
+                "superclass": null,
+                "properties": [
+                    { "name": "Count", "value": "5" },
+                    { "name": "Title", "value": "\"Hi\"" }
+                ]
+            },
+            {
+                "class": "Class'Defs.Derived'",
+                "superclass": "Class'Defs.Base'",
+                "properties": [{ "name": "Count", "value": "7" }]
+            },
+            {
+                "class": "Class'Defs.Orphan'",
+                "superclass": "Class'Nowhere.Gone'",
+                "error": "the superclass of Class'Defs.Orphan', Class'Nowhere.Gone', can't be found"
+            }
+        ])
+    );
+}
+
+#[test]
+fn pkg_defaults_needs_classes() {
+    let dir = defaults_dir();
+    pkg_defaults(dir.path(), &["Defs.Nope"])
+        .code(2)
+        .stderr("usagi: Defs.Nope isn't in Defs.u\n");
+    pkg_defaults(dir.path(), &["Defs.Base.Count"])
+        .code(2)
+        .stderr("usagi: Defs.Base.Count isn't a class: it's IntProperty'Defs.Base.Count'\n");
+    usagi(dir.path())
+        .args(["pkg", "defaults", "Missing.u"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::starts_with("usagi: Missing.u: "));
+}
+
+const DEFAULTS_OBJECT: &str = "class Object;
+var int Health;
+var bool bHidden;
+defaultproperties
+{
+    Health=100
+}
+";
+
+const DEFAULTS_PAWN: &str = "class Pawn extends Object;
+var int Armor;
+defaultproperties
+{
+    Health=100
+    Armor=5
+    bHidden=False // as it was
+}
+";
+
+#[test]
+fn redundant_default_properties_are_opt_in_and_fixed() {
+    let dir = project(&[
+        ("Core/Classes/Object.uc", DEFAULTS_OBJECT),
+        ("Mod/Classes/Pawn.uc", DEFAULTS_PAWN),
+    ]);
+    let found = "Mod/Classes/Pawn.uc:5:5: R019 [*] `Health` is already `100` without this line, \
+                 inherited from `Object`\n\
+                 Mod/Classes/Pawn.uc:7:5: R019 `bHidden` is already `False` without this line, \
+                 inherited from `Object`\n";
+    assert_eq!(concise(dir.path(), &[]), "");
+    assert_eq!(concise(dir.path(), &["--select", "R"]), "");
+    assert_eq!(concise(dir.path(), &["--select", "R019"]), found);
+    assert_eq!(
+        concise(dir.path(), &["--select", "redundant-default-property"]),
+        found
+    );
+    // `--diff` shows the fix without making it.
+    usagi(dir.path())
+        .args(["lint", "--select", "R019", "--diff"])
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains("-    Health=100\n"))
+        .stderr(predicate::str::contains("Would fix 1 problem in 1 file"));
+    assert_eq!(
+        fs::read_to_string(dir.path().join("Mod/Classes/Pawn.uc")).unwrap(),
+        DEFAULTS_PAWN
+    );
+    // `--fix` makes it, and reports what's left where it now is.
+    usagi(dir.path())
+        .args(["lint", "--select", "R019", "--fix", "--format", "concise"])
+        .assert()
+        .code(1)
+        .stdout(
+            "Mod/Classes/Pawn.uc:6:5: R019 `bHidden` is already `False` without this line, \
+             inherited from `Object`\n",
+        )
+        .stderr(predicate::str::contains("Fixed 1 problem in 1 file"));
+    assert_eq!(
+        fs::read_to_string(dir.path().join("Mod/Classes/Pawn.uc")).unwrap(),
+        DEFAULTS_PAWN.replace("    Health=100\n", "")
+    );
+}
+
+#[test]
+fn project_fixes_after_file_fixes() {
+    // A file fix (R012's `Self.`) and a project fix in one file.
+    let pawn = "class Pawn extends Object;
+function F() { Self.Health = 1; }
+defaultproperties
+{
+    Health=100
+}
+";
+    let dir = project(&[
+        ("Core/Classes/Object.uc", DEFAULTS_OBJECT),
+        ("Mod/Classes/Pawn.uc", pawn),
+    ]);
+    usagi(dir.path())
+        .args(["lint", "--select", "R012,R019", "--fix"])
+        .assert()
+        .code(0)
+        .stderr(predicate::str::contains("Fixed 2 problems in 1 file"));
+    assert_eq!(
+        fs::read_to_string(dir.path().join("Mod/Classes/Pawn.uc")).unwrap(),
+        "class Pawn extends Object;
+function F() { Health = 1; }
+defaultproperties
+{
+}
+"
+    );
+}

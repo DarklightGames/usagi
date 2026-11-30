@@ -23,6 +23,7 @@
 
 pub mod archive;
 mod class;
+mod defaults;
 pub mod diff;
 mod edit;
 mod error;
@@ -53,7 +54,9 @@ pub use media::{
 pub use package::{Package, package_name};
 pub use packages::{Decl, Lookup, Packages, Scope, SearchPath, Type};
 pub use pattern::ObjectPattern;
-pub use properties::{Properties, Property, PropertyType, TAGGED_STRUCTS_LICENSEE_VERSION, Value};
+pub use properties::{
+    Properties, Property, PropertyType, Reading, TAGGED_STRUCTS_LICENSEE_VERSION, Value,
+};
 pub use summary::{
     Generation, Guid, Heritage, PACKAGE_FILE_TAG, Summary, TRIPWIRE_PACKAGE_FILE_TAG,
 };

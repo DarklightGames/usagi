@@ -1,4 +1,5 @@
 pub mod ast;
+pub mod defaults;
 pub mod fix;
 pub mod flow;
 pub mod format;

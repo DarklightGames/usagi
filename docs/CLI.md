@@ -24,6 +24,7 @@ usagi pkg obj Textures/UI.utx "Texture'UI.HUD.*'" --property Format,LODSet
 | [`pkg list`](#usagi-pkg-list-path) | Show a package file's summary, dependencies, imports and exports. |
 | [`pkg flags`](#usagi-pkg-flags-paths) | Show or change package files' flags. |
 | [`pkg obj`](#usagi-pkg-obj-path-objects) | Show objects' properties, as T3D or as a table. |
+| [`pkg defaults`](#usagi-pkg-defaults-path-classes) | Show classes' default properties, worked out through their superclasses. |
 | [`pkg export`](#usagi-pkg-export-paths---output-dir) | Write objects' native data and properties to files. |
 | [`pkg diff`](#usagi-pkg-diff-rev-rev----path) | Compare two versions of a package, in git revisions or files. |
 | [`format`](#usagi-format-paths) | Format files in place, or check that they're formatted. |
@@ -128,6 +129,11 @@ fixes that overlapped one another are all applied. Files are written back in
 the encoding they were read in, with their line endings unchanged. A fix whose
 text that encoding can't store (e.g. a character above U+00FF in a Latin-1
 file) is not applied.
+
+Fixes from lints that look at other classes (R019) are applied once, after
+those lints have run on every class, on top of the file's own fixes. When
+any is applied, `--fix` lints the files again to report what's left where it
+now is.
 
 Use `--diff` as a dry run: it prints what would change and writes nothing.
 
@@ -935,6 +941,73 @@ problem: as a comment in T3D, a line in `--raw`, `error` in JSON, and `?` in a
 table for a property that wasn't found. Each such problem is also reported on
 standard error, and the command exits with code 1.
 
+### `usagi pkg defaults <PATH> [CLASSES]...`
+
+Prints classes' default properties, worked out as the engine works them out
+when it loads a class: its superclass's defaults, with the class's own
+applied on top, through every superclass, in whichever packages they are
+(see [DEFAULTS.md](DEFAULTS.md)). By default each class shows what it
+changes, as its `defaultproperties` would say it; with `--all`, every value it
+has, inherited ones included.
+
+```sh
+usagi pkg defaults XGame.u XGame.xBombFlag          # what xBombFlag changes
+usagi pkg defaults XGame.u "Class'XGame.xPawn'" --all  # all of xPawn's defaults
+usagi pkg defaults MyMod.u --format json            # every class in the package
+```
+
+Classes are named as for [`pkg obj`](#usagi-pkg-obj-path-objects), with or
+without `Class`, and patterns work the same way. With no classes, every
+class in the package is shown, in the order of the export table. It's an
+error (exit code 2) if a class isn't in the package, or if what's named isn't
+a class.
+
+The superclasses' packages are found by the game's `Paths`, as for `pkg obj`.
+Each line is one element, as UnrealEd exports `defaultproperties`
+(`UObject::ExportProperties`):
+
+- `Name=Value`, and `Name(1)=Value` for an element of a static array.
+- Each element of a dynamic array on its own line, `Name(0)=Value`. Like the
+  engine, only elements that differ from the superclass's (or from zero) are
+  shown, so a dynamic array that's shorter than its superclass's shows
+  nothing for the elements it drops.
+- A delegate by its name (`OnClick`, not `__OnClick__Delegate`).
+- Values that are zero (`0`, `None`, `""`, `False`) are left out, with or
+  without `--all`, and so are properties that are never exported (native or
+  transient ones not in an editor category, and `Class`).
+- Values are written as the engine writes them: floats with six decimals,
+  enums by name, objects as `Class'Package.Group.Name'`, strings and names in
+  double quotes, and structs as `(X=1.000000,Z=2.000000)`, without the members
+  that are the same as the superclass's.
+- A value usagi can't work out (a declaration that can't be read) is
+  `<unknown>`, which T3D doesn't have.
+
+```text
+// Class'XGame.xBombFlag' extends Class'UnrealGame.GameObject'
+defaultproperties
+{
+    BombLauncherClassName="XWeapons.BallLauncher"
+    ThrowSpeed=1300.000000
+    TeamShader(0)=Shader'XGameShaders.BRShaders.BombIconRS'
+    LightType=LT_Steady
+    PrePivot=(X=2.000000,Z=0.500000)
+}
+```
+
+| `--format` | Output |
+|---|---|
+| `text` (default) | A `defaultproperties` block for each class, after a comment with the class and its superclass; the comment is dim on a terminal. |
+| `json` | An array of classes: `class`, `superclass` (or `null`), and `properties`, each with its `name` (`Skins(1)`) and `value` as text. |
+
+If a class's defaults can't be worked out (its superclass can't be found, or
+a class in its chain can't be read), the reason is shown in place of its
+block (`error` in JSON) and reported on standard error, and the command exits
+with code 1:
+
+```text
+usagi: MyMod.u: Class'MyMod.Thing': its defaults can't be worked out: the superclass of Class'MyMod.Thing', Class'Engine.Actor', can't be found
+```
+
 ### `usagi pkg export <PATHS>... --output <DIR>`
 
 Writes objects from package files to a directory: each object's native
@@ -1321,8 +1394,8 @@ Besides lint codes, a problem's code can be `parse` (a recovered problem),
 | 1 | `lint`: a lint problem, or a file that failed to parse; with `--fix`, a problem left after fixing; with `--diff`, a change to show. `parse`: a file that failed to parse. |
 | 1 | `build`: a package failed to compile, or a source file failed to parse. |
 | 1 | `format --check`: a file would change. |
-| 1 | `pkg obj`, `pkg export`, `pkg diff`: an object whose data is malformed. `pkg diff --exit-code`: the packages differ. |
-| 2 | A usage error, a configuration error or a missing path. `pkg list`, `pkg flags`, `pkg obj`, `pkg export`, `pkg diff`: a file that can't be read or isn't a valid package; `pkg flags`: an official package without `--force`; `pkg obj`, `pkg export`: an object that isn't in the package (for `pkg export`, in any of them) or isn't of the class given, or an invalid object reference; `pkg export`: the same package given twice, or files that can't be written. `pkg diff`: an argument that's neither a file nor a git revision, more than two revisions, a path outside the repository or not in a revision, a package that isn't stored locally (offline, an object in Git LFS that isn't in the cache, or a Git LFS pointer in the working tree), an object without wildcards that's in neither package, or `git` failing to read a file. `build`: a setup problem, such as a missing folder, or a locked package that would have to be rebuilt. `format --check`: a file that couldn't be formatted (without `--check`, such a file is reported, but doesn't fail the run); `format -`: standard input couldn't be formatted. |
+| 1 | `pkg obj`, `pkg export`, `pkg diff`: an object whose data is malformed. `pkg defaults`: a class whose defaults can't be worked out. `pkg diff --exit-code`: the packages differ. |
+| 2 | A usage error, a configuration error or a missing path. `pkg list`, `pkg flags`, `pkg obj`, `pkg defaults`, `pkg export`, `pkg diff`: a file that can't be read or isn't a valid package; `pkg flags`: an official package without `--force`; `pkg obj`, `pkg export`: an object that isn't in the package (for `pkg export`, in any of them) or isn't of the class given, or an invalid object reference; `pkg defaults`: a class that isn't in the package, or a name that isn't a class's; `pkg export`: the same package given twice, or files that can't be written. `pkg diff`: an argument that's neither a file nor a git revision, more than two revisions, a path outside the repository or not in a revision, a package that isn't stored locally (offline, an object in Git LFS that isn't in the cache, or a Git LFS pointer in the working tree), an object without wildcards that's in neither package, or `git` failing to read a file. `build`: a setup problem, such as a missing folder, or a locked package that would have to be rebuilt. `format --check`: a file that couldn't be formatted (without `--check`, such a file is reported, but doesn't fail the run); `format -`: standard input couldn't be formatted. |
 
 ## Configuration
 

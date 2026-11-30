@@ -130,6 +130,7 @@ macro_rules! lints {
                         | Lint::UnassignedObjectLocal
                         | Lint::UnassignedBoolCondition
                         | Lint::UnassignedOutArgument
+                        | Lint::RedundantDefaultProperty
                 )
             }
 
@@ -280,6 +281,8 @@ lints! {
         "A function whose body only returns its return type's default value, or is only `return;`."),
     EmptyFunctionBody = ("R018", "empty-function-body", Redundancy, Warning, Sometimes,
         "A function with an empty body, `{}`, which is the same as no body, `;`."),
+    RedundantDefaultProperty = ("R019", "redundant-default-property", Redundancy, Warning, Sometimes,
+        "A `defaultproperties` line that doesn't change the class's defaults: the value is what it inherits, or another line sets it again."),
 
     // Naming
     ConstNameCase = ("N001", "const-name-case", Naming, Warning, Never,

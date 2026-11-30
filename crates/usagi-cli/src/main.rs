@@ -101,7 +101,12 @@ fn run(cli: Cli) -> Result<bool, String> {
                 return Ok(true);
             }
             let fixing = args.fix || args.diff;
-            let (reports, project) = lint_files(args, &settings, fixing)?;
+            let (mut reports, mut project) = lint_files(args, &settings, fixing)?;
+            let project_fixed = if fixing {
+                check::apply_project_fixes(&mut reports)
+            } else {
+                0
+            };
             let mut out = io::stdout().lock();
             let fixed: usize = reports.iter().map(|r| r.fixed).sum();
             let fixed_files = reports.iter().filter(|r| r.fixed > 0).count();
@@ -124,6 +129,14 @@ fn run(cli: Cli) -> Result<bool, String> {
                         })?;
                     }
                 }
+            }
+            // The project lints' fixes moved what came after them: lint
+            // again to report what's left where it now is.
+            let mut reports = reports;
+            if args.fix && project_fixed > 0 {
+                let (again, again_project) = lint_files(args, &settings, false)?;
+                reports = again;
+                project = again_project;
             }
             output::problems(&mut out, &reports, args.format, &cwd, color)
                 .map_err(|e| e.to_string())?;
@@ -220,6 +233,9 @@ fn run(cli: Cli) -> Result<bool, String> {
             }
             PkgCommand::Obj(args) => {
                 pkg::obj::obj(args, color, &mut io::stdout().lock(), &mut io::stderr())
+            }
+            PkgCommand::Defaults(args) => {
+                pkg::defaults::defaults(args, color, &mut io::stdout().lock(), &mut io::stderr())
             }
             PkgCommand::Export(args) => {
                 let threads = cli.jobs.map_or_else(config::default_jobs, usize::from);

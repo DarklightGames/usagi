@@ -10,15 +10,48 @@
 use crate::ast::{
     FunctionArgumentModifier, FunctionModifierType, FunctionTypeType, Identifier, PodType,
 };
+use crate::defaults::{ClassRef, Library, SourceClasses};
+use crate::fix::{Edit, Fix, line_aware_deletion};
 use crate::lint::Lint;
 use crate::parser::ProgramError;
 use crate::project::Declaration;
-use crate::project::{ClassId, Lookup, Project};
+use crate::project::{ClassId, Lookup, Parent, Project};
 use crate::suppression::Suppressions;
 use crate::symbols::{Namespace, Operand, ReferenceKind, ScopeKind, SymbolId, SymbolKind, TypeRef};
 use crate::typing;
 use crate::{LineIndex, source};
 use std::collections::HashSet;
+use std::sync::Arc;
+use usagi_object::import::Applied;
+use usagi_object::text::{Flags, export_value};
+use usagi_object::{CPF_CONFIG, Defaults, NoLibrary, Type, Value, Values, identical};
+
+/// What the project lints share between classes: the project, and what's
+/// worked out from it once, such as classes' defaults.
+pub struct Context<'p> {
+    project: &'p Project,
+    defaults: Defaults<SourceClasses<'p>>,
+}
+
+impl<'p> Context<'p> {
+    /// A context for `project`, whose classes extend `library`'s where they
+    /// extend a class it doesn't have.
+    pub fn new(project: &'p Project, library: &'p Library<'p>) -> Context<'p> {
+        Context {
+            project,
+            defaults: Defaults::new(SourceClasses::new(project, library)),
+        }
+    }
+
+    pub fn project(&self) -> &'p Project {
+        self.project
+    }
+
+    /// Classes' defaults, worked out from their source.
+    pub fn defaults(&self) -> &Defaults<SourceClasses<'p>> {
+        &self.defaults
+    }
+}
 
 /// The problems the project lints find in `class`, with the lines of their
 /// spans set and the ones that a suppression comment in `source` (the text of
@@ -26,15 +59,20 @@ use std::collections::HashSet;
 /// lints: that's up to the caller, with [`Lint::UndeclaredDefaultProperty`]
 /// and the others.
 pub fn lint(project: &Project, class: ClassId, source: &str) -> Vec<ProgramError> {
-    let mut errors = check(project, class);
+    lint_in(&Context::new(project, &NoLibrary), class, source)
+}
+
+/// [`lint`], sharing what's worked out between classes in `context`.
+pub fn lint_in(context: &Context, class: ClassId, source: &str) -> Vec<ProgramError> {
+    let mut errors = checks(context, class, Some(source));
     if errors.is_empty() {
         return errors;
     }
+    let comments = source::comment_ranges(source);
     let lines = LineIndex::new(source);
     for error in &mut errors {
         error.span.line = Some(lines.line(error.span.start));
     }
-    let comments = source::comment_ranges(source);
     Suppressions::parse(source, &comments).retain(source, &mut errors);
     errors
 }
@@ -42,6 +80,18 @@ pub fn lint(project: &Project, class: ClassId, source: &str) -> Vec<ProgramError
 /// The problems the project lints find in `class`, without lines or
 /// suppressions.
 pub fn check(project: &Project, class: ClassId) -> Vec<ProgramError> {
+    check_in(&Context::new(project, &NoLibrary), class)
+}
+
+/// [`check`], sharing what's worked out between classes in `context`.
+pub fn check_in(context: &Context, class: ClassId) -> Vec<ProgramError> {
+    checks(context, class, None)
+}
+
+/// The project lints' problems in `class`, with fixes where they need the
+/// text of the class's file, `source`, and it's given.
+fn checks(context: &Context, class: ClassId, source: Option<&str>) -> Vec<ProgramError> {
+    let project = context.project;
     let mut errors = Vec::new();
     undeclared_default_properties(project, class, &mut errors);
     non_exhaustive_switches(project, class, &mut errors);
@@ -49,7 +99,148 @@ pub fn check(project: &Project, class: ClassId) -> Vec<ProgramError> {
     actor_references_in_objects(project, class, &mut errors);
     unassigned_object_locals(project, class, &mut errors);
     unused_out_arguments(project, class, &mut errors);
+    redundant_default_properties(context, class, source, &mut errors);
     errors
+}
+
+/// What deleting the text at `span` takes: its whole line, if nothing else
+/// and no comment is on it; `None` otherwise.
+fn line_deletion(source: &str, span: std::ops::Range<usize>) -> Option<std::ops::Range<usize>> {
+    let range = line_aware_deletion(source, span.clone());
+    let comments = source::comment_ranges(&source[range.clone()]);
+    (range != span && comments.is_empty()).then_some(range)
+}
+
+/// R019: `defaultproperties` lines that don't change the class's defaults.
+/// Each property's lines are imported again without the line, on top of what
+/// the class inherits; the line is redundant if the property comes out the
+/// same. Properties are independent: a line only sets its own.
+///
+/// Each line is redundant given all the others, but two lines can each be
+/// redundant only because of the other (`A=(1)` and `A(0)=1`), so fixes are
+/// chosen one at a time: a line is deleted only if the property still comes
+/// out the same without it and every line chosen before it, and only lines
+/// that can be deleted whole are chosen.
+fn redundant_default_properties(
+    context: &Context,
+    class: ClassId,
+    source: Option<&str>,
+    errors: &mut Vec<ProgramError>,
+) {
+    let lint = Lint::RedundantDefaultProperty;
+    let defaults = context.defaults();
+    let classes = defaults.source();
+    let Some((values, parent)) = defaults.with_parent(&ClassRef::Source(class)) else {
+        return;
+    };
+    let Some((block, _)) = context.project.table(class).default_properties() else {
+        return;
+    };
+    let parsed = classes.default_properties(class);
+    let layout = Arc::clone(values.layout());
+    let inherited = || match &parent {
+        Some(parent) => Values::inherit(Arc::clone(&layout), parent),
+        None => Values::zero(Arc::clone(&layout)),
+    };
+    let applied = classes.import(class, &mut inherited(), None);
+    // The property comes out as it does with every line when only `lines`
+    // of its lines are imported.
+    let unchanged = |property: usize, lines: &[usize]| -> bool {
+        let mut without = inherited();
+        classes.import(class, &mut without, Some(lines));
+        let declared = &layout.properties()[property];
+        (0..declared.array_dim).all(|index| {
+            let (a, b) = (values.get(property, index), without.get(property, index));
+            identical(&declared.ty, a.expect("in bounds"), b.expect("in bounds")) == Some(true)
+        })
+    };
+    // The lines whose deletion is offered.
+    let mut deleted: Vec<usize> = Vec::new();
+    for (k, assignment) in parsed.assignments.iter().enumerate() {
+        let Applied::Property(property) = applied[k] else {
+            continue;
+        };
+        let declared = &layout.properties()[property];
+        // A config property's inherited default is the value in UCC's
+        // `.ini`, which the source doesn't say.
+        if declared.flags & CPF_CONFIG != 0 {
+            continue;
+        }
+        let lines_but = |skipped: &[usize]| -> Vec<usize> {
+            (0..parsed.assignments.len())
+                .filter(|i| !skipped.contains(i) && applied[*i] == Applied::Property(property))
+                .collect()
+        };
+        if !unchanged(property, &lines_but(&[k])) {
+            continue;
+        }
+        let span = block + assignment.span.start..block + assignment.span.end;
+        let deletion = source
+            .and_then(|source| line_deletion(source, span.clone()))
+            .filter(|_| {
+                let mut skipped = deleted.clone();
+                skipped.push(k);
+                unchanged(property, &lines_but(&skipped))
+            });
+        if deletion.is_some() {
+            deleted.push(k);
+        }
+        let index = assignment.index.unwrap_or(0).max(0) as usize;
+        // The element the line sets: of a dynamic array, `None` if the
+        // array is shorter.
+        let element = |values: &Values| -> Option<Value> {
+            match (&declared.ty, assignment.index, values.get(property, 0)) {
+                (Type::Array(_), Some(_), Some(Value::Array(elements))) => {
+                    elements.get(index).cloned()
+                }
+                _ => values.get(property, index).cloned(),
+            }
+        };
+        let element_type = match (&declared.ty, assignment.index) {
+            (Type::Array(inner), Some(_)) => (**inner).clone(),
+            (ty, _) => ty.clone(),
+        };
+        let value = element(&values).unwrap_or(Value::Unknown);
+        let shown = match export_value(&element_type, &value, None, Flags::DELIMITED) {
+            text if !text.is_empty() => text,
+            _ => match element_type {
+                Type::Str => "\"\"".to_string(),
+                Type::Name => "None".to_string(),
+                _ => "()".to_string(),
+            },
+        };
+        let why = match element(&inherited()) {
+            Some(base) if identical(&element_type, &value, &base) == Some(true) => {
+                match context.project.parent(class) {
+                    Parent::Class(parent) => {
+                        format!("inherited from `{}`", context.project.name(*parent))
+                    }
+                    Parent::Missing(parent) => format!("inherited from `{}`", parent.as_str()),
+                    _ => "its default".to_string(),
+                }
+            }
+            None => "added by the line for a later element".to_string(),
+            Some(_) => "set by another line".to_string(),
+        };
+        let name = match assignment.index {
+            Some(i) => format!("{}({})", assignment.name, i),
+            None => assignment.name.clone(),
+        };
+        errors.push(ProgramError {
+            message: format!(
+                "`{}` is already `{}` without this line, {}",
+                name, shown, why
+            ),
+            span: crate::ast::AstSpan {
+                start: span.start,
+                end: span.end,
+                line: None,
+            },
+            severity: lint.severity(),
+            lint: Some(lint),
+            fix: deletion.map(|range| Fix::safe("Remove the line", vec![Edit::delete(range)])),
+        });
+    }
 }
 
 fn undeclared_default_properties(

@@ -1135,3 +1135,233 @@ fn out_arguments_a_function_never_uses() {
     let orphan = "class Orphan extends Missing;\nfunction Lost(out int X) { Log(1); }\n";
     assert!(problems_of(Lint::UnassignedOutArgument, &[OBJECT, orphan]).is_empty());
 }
+
+/// The `(line, text, message, whether it has a fix)` of each R019 problem in
+/// the last source, with the others in the project.
+fn redundant(sources: &[&str]) -> Vec<(usize, String, String, bool)> {
+    let p = project(sources);
+    let last = sources.last().unwrap();
+    let class = p.classes().last().unwrap();
+    project_lint::lint(&p, class, last)
+        .into_iter()
+        .filter(|e| e.lint == Some(Lint::RedundantDefaultProperty))
+        .map(|e| {
+            (
+                e.span.line.unwrap(),
+                last[e.span.start..e.span.end].to_string(),
+                e.message,
+                e.fix.is_some(),
+            )
+        })
+        .collect()
+}
+
+const DEFAULTS_BASE: &str = "class Base;
+var int Health, Armor;
+var config int Volume;
+var array<int> List;
+var string Names[3];
+defaultproperties
+{
+    Health=100
+    Volume=5
+    List=(1,2)
+    Names(1)=\"b\"
+}";
+
+#[test]
+fn lines_that_change_nothing() {
+    let found = redundant(&[
+        DEFAULTS_BASE,
+        "class Child extends Base;
+defaultproperties
+{
+    Health=100
+    Armor=0
+    Armor=0
+    Volume=5
+    Names(1)=\"b\" // the same
+    Names(2)=\"c\"
+    Nope=1
+}",
+    ]);
+    assert_eq!(
+        found,
+        [
+            (
+                4,
+                "Health=100".to_string(),
+                "`Health` is already `100` without this line, inherited from `Base`".to_string(),
+                true
+            ),
+            (
+                5,
+                "Armor=0".to_string(),
+                "`Armor` is already `0` without this line, inherited from `Base`".to_string(),
+                true
+            ),
+            (
+                8,
+                "Names(1)=\"b\"".to_string(),
+                "`Names(1)` is already `\"b\"` without this line, inherited from `Base`"
+                    .to_string(),
+                false
+            ),
+        ]
+    );
+}
+
+#[test]
+fn lines_that_another_line_makes_redundant() {
+    let found = redundant(&[
+        DEFAULTS_BASE,
+        "class Child extends Base;
+defaultproperties
+{
+    List=(5,2)
+    List(0)=5
+    List(2)=\"\"
+    List(3)=7
+    Names(0)=\"\"|Armor=3
+}",
+    ]);
+    let messages: Vec<(usize, &str, bool)> = found
+        .iter()
+        .map(|(line, _, message, fix)| (*line, message.as_str(), *fix))
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            // Each of the first two is redundant because of the other, so
+            // only one is removed.
+            (
+                4,
+                "`List` is already `(5,2,0,7)` without this line, set by another line",
+                true
+            ),
+            (
+                5,
+                "`List(0)` is already `5` without this line, set by another line",
+                false
+            ),
+            (
+                6,
+                "`List(2)` is already `0` without this line, added by the line for a later element",
+                true
+            ),
+            // A line that shares its line with another isn't removed.
+            (
+                8,
+                "`Names(0)` is already `\"\"` without this line, inherited from `Base`",
+                false
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_class_with_no_parent_and_unknown_parents() {
+    let found = redundant(&["class Object;
+struct Point { var int X; };
+var int A;
+var name N;
+var Object O;
+var Point P;
+defaultproperties
+{
+    A=0
+    N=None
+    O=None
+    P=(X=0)
+}"]);
+    let messages: Vec<&str> = found
+        .iter()
+        .map(|(_, _, message, _)| message.as_str())
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            "`A` is already `0` without this line, its default",
+            "`N` is already `None` without this line, its default",
+            "`O` is already `None` without this line, its default",
+            "`P` is already `()` without this line, its default",
+        ]
+    );
+    // A parent that isn't in the project: nothing is known.
+    assert!(
+        redundant(&["class Child extends Base;\ndefaultproperties\n{\n    Health=100\n}"])
+            .is_empty()
+    );
+    // No `defaultproperties`.
+    assert!(redundant(&[DEFAULTS_BASE, "class Child extends Base;\n"]).is_empty());
+}
+
+/// A game's packages with `Engine.Actor`, whose `Health` is 100.
+struct Packages;
+
+impl usagi_object::ClassSource for Packages {
+    type Class = String;
+
+    fn layout(&self, _: &String) -> Option<std::sync::Arc<usagi_object::Layout>> {
+        Some(std::sync::Arc::new(usagi_object::Layout::new(
+            "Actor",
+            vec![usagi_object::Property {
+                name: "Health".to_string(),
+                array_dim: 1,
+                flags: 0,
+                has_category: false,
+                ty: usagi_object::Type::Int,
+            }],
+        )))
+    }
+
+    fn parent(&self, _: &String) -> Option<Option<String>> {
+        Some(None)
+    }
+
+    fn apply(&self, _: &String, values: &mut usagi_object::Values) -> Option<()> {
+        values.set(0, 0, usagi_object::Value::Int(100));
+        Some(())
+    }
+}
+
+impl usagi_object::ClassLibrary for Packages {
+    fn find_class(&self, name: &str) -> Option<String> {
+        name.eq_ignore_ascii_case("Actor")
+            .then(|| "Engine.Actor".to_string())
+    }
+
+    fn find_type(&self, _: &String, _: &str) -> Option<usagi_object::Type> {
+        None
+    }
+
+    fn find_function(&self, _: &String, _: &str) -> Option<String> {
+        None
+    }
+
+    fn find_const(&self, _: &String, _: &str) -> Option<i64> {
+        None
+    }
+
+    fn class_path(&self, class: &String) -> String {
+        class.clone()
+    }
+}
+
+#[test]
+fn a_parent_in_the_packages() {
+    let source = "class Mine extends Actor;\ndefaultproperties\n{\n    Health=100\n}";
+    let p = project(&[source]);
+    let class = p.classes().last().unwrap();
+    let context = project_lint::Context::new(&p, &Packages);
+    assert_eq!(context.project().len(), 1);
+    let errors = project_lint::lint_in(&context, class, source);
+    assert_eq!(errors.len(), 1);
+    assert_eq!(
+        errors[0].message,
+        "`Health` is already `100` without this line, inherited from `Actor`"
+    );
+    // Without the text of the file, no fix is offered.
+    let errors = project_lint::check_in(&context, class);
+    assert!(errors[0].fix.is_none());
+}

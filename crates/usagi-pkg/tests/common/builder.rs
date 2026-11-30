@@ -137,7 +137,22 @@ impl Builder {
         flags: u32,
         next: i32,
     ) -> i32 {
-        let class_name = match &kind {
+        let decl = PropertyDecl {
+            field: Field {
+                super_field: ObjectRef::Null,
+                next: ObjectRef::from_raw(next),
+            },
+            array_dim,
+            flags,
+            kind,
+            ..PropertyDecl::default()
+        };
+        self.property_decl(outer, name, decl)
+    }
+
+    /// A property declaration, in `outer`, as given.
+    pub fn property_decl(&mut self, outer: i32, name: &str, decl: PropertyDecl) -> i32 {
+        let class_name = match &decl.kind {
             PropertyKind::Byte { .. } => "ByteProperty",
             PropertyKind::Int => "IntProperty",
             PropertyKind::Bool => "BoolProperty",
@@ -155,16 +170,6 @@ impl Builder {
         };
         let class = self.core_class(class_name);
         let export = self.export(class, outer, name);
-        let decl = PropertyDecl {
-            field: Field {
-                super_field: ObjectRef::Null,
-                next: ObjectRef::from_raw(next),
-            },
-            array_dim,
-            flags,
-            kind,
-            ..PropertyDecl::default()
-        };
         let data = [vec![0], self.saved(decl)].concat();
         self.set_data(export, data);
         export
