@@ -2,6 +2,7 @@
 
 pub mod defaults;
 pub mod diff;
+pub mod dumpint;
 pub mod export;
 pub mod game;
 pub mod obj;

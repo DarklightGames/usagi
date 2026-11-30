@@ -119,6 +119,10 @@ pub enum PkgCommand {
     /// superclasses: by default what each class changes, as its
     /// `defaultproperties` would say it.
     Defaults(PkgDefaultsArgs),
+    /// Export packages' localization (`.int` files), as UCC's DumpInt does:
+    /// their localized classes' defaults, and their objects' localized
+    /// values.
+    Dumpint(PkgDumpintArgs),
     /// Export objects to files: each object's native data (the bytes after
     /// its properties) to a `.bin` file, and its properties as T3D to a
     /// `.t3d` file.
@@ -333,6 +337,18 @@ pub enum PkgObjFormat {
     Json,
     /// TOML, laid out as the JSON: the objects are `objects`.
     Toml,
+}
+
+#[derive(Debug, Args)]
+pub struct PkgDumpintArgs {
+    /// The package files. A `.uz2` file is decompressed first.
+    #[arg(required = true, value_name = "PATH")]
+    pub paths: Vec<PathBuf>,
+
+    /// Where to write each `<Package>.int`, keeping some of the file already
+    /// there as DumpInt does. Default: the folder each package is in.
+    #[arg(short, long, value_name = "DIR")]
+    pub output: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]

@@ -25,6 +25,7 @@ usagi pkg obj Textures/UI.utx "Texture'UI.HUD.*'" --property Format,LODSet
 | [`pkg flags`](#usagi-pkg-flags-paths) | Show or change package files' flags. |
 | [`pkg obj`](#usagi-pkg-obj-path-objects) | Show objects' properties, as T3D or as a table. |
 | [`pkg defaults`](#usagi-pkg-defaults-path-classes) | Show classes' default properties, worked out through their superclasses. |
+| [`pkg dumpint`](#usagi-pkg-dumpint-paths) | Export packages' localization (`.int` files), as UCC's DumpInt does. |
 | [`pkg export`](#usagi-pkg-export-paths---output-dir) | Write objects' native data and properties to files. |
 | [`pkg diff`](#usagi-pkg-diff-rev-rev----path) | Compare two versions of a package, in git revisions or files. |
 | [`format`](#usagi-format-paths) | Format files in place, or check that they're formatted. |
@@ -1008,6 +1009,70 @@ with code 1:
 usagi: MyMod.u: Class'MyMod.Thing': its defaults can't be worked out: the superclass of Class'MyMod.Thing', Class'Engine.Actor', can't be found
 ```
 
+### `usagi pkg dumpint <PATHS>...`
+
+Exports each package's localization to `<Package>.int`, as UCC's DumpInt
+commandlet does (`ucc dumpint`), without running UCC. The file is the same,
+byte for byte, as the one DumpInt writes: the same sections, keys, values,
+order and encoding.
+
+```sh
+usagi pkg dumpint MyMod.u                      # writes MyMod.int beside it
+usagi pkg dumpint -o System System/*.u         # into System/
+```
+
+| Flag | Meaning |
+|---|---|
+| `-o DIR`, `--output DIR` | Where to write the files (made if it isn't there). Default: the folder each package is in. |
+
+What's exported, as DumpInt exports it (see
+[DEFAULTS.md](DEFAULTS.md#dumpint)):
+
+- Each localized class's localized properties that differ from its
+  superclass's, in a section named after the class (`[MyMenu]`), as
+  `Key="Value"`: `Title="Options"`, `Names[1]="Two"` for an element of a
+  static array, `Where.Label="Here"` for a member of a struct, and a dynamic
+  array as `("One",,"Three")`. Properties the class declares itself are always
+  exported. Empty values aren't.
+- Objects in a class that are localized by their own name (a GUI
+  component's `begin object` in `defaultproperties`), in their class's
+  section: `MyButton.Caption="OK"`.
+- In a package that isn't a `.u` file, every other localized object, in a
+  section named after it.
+- The classes and objects are in the order of their paths.
+
+If a file is already there (with its name in any letter case), it's merged
+as DumpInt merges it: its standard sections (`[Public]`, `[Language]`,
+`[General]`, ...) and the sections of the package's commandlets are kept, in
+front, and the rest is replaced. If what's exported is the same as the file
+(comparing names and values in any letter case), the file is left as it is.
+A package with nothing to export gets no file, and its file is left alone.
+
+The packages its classes extend are found by the game's `Paths`, as for
+`pkg obj`. Each package's outcome is printed:
+
+```text
+System/MyMod.int: exported 42 properties
+System/MyModMaps.int: unchanged (3 properties)
+MyModTextures: nothing to export
+```
+
+A package whose localization can't be worked out (a superclass can't be
+found, or a class or a localized value can't be read), or whose file can't be
+read or written, is reported on standard error, and the command exits with
+code 1:
+
+```text
+usagi: MyMod.u: the superclass of Class'MyMod.Thing' can't be found
+```
+
+Unlike UCC, usagi only sees what's in the package files. A native package's
+classes that exist only in its DLL's C++ (such as `IpDrv`'s
+`CompressCommandlet`) aren't in its `.u`, so when an existing file is merged,
+their sections aren't kept, as UCC keeps them. A package written in
+UnrealScript alone has no such classes, and without an existing file there's
+no difference either.
+
 ### `usagi pkg export <PATHS>... --output <DIR>`
 
 Writes objects from package files to a directory: each object's native
@@ -1360,7 +1425,7 @@ standard error, and the command exits with code 1.
 | `--config FILE` | Use this configuration file. |
 | `--no-config` | Don't read a configuration file. |
 | `--color auto\|always\|never` | When to use colour. `auto` uses colour on a terminal, unless `NO_COLOR` is set. |
-| `-j N`, `--jobs N` | How many files to parse, packages to read and objects to export (`pkg export`), or UCC processes to run (`build --dumpint`), at once. Overrides `jobs`. Default: half the logical CPUs. |
+| `-j N`, `--jobs N` | How many files to parse, packages to read and objects to export (`pkg export`), packages to export localization for (`pkg dumpint`), or UCC processes to run (`build --dumpint`), at once. Overrides `jobs`. Default: half the logical CPUs. |
 
 The worker threads, and the UCC processes they start, run at a lower priority
 (nice 10) on Linux and macOS, so that a big run doesn't make the rest of the
@@ -1394,8 +1459,8 @@ Besides lint codes, a problem's code can be `parse` (a recovered problem),
 | 1 | `lint`: a lint problem, or a file that failed to parse; with `--fix`, a problem left after fixing; with `--diff`, a change to show. `parse`: a file that failed to parse. |
 | 1 | `build`: a package failed to compile, or a source file failed to parse. |
 | 1 | `format --check`: a file would change. |
-| 1 | `pkg obj`, `pkg export`, `pkg diff`: an object whose data is malformed. `pkg defaults`: a class whose defaults can't be worked out. `pkg diff --exit-code`: the packages differ. |
-| 2 | A usage error, a configuration error or a missing path. `pkg list`, `pkg flags`, `pkg obj`, `pkg defaults`, `pkg export`, `pkg diff`: a file that can't be read or isn't a valid package; `pkg flags`: an official package without `--force`; `pkg obj`, `pkg export`: an object that isn't in the package (for `pkg export`, in any of them) or isn't of the class given, or an invalid object reference; `pkg defaults`: a class that isn't in the package, or a name that isn't a class's; `pkg export`: the same package given twice, or files that can't be written. `pkg diff`: an argument that's neither a file nor a git revision, more than two revisions, a path outside the repository or not in a revision, a package that isn't stored locally (offline, an object in Git LFS that isn't in the cache, or a Git LFS pointer in the working tree), an object without wildcards that's in neither package, or `git` failing to read a file. `build`: a setup problem, such as a missing folder, or a locked package that would have to be rebuilt. `format --check`: a file that couldn't be formatted (without `--check`, such a file is reported, but doesn't fail the run); `format -`: standard input couldn't be formatted. |
+| 1 | `pkg obj`, `pkg export`, `pkg diff`: an object whose data is malformed. `pkg defaults`: a class whose defaults can't be worked out. `pkg dumpint`: a package whose localization can't be worked out, or whose `.int` file can't be read or written. `pkg diff --exit-code`: the packages differ. |
+| 2 | A usage error, a configuration error or a missing path. `pkg list`, `pkg flags`, `pkg obj`, `pkg defaults`, `pkg dumpint`, `pkg export`, `pkg diff`: a file that can't be read or isn't a valid package; `pkg dumpint`: an output folder that can't be made; `pkg flags`: an official package without `--force`; `pkg obj`, `pkg export`: an object that isn't in the package (for `pkg export`, in any of them) or isn't of the class given, or an invalid object reference; `pkg defaults`: a class that isn't in the package, or a name that isn't a class's; `pkg export`: the same package given twice, or files that can't be written. `pkg diff`: an argument that's neither a file nor a git revision, more than two revisions, a path outside the repository or not in a revision, a package that isn't stored locally (offline, an object in Git LFS that isn't in the cache, or a Git LFS pointer in the working tree), an object without wildcards that's in neither package, or `git` failing to read a file. `build`: a setup problem, such as a missing folder, or a locked package that would have to be rebuilt. `format --check`: a file that couldn't be formatted (without `--check`, such a file is reported, but doesn't fail the run); `format -`: standard input couldn't be formatted. |
 
 ## Configuration
 

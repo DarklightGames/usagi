@@ -5689,6 +5689,17 @@ fn defaults_prop(name: &str, kind: u8, value: &[u8]) -> Vec<u8> {
 /// A class's data: its superclass, first field and name, no script, then
 /// its defaults (tagged properties, ended by `None`).
 fn defaults_class(super_class: i32, children: i32, name: &str, defaults: &[u8]) -> Vec<u8> {
+    defaults_class_with_flags(super_class, children, name, defaults, 0)
+}
+
+/// A class's data, as [`defaults_class`], with its `ClassFlags`.
+fn defaults_class_with_flags(
+    super_class: i32,
+    children: i32,
+    name: &str,
+    defaults: &[u8],
+    flags: u32,
+) -> Vec<u8> {
     let mut data = compact_index(super_class); // SuperField
     data.push(0); // Next
     data.push(0); // ScriptText
@@ -5699,7 +5710,7 @@ fn defaults_class(super_class: i32, children: i32, name: &str, defaults: &[u8]) 
     data.extend(0i32.to_le_bytes()); // TextPos
     data.extend(0i32.to_le_bytes()); // Script size
     data.extend([0; 8 + 8 + 2 + 4]); // ProbeMask, IgnoreMask, LabelTableOffset, StateFlags
-    data.extend(0u32.to_le_bytes()); // ClassFlags
+    data.extend(flags.to_le_bytes()); // ClassFlags
     data.extend([0; 16]); // ClassGuid
     data.extend([0, 0]); // Dependencies, PackageImports
     data.push(0); // ClassWithin
@@ -5713,10 +5724,15 @@ fn defaults_class(super_class: i32, children: i32, name: &str, defaults: &[u8]) 
 /// A property declaration: no tagged properties, then `SuperField`,
 /// `Next`, `ArrayDim`, `PropertyFlags` and `Category`.
 fn defaults_decl(next: i32, category: &str) -> Vec<u8> {
+    defaults_decl_with_flags(next, category, 0)
+}
+
+/// A property declaration, as [`defaults_decl`], with its `PropertyFlags`.
+fn defaults_decl_with_flags(next: i32, category: &str, flags: u32) -> Vec<u8> {
     let mut data = vec![0, 0];
     data.extend(compact_index(next));
     data.extend(1i32.to_le_bytes());
-    data.extend(0u32.to_le_bytes());
+    data.extend(flags.to_le_bytes());
     data.extend(compact_index(defaults_name(category)));
     data
 }
@@ -5771,6 +5787,123 @@ fn defaults_package() -> Vec<u8> {
             (0, 0, n("None"), 0, vec![]),
         ],
     )
+}
+
+/// A package for DumpInt: `Base` (localized if `localized`), with
+/// `Count=5` and a localized `Title="Hi"`, and `Derived`, which extends it
+/// with `Title="Yo"`.
+fn dumpint_package(localized: bool) -> Vec<u8> {
+    let n = defaults_name;
+    let imports = [
+        (n("Core"), n("Package"), 0, n("Core")),
+        (n("Core"), n("Class"), -1, n("IntProperty")),
+        (n("Core"), n("Class"), -1, n("StrProperty")),
+    ];
+    let mut base = defaults_prop("Count", 2, &5i32.to_le_bytes());
+    base.extend(defaults_prop("Title", 13, &[3, b'H', b'i', 0]));
+    let derived = defaults_prop("Title", 13, &[3, b'Y', b'o', 0]);
+    let class_flags = if localized { 0x20 } else { 0 };
+    let flags = 0x00070004;
+    package_file(
+        DEFAULTS_NAMES,
+        &imports,
+        &[
+            (
+                0,
+                0,
+                n("Base"),
+                flags,
+                defaults_class_with_flags(0, 3, "Base", &base, class_flags),
+            ),
+            (
+                0,
+                0,
+                n("Derived"),
+                flags,
+                defaults_class(1, 0, "Derived", &derived),
+            ),
+            (-2, 1, n("Count"), flags, defaults_decl(4, "Stats")),
+            (
+                -3,
+                1,
+                n("Title"),
+                flags,
+                defaults_decl_with_flags(0, "None", 0x8000),
+            ),
+        ],
+    )
+}
+
+#[test]
+fn pkg_dumpint_writes_each_packages_localization() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("Loc.u"), dumpint_package(true)).unwrap();
+    fs::write(dir.path().join("Plain.u"), dumpint_package(false)).unwrap();
+    usagi(dir.path())
+        .args(["pkg", "dumpint", "Loc.u", "Plain.u"])
+        .assert()
+        .code(0)
+        .stdout("./Loc.int: exported 2 properties\nPlain: nothing to export\n");
+    let expected = "[Base]\r\nTitle=\"Hi\"\r\n\r\n[Derived]\r\nTitle=\"Yo\"\r\n\r\n";
+    assert_eq!(
+        fs::read_to_string(dir.path().join("Loc.int")).unwrap(),
+        expected
+    );
+    assert!(!dir.path().join("Plain.int").exists());
+    // Again: the same, so it's left as it is.
+    usagi(dir.path())
+        .args(["pkg", "dumpint", "Loc.u"])
+        .assert()
+        .code(0)
+        .stdout("./Loc.int: unchanged (2 properties)\n");
+
+    // Into another folder, over the file there (in any case), keeping its
+    // standard sections.
+    let out = dir.path().join("out");
+    fs::create_dir(&out).unwrap();
+    fs::write(
+        out.join("loc.INT"),
+        "[Base]\r\nTitle=\"Old\"\r\n[public]\r\nObject=(Name=Loc.Base)\r\n",
+    )
+    .unwrap();
+    usagi(dir.path())
+        .args(["pkg", "dumpint", "--output", "out", "Loc.u"])
+        .assert()
+        .code(0)
+        .stdout("out/loc.INT: exported 2 properties\n");
+    assert_eq!(
+        fs::read_to_string(out.join("loc.INT")).unwrap(),
+        format!("[Public]\r\nObject=(Name=Loc.Base)\r\n\r\n{}", expected)
+    );
+    // A folder that isn't there yet.
+    usagi(dir.path())
+        .args(["pkg", "dumpint", "-o", "new/int", "Loc.u"])
+        .assert()
+        .code(0);
+    assert!(dir.path().join("new/int/Loc.int").exists());
+}
+
+#[test]
+fn pkg_dumpint_reports_packages_it_cant_export() {
+    let dir = defaults_dir();
+    fs::write(dir.path().join("Loc.u"), dumpint_package(true)).unwrap();
+    usagi(dir.path())
+        .args(["pkg", "dumpint", "Defs.u", "Loc.u"])
+        .assert()
+        .code(1)
+        .stdout("./Loc.int: exported 2 properties\n")
+        .stderr("usagi: Defs.u: the superclass of Class'Defs.Orphan' can't be found\n");
+    usagi(dir.path())
+        .args(["pkg", "dumpint", "Missing.u"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::starts_with("usagi: Missing.u: "));
+    // A file where the folder should be.
+    usagi(dir.path())
+        .args(["pkg", "dumpint", "-o", "Loc.u", "Loc.u"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::starts_with("usagi: Loc.u: "));
 }
 
 fn pkg_defaults(dir: &Path, args: &[&str]) -> assert_cmd::assert::Assert {

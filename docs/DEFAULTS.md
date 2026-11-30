@@ -1,8 +1,8 @@
 # Classes' defaults
 
 How usagi works out a class's default properties, the same way from a
-compiled package or from source, and what uses them: `usagi pkg defaults`
-and the R019 `redundant-default-property` lint. The code follows this
+compiled package or from source, and what uses them: `usagi pkg defaults`,
+`usagi pkg dumpint` and the R019 `redundant-default-property` lint. The code follows this
 document; when one changes, change the other with it.
 
 | Crate | Path | Contents |
@@ -12,10 +12,13 @@ document; when one changes, change the other with it.
 | | `src/defaults.rs` | `ClassSource`, `ClassLibrary` and `Defaults`, which works a class's defaults out through its chain and keeps them. |
 | | `src/text.rs` | Values as text: `ExportTextItem`, `ExportText`, `ExportProperties`. |
 | | `src/import.rs` | Text as values: `ImportProperties`, `ImportText`, and reading `defaultproperties` lines. |
+| | `src/localization.rs` | `.int` files (`ConfigFile`, `IntExport`) and an object's localized properties as lines (`localized`): DumpInt's `IntExport`. |
 | `usagi-pkg` | `src/defaults.rs` | `Packages` as a `ClassSource`. |
+| | `src/localization.rs` | `dump_int`: the objects of a package DumpInt exports, and their values. |
 | `usagi-core` | `src/defaults.rs` | `SourceClasses`: a project's source as a `ClassSource`. |
 | | `src/project_lint.rs` | R019. |
 | `usagi-cli` | `src/pkg/defaults.rs` | `usagi pkg defaults`. |
+| | `src/pkg/dumpint.rs` | `usagi pkg dumpint`. |
 
 `usagi-object` reads neither packages nor source: its users give it
 classes. `usagi-core` doesn't depend on `usagi-pkg`, so a project's classes
@@ -254,6 +257,114 @@ Prints a class's defaults from packages, as `ExportProperties` would, by
 default against its superclass's (what its `defaultproperties` would say),
 or with `--all` against zero. See [CLI.md](CLI.md#usagi-pkg-defaults-path-classes).
 
+## DumpInt
+
+`ucc dumpint` (`UDumpIntCommandlet`, `Editor/Src/UDumpIntCommandlet.cpp`)
+loads a package and writes its localization file with `IntExport`
+(`Editor/Src/xEdInt.cpp`). It sets `GUglyHackFlags |= 64` first, so classes
+load without their config or localization (`UClass::Serialize`): their
+defaults are exactly the package's, as worked out above. Checked on RO's
+UCC: an existing `.int`, in the game's `System` or the mod's, doesn't
+change what's exported.
+
+### Which objects
+
+Every object in the package (`FObjectIterator`, `IsIn`), except those with
+`RF_NotForClient` or `RF_NotForServer`:
+
+- A class whose `ClassFlags` have `CLASS_Localized`, which a class inherits
+  (`CLASS_Inherit`, `UClass::Link`).
+- An object whose class is localized. One in a class (its outer is a class)
+  is exported only if it has `RF_PerObjectLocalized`, which `ImportProperties`
+  gives a `begin object` of a localized class (`Editor/Src/UnEditor.cpp`);
+  any other only if `ExportInstances`, which the commandlet sets unless the
+  file is a `.u` (`Right(2) != ".u"`, in any case).
+
+A class with no data was deleted, and isn't loaded. The objects are sorted
+by their path names, compared with case (`Compare`, whose first line
+returns: the rest of it is dead code).
+
+### Each object's lines
+
+`IntExportStruct` goes through the object's properties in `TFieldIterator`
+order (its class's own, then its superclass's) and skips those that aren't
+localized: `IsLocalized` is `CPF_Localized`, or for a struct a localized
+member, and for an array a localized inner property (which has the array's
+`CPF_Localized`: `CPF_PropagateToArrayInner`). Each element is a key, `Name`
+or `Name[1]`; a struct's members are each a key of their own, after the
+struct's and a dot (`Where.Label`), the same way down.
+
+`IntExportProp` compares each other value with what it inherits, and leaves
+it out if it's the same (`UProperty::Identical`):
+
+| Object | Section | Keys | Compared with |
+|---|---|---|---|
+| A class | its name | `Name` | its superclass's defaults, for a property the superclass has (`SuperClass->IsChildOf(OuterClass)`); one the class declares itself is never left out |
+| An object in a class | the class's name | `Object.Name` | its class's defaults |
+| Any other object | its name | `Name` | its class's defaults |
+
+The exception is for the cache: a class whose superclass is
+`CLASS_NoCacheExport` and which isn't itself still exports a value that's the
+same, if its property is `CPF_Cache` or a struct's member.
+
+The value is `ExportTextItem` with `PPF_Delimited | PPF_LocalizedOnly`, with
+no default: strings and names in double quotes (nothing for an empty one,
+and nothing inside them escaped), numbers and enums as T3D has them, and a
+dynamic array as `("One",,"Three")`, an element that's zero left empty
+(`UArrayProperty::ExportTextItem`), and a struct in one as its localized
+members. A value whose text is empty (or `""`) isn't exported.
+
+Each line is set with `FConfigCacheIni::SetString`: in the section, added at
+the end if it isn't there yet; a key that's there (in any case) has its
+first value replaced, unless that's the same in any case. "Exported N
+properties" counts every line set.
+
+### The file
+
+The lines are set in a temporary file. If the package's `.int` is there,
+its standard sections (`DecoText`, `Errors`, `General`, `KeyNames`,
+`Language`, `Progress`, `Public`, `Query`, `TcpNetDriver`, `UpgradeDrivers`,
+`UdpBeacon`) and those named after the package's commandlet classes are
+first written to the temporary file, under those names, each value in double
+quotes unless it's a number (`FString::IsNumeric`), and read back
+(`FConfigFile::Read`, which takes off trailing spaces and the enclosing
+quotes).
+
+The temporary file replaces the `.int` only if a line was set (`Dirty`) and
+the two aren't the same (`FConfigFile`'s `operator==`): the same sections and
+keys in the same order, names and values compared in any case, and a value
+the same as the other with its quotes taken off. Otherwise the `.int` is left
+as it is, and a package with nothing to export gets none.
+
+`FConfigFile::Write` writes each section as `[Name]`, its `Key=Value` lines
+and a blank line, every line ending in CR LF (it's a Windows build), values
+as they are. `appSaveStringToFile` saves single bytes if every character is
+below 256, and otherwise UTF-16 after a byte order mark.
+
+What usagi can't see: classes that exist only in a native package's C++,
+which aren't in its `.u` but are in memory, in the package, when UCC runs
+(`IpDrv`'s `CompressCommandlet` and `DecompressCommandlet`, `Engine`'s
+`MasterMD5Commandlet` and `UModUnpackCommandlet`). UCC keeps their sections
+of an existing `.int`, as commandlets', and usagi doesn't.
+
+### The check
+
+On Red Orchestra and Darkest Hour, against RO's `UCC.exe` (under Wine) on a
+scratch copy of the game:
+
+- With no `.int` beforehand, as `usagi build` runs it: all 67 packages (27 of
+  RO's, 20 of Darkest Hour's as released, and 20 built from its current
+  source). The 54 files are the same, byte for byte, the 13 packages UCC
+  wrote no file for get none, and every "Exported N properties" is the same.
+- Over an existing `.int`: RO's and Darkest Hour's shipped files, unchanged
+  and with values changed, values in other cases, trailing spaces, standard
+  sections in another case, duplicate keys and sections that aren't kept.
+  The same, except `Engine.int` and `IpDrv.int`, for the C++ classes above.
+
+UCC took 79 seconds for Darkest Hour's 20 packages, one after another (about
+4 seconds each, mostly starting the engine under Wine), and 41 seconds for
+RO's 27; `usagi pkg dumpint` took 0.6 and 0.2 seconds, on one thread.
+
 ## Next
 
 - The packages' `ClassLibrary`, and `usagi lint` finding a game's packages,
@@ -261,8 +372,8 @@ or with `--all` against zero. See [CLI.md](CLI.md#usagi-pkg-defaults-path-classe
   defaults (step 5 of [PROJECT_ANALYSIS.md](PROJECT_ANALYSIS.md)). With the
   packages loaded, objects named without their group could be resolved as
   the engine resolves them.
-- DumpInt: a class's localized properties, from its defaults, as `.int`
-  sections (`IntExport` in `Editor/Src/xEdInt.cpp`).
+- `usagi build --dumpint` exporting localization with `dump_int` instead
+  of a UCC per package, once the packages are compiled.
 - Instances: a placed actor's values are its class's defaults with its own
   tags on top, the same way. [RUNTIME.md](RUNTIME.md) designs this, with
   config, editing and saving packages.

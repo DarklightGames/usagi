@@ -13,7 +13,7 @@ static analysis on it, building mods with UCC, and reading package files:
 | `crates/usagi-object` | Objects' properties and values, wherever their classes come from (`usagi_object`): layouts, values, classes' defaults worked out through their chains, values as text and from text, and localization (`.int`) files as DumpInt writes them (`localization`). See [Defaults](#defaults). |
 | `crates/usagi-pkg` | The package reader (`usagi_pkg`). See [Packages](#packages). |
 | `crates/usagi-io` | Exporting package data to file formats (`usagi_io`): asset models, adapters from `usagi-pkg`'s types, and writers. See [Exporting](#exporting). |
-| `crates/usagi-cli` | The `usagi` binary: `parse`, `lint` (and `lint rule`), `format` (in `src/format.rs`), `build` (in `src/build/`), `pkg` (in `src/pkg/`; `pkg obj` in `obj.rs`, `pkg defaults` in `defaults.rs`, `pkg export` in `export.rs`, `pkg diff` in `diff.rs`, and finding a game's `Paths` in `game.rs`) and configuration files. Its tests are in `tests/cli.rs`. |
+| `crates/usagi-cli` | The `usagi` binary: `parse`, `lint` (and `lint rule`), `format` (in `src/format.rs`), `build` (in `src/build/`), `pkg` (in `src/pkg/`; `pkg obj` in `obj.rs`, `pkg defaults` in `defaults.rs`, `pkg dumpint` in `dumpint.rs`, `pkg export` in `export.rs`, `pkg diff` in `diff.rs`, and finding a game's `Paths` in `game.rs`) and configuration files. Its tests are in `tests/cli.rs`. |
 
 Paths below are relative to `crates/usagi-core`.
 
@@ -180,8 +180,10 @@ do `usagi-pkg/src/defaults.rs`, `usagi-pkg/src/localization.rs`,
 
 Check changes on real classes, as the document's checks do: a package's
 classes' defaults should give back exactly their tags (`Values::changes`),
-and source's defaults should match its compiled packages' (Red Orchestra
-with Darkest Hour has both). Never write to the game's or the corpus's files:
+source's defaults should match its compiled packages' (Red Orchestra
+with Darkest Hour has both), and `usagi pkg dumpint` should write the same
+files as UCC's DumpInt (run on a scratch copy of the game, never the
+install). Never write to the game's or the corpus's files:
 apply R019's fixes to a copy.
 
 ## Exporting

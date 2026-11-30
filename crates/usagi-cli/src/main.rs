@@ -237,6 +237,10 @@ fn run(cli: Cli) -> Result<bool, String> {
             PkgCommand::Defaults(args) => {
                 pkg::defaults::defaults(args, color, &mut io::stdout().lock(), &mut io::stderr())
             }
+            PkgCommand::Dumpint(args) => {
+                let threads = cli.jobs.map_or_else(config::default_jobs, usize::from);
+                pkg::dumpint::dumpint(args, threads, &mut io::stdout().lock(), &mut io::stderr())
+            }
             PkgCommand::Export(args) => {
                 let threads = cli.jobs.map_or_else(config::default_jobs, usize::from);
                 pkg::export::export(args, threads, &mut io::stdout().lock(), &mut io::stderr())
