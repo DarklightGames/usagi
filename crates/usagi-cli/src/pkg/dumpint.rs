@@ -27,7 +27,8 @@ pub enum Outcome {
     Nothing,
 }
 
-/// Exports a package's localization to `dir`, as DumpInt does: to
+/// Exports a package's localization to `dir` (empty for the current
+/// folder), as DumpInt does: to
 /// `<Package>.int`, keeping some of the file already there (in any case),
 /// and leaving it as it is if what's exported is the same.
 ///
@@ -41,7 +42,14 @@ pub fn dump(
     dir: &Path,
 ) -> Result<Outcome, String> {
     let name = format!("{}.int", package.name);
-    let existing_path = find_ci(dir, &name);
+    // An empty `dir` is the current folder, and its files are named alone.
+    let here = dir.as_os_str().is_empty();
+    let existing_path = find_ci(if here { Path::new(".") } else { dir }, &name).map(|path| {
+        match path.strip_prefix(".") {
+            Ok(alone) if here => alone.to_path_buf(),
+            _ => path,
+        }
+    });
     let existing = match &existing_path {
         Some(path) => {
             let bytes = fs::read(path).map_err(|e| format!("{}: {}", path.display(), e))?;
@@ -110,10 +118,7 @@ pub fn dumpint(
             .map(|(path, package, packages)| {
                 let dir = match &args.output {
                     Some(dir) => dir.clone(),
-                    None => match path.parent() {
-                        Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
-                        _ => PathBuf::from("."),
-                    },
+                    None => path.parent().map(Path::to_path_buf).unwrap_or_default(),
                 };
                 let defaults = &defaults[&(Arc::as_ptr(packages) as usize)];
                 dump(defaults, package, exports_instances(path), &dir)

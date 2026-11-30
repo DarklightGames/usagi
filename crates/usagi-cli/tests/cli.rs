@@ -5909,7 +5909,7 @@ fn pkg_dumpint_writes_each_packages_localization() {
         .args(["pkg", "dumpint", "Loc.u", "Plain.u"])
         .assert()
         .code(0)
-        .stdout("./Loc.int: exported 2 properties\nPlain: nothing to export\n");
+        .stdout("Loc.int: exported 2 properties\nPlain: nothing to export\n");
     let expected = "[Base]\r\nTitle=\"Hi\"\r\n\r\n[Derived]\r\nTitle=\"Yo\"\r\n\r\n";
     assert_eq!(
         fs::read_to_string(dir.path().join("Loc.int")).unwrap(),
@@ -5921,7 +5921,7 @@ fn pkg_dumpint_writes_each_packages_localization() {
         .args(["pkg", "dumpint", "Loc.u"])
         .assert()
         .code(0)
-        .stdout("./Loc.int: unchanged (2 properties)\n");
+        .stdout("Loc.int: unchanged (2 properties)\n");
 
     // Into another folder, over the file there (in any case), keeping its
     // standard sections.
@@ -5936,7 +5936,10 @@ fn pkg_dumpint_writes_each_packages_localization() {
         .args(["pkg", "dumpint", "--output", "out", "Loc.u"])
         .assert()
         .code(0)
-        .stdout("out/loc.INT: exported 2 properties\n");
+        .stdout(format!(
+            "{}: exported 2 properties\n",
+            Path::new("out").join("loc.INT").display()
+        ));
     assert_eq!(
         fs::read_to_string(out.join("loc.INT")).unwrap(),
         format!("[Public]\r\nObject=(Name=Loc.Base)\r\n\r\n{}", expected)
@@ -5957,7 +5960,7 @@ fn pkg_dumpint_reports_packages_it_cant_export() {
         .args(["pkg", "dumpint", "Defs.u", "Loc.u"])
         .assert()
         .code(1)
-        .stdout("./Loc.int: exported 2 properties\n")
+        .stdout("Loc.int: exported 2 properties\n")
         .stderr("usagi: Defs.u: the superclass of Class'Defs.Orphan' can't be found\n");
     usagi(dir.path())
         .args(["pkg", "dumpint", "Missing.u"])
