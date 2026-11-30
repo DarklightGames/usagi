@@ -55,8 +55,9 @@ pub trait Reporter {
     fn ucc_line(&mut self, line: &str);
     /// After UCC exits, with the packages it compiled.
     fn compile_finished(&mut self, _compiled: &[&Package]) {}
-    /// Just after [`Reporter::compile_started`], when localization will be
-    /// exported, for up to `packages`: each as soon as it's compiled.
+    /// When localization starts being exported, for up to `packages`: with
+    /// UCC's DumpInt, just after [`Reporter::compile_started`], each as soon
+    /// as it's compiled; in-process, after [`Reporter::compile_finished`].
     fn dumpint_started(&mut self, _packages: usize) -> Ticker {
         Ticker::default()
     }

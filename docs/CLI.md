@@ -280,24 +280,40 @@ A build does the following:
    are hidden unless `--verbose` is given; on a terminal, they drive the
    progress bars (see [Output](#output)).
 10. With `--dumpint`, exports the localization (`.int` files) of the
-    packages whose sources changed, each as soon as UCC has compiled it
-    (when UCC logs the heading of the next package, or exits), while UCC
-    compiles the rest. One fewer export than `--jobs` runs at once while
-    UCC is running, leaving it a job, and up to `--jobs` once it's done; with
-    `--jobs 1`, they wait for UCC. Each export writes its own log
+    packages whose sources changed and compiled, once UCC is done, as
+    [`pkg dumpint`](#usagi-pkg-dumpint-paths) does: in-process, `--jobs` at
+    once, without running UCC. An `.int` left in `System/` for one of them
+    (by an interrupted build) is removed before UCC starts. The packages they
+    extend are found by the `Paths` of the INI UCC reads (the mod's
+    `<Mod>.ini`, or the game's), or if it has none, of the game's
+    `Default.ini` and the mod's. A package with no localizable strings gets
+    no `.int` file, which isn't an error; one whose localization can't be
+    worked out is a failed export, shown after the compile. With
+    `--verbose`, each package's outcome is shown (`MyPkg: exported 42
+    properties`). With a mod, the `.int` files are moved to
+    `<root>/<Mod>/System`.
+
+    With `--ucc-dumpint`, UCC's DumpInt commandlet exports them instead,
+    one UCC for each package, each as soon as UCC has compiled it (when UCC
+    logs the heading of the next package, or exits), while UCC compiles the
+    rest. One fewer export than `--jobs` runs at once while UCC is running,
+    leaving it a job, and up to `--jobs` once it's done; with `--jobs 1`,
+    they wait for UCC. Each export writes its own log
     (`-LOG=usagi-dumpint-<Package>.log` in `System/`, removed afterwards), so
     that `System/UCC.log` stays the build's. Their output is shown only for
-    the ones that fail, or with `--verbose`, after the compile. An
-    export succeeds when UCC reports no errors (a package with no localizable
-    strings gets no `.int` file, which isn't an error), except those for
-    the words of its own command line: DumpInt treats each as a package to
-    export, so it always reports `No packages found matching
-    Editor.DumpIntCommandlet!`, and the same for `-ini=...` (without a mod)
-    and `-LOG=...`; it skips only `-mod=`. Those errors are ignored and not
-    shown. With a
-    mod, the `.int` files are moved to `<root>/<Mod>/System`.
-    `System/UCC.log` is restored to the log of the build in any case, for
-    editors that read errors from it.
+    the ones that fail, or with `--verbose`, after the compile. An export
+    succeeds when UCC reports no errors, except those for the words of its
+    own command line: DumpInt treats each as a package to export, so it
+    always reports `No packages found matching Editor.DumpIntCommandlet!`,
+    and the same for `-ini=...` (without a mod) and `-LOG=...`; it skips only
+    `-mod=`. Those errors are ignored and not shown. `System/UCC.log` is
+    restored to the log of the build in any case, for editors that read
+    errors from it.
+
+    The two write the same files, except that within a build, UCC's DumpInt
+    sometimes writes every string of a package in doubled quotes
+    (`Title=""Options""`, which the game reads as `"Options"`, quotes
+    included); see [DEFAULTS.md](DEFAULTS.md#in-a-build).
 11. With a mod, moves the compiled packages to `<root>/<Mod>/System`, once
     every export is done.
 12. Records each compiled package's sources in `.usagi-build.toml`, in the
@@ -369,6 +385,7 @@ removed (step 3), even if it matches `locked`. Nothing is locked by default.
 | `--clean` | Rebuild every package and export localization. |
 | `--break-lock` | Build even if another build holds the build lock, rather than waiting for it. |
 | `--dumpint` | Export localization for the packages that changed. |
+| `--ucc-dumpint` | Export localization with UCC's DumpInt commandlet, one UCC for each package, rather than in-process. |
 | `--debug` | Compile debug packages, for UDebugger. |
 | `--ignore-dependencies` | Don't rebuild the packages after one that changed. |
 | `--no-check` | Don't parse the sources before compiling. |
@@ -444,8 +461,9 @@ On a terminal, or with `--progress always`, it shows live progress instead:
   `Compiling` and `Importing Defaults for` messages.
 - The next few packages are listed as waiting, and a bar shows the whole
   build's progress through parsing and compiling.
-- Exporting localization has a bar of the packages exported, below the
-  waiting list, from when UCC starts: exports run while it compiles.
+- Exporting localization has a bar of the packages exported, once UCC is
+  done; with `--ucc-dumpint`, below the waiting list from when UCC starts,
+  since exports run while it compiles.
 - A finished step stays as a line: `✓` with its time and any warnings, or
   `✗` with its errors. A package that UCC didn't get to is `not compiled`.
 - UCC's errors and warnings are collected and printed at the end, under the
@@ -1425,7 +1443,7 @@ standard error, and the command exits with code 1.
 | `--config FILE` | Use this configuration file. |
 | `--no-config` | Don't read a configuration file. |
 | `--color auto\|always\|never` | When to use colour. `auto` uses colour on a terminal, unless `NO_COLOR` is set. |
-| `-j N`, `--jobs N` | How many files to parse, packages to read and objects to export (`pkg export`), packages to export localization for (`pkg dumpint`), or UCC processes to run (`build --dumpint`), at once. Overrides `jobs`. Default: half the logical CPUs. |
+| `-j N`, `--jobs N` | How many files to parse, packages to read and objects to export (`pkg export`), packages to export localization for (`pkg dumpint`, `build --dumpint`), or UCC processes to run (`build --dumpint --ucc-dumpint`), at once. Overrides `jobs`. Default: half the logical CPUs. |
 
 The worker threads, and the UCC processes they start, run at a lower priority
 (nice 10) on Linux and macOS, so that a big run doesn't make the rest of the

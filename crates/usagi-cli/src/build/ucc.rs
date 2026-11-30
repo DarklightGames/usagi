@@ -180,22 +180,14 @@ impl Ucc {
 
     /// Starts exporting localization in the background (see [`Exporter`]),
     /// with `extra_args` given to each DumpInt, `jobs` at most at once and
-    /// `limit` at first. `packages` are those that may be queued: any `.int`
-    /// already written for them is removed first, since one left by an
-    /// interrupted build would look like success.
+    /// `limit` at first.
     pub fn exporter(
         &self,
-        packages: &[&str],
         extra_args: &[String],
         jobs: usize,
         limit: usize,
         ticker: Ticker,
-    ) -> Result<Exporter, String> {
-        for package in packages {
-            if let Some(path) = find_ci(&self.sys_dir, &format!("{}.int", package)) {
-                std::fs::remove_file(&path).map_err(|e| format!("{}: {}", path.display(), e))?;
-            }
-        }
+    ) -> Exporter {
         let shared = Arc::new(Shared {
             queue: Mutex::new(Queue {
                 limit,
@@ -221,13 +213,13 @@ impl Ucc {
                 })
             })
             .collect();
-        Ok(Exporter {
+        Exporter {
             ucc: self.clone(),
             extra_args: extra_args.to_vec(),
             shared,
             workers,
             queued: Vec::new(),
-        })
+        }
     }
 
     /// What exporting `package` came to. A package fails if UCC fails. A

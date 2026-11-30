@@ -1244,7 +1244,10 @@ fn format_config() {
 /// UCC reports them. With `-mod=`,
 /// the packages are the `+EditPackages` of the mod's `Default.ini`, compiled ones are in the mod's System folder,
 /// and new ones are written to `System/`; with `-ini=`, the packages are that
-/// INI's `EditPackages`, all in `System/`. `dumpint` writes the package's
+/// INI's `EditPackages`, all in `System/`. A compiled package is a copy of
+/// `System/localized.pkg`, or of `System/plain.pkg` if a source mentions
+/// `NoStrings`, where they are (see [`fake_packages`]), and otherwise only
+/// its name. `dumpint` writes the package's
 /// `.int` (unless a source mentions `NoStrings`: one with no localizable
 /// strings gets none), and fails with the errors that the real DumpInt reports for its own
 /// name, `-ini=` and `-LOG=`. Both overwrite `UCC.log`, or the log `-LOG=` names. If `wait-for`
@@ -1303,7 +1306,11 @@ if [ "$cmd" = Editor.MakeCommandlet ]; then
         printf '%s\r\n' "$p.Broken: Unknown property in defaults:     Bogus=1"
       fi
     else
-      echo "$p" > $p.u
+      # A real package, if there are templates: one with a localized class,
+      # or none if a source mentions `NoStrings`.
+      template=localized.pkg
+      grep -q NoStrings ../$p/Classes/*.uc && template=plain.pkg
+      if [ -f $template ]; then cp $template $p.u; else echo "$p" > $p.u; fi
       echo "$p" >> ../made.log
     fi
   done
@@ -1326,7 +1333,7 @@ fi
 fn game() -> TempDir {
     let default_ini =
         "[Editor.EditorEngine]\r\n+EditPackages=A\r\n+EditPackages=B\r\n+EditPackages=C\r\n";
-    project(&[
+    let dir = project(&[
         ("usagi.toml", "[build]\nmod = \"Mod\"\nwine = \"sh\"\n"),
         ("System/UCC.exe", FAKE_UCC),
         ("System/Core.u", ""),
@@ -1338,7 +1345,17 @@ fn game() -> TempDir {
         ("A/Classes/A.uc", "class A extends Object;\n"),
         ("B/Classes/B.uc", "class B extends A;\n"),
         ("C/Classes/C.uc", "class C extends B;\n"),
-    ])
+    ]);
+    fake_packages(dir.path());
+    dir
+}
+
+/// The packages the fake UCC compiles: real ones, so that their
+/// localization can be exported.
+#[cfg(unix)]
+fn fake_packages(root: &Path) {
+    fs::write(root.join("System/localized.pkg"), dumpint_package(true)).unwrap();
+    fs::write(root.join("System/plain.pkg"), dumpint_package(false)).unwrap();
 }
 
 #[cfg(unix)]
@@ -1569,7 +1586,7 @@ fn build_live_progress_exports_while_compiling() {
     let dir = game();
     let root = dir.path();
     fs::write(root.join("System/wait-for"), "A").unwrap();
-    let (code, out) = build_live(root, &["--dumpint", "-j", "2"], "C");
+    let (code, out) = build_live(root, &["--dumpint", "--ucc-dumpint", "-j", "2"], "C");
     assert_eq!(code, 0, "{}", out);
     assert!(out.contains("Exporting localization"), "{}", out);
     assert!(out.contains("+ Localization"), "{}", out);
@@ -1923,7 +1940,7 @@ fn jobs_flag_and_setting() {
 #[cfg(unix)]
 fn modless_game(config: &str) -> TempDir {
     let edit_packages = "[Editor.EditorEngine]\r\nEditPackages=Core\r\nEditPackages=NoSource\r\nEditPackages=A\r\nEditPackages=B\r\nEditPackages=C\r\n";
-    project(&[
+    let dir = project(&[
         ("usagi.toml", &format!("[build]\nwine = \"sh\"\n{}", config)),
         ("System/UCC.exe", FAKE_UCC),
         ("System/Core.u", "stock"),
@@ -1936,7 +1953,9 @@ fn modless_game(config: &str) -> TempDir {
         ("A/Classes/A.uc", "class A extends Object;\n"),
         ("B/Classes/B.uc", "class B extends A;\n"),
         ("C/Classes/C.uc", "class C extends B;\n"),
-    ])
+    ]);
+    fake_packages(dir.path());
+    dir
 }
 
 #[cfg(unix)]
@@ -1961,16 +1980,63 @@ fn dumpint_without_localizable_strings_is_not_an_error() {
         "class C extends B; // NoStrings\n",
     )
     .unwrap();
-    let (code, out) = build(root, &["--dumpint"]);
+    for args in [&["--dumpint"][..], &["--clean", "--ucc-dumpint"]] {
+        let (code, out) = build(root, args);
+        assert_eq!(code, 0, "{}", out);
+        assert!(
+            out.contains("Exported localization: 4 succeeded, 0 failed"),
+            "{}",
+            out
+        );
+        assert!(!out.contains("no C.int was written"), "{}", out);
+        assert!(root.join("System/A.int").is_file());
+        assert!(!root.join("System/C.int").exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn dumpint_exports_in_process_once_compiled() {
+    let dir = game();
+    let root = dir.path();
+    // A `.int` left in `System/` by an interrupted build is removed.
+    fs::write(root.join("System/A.int"), "[Stale]\r\n").unwrap();
+    let (code, out) = build(root, &["--dumpint", "--verbose"]);
     assert_eq!(code, 0, "{}", out);
+    assert!(out.contains("A: exported 2 properties"), "{}", out);
     assert!(
-        out.contains("Exported localization: 4 succeeded, 0 failed"),
+        out.contains("Exported localization: 3 succeeded, 0 failed"),
         "{}",
         out
     );
-    assert!(!out.contains("no C.int was written"), "{}", out);
-    assert!(root.join("System/A.int").is_file());
-    assert!(!root.join("System/C.int").exists());
+    // As DumpInt writes it, not as the fake UCC's DumpInt would.
+    assert_eq!(
+        fs::read_to_string(root.join("Mod/System/A.int")).unwrap(),
+        "[Base]\r\nTitle=\"Hi\"\r\n\r\n[Derived]\r\nTitle=\"Yo\"\r\n\r\n"
+    );
+    assert!(!root.join("System/A.int").exists());
+    // No UCC ran for it: no log of its own.
+    assert_eq!(
+        fs::read_to_string(root.join("System/UCC.log")).unwrap(),
+        "make\n"
+    );
+
+    // A package that can't be read is a failed export, shown, which doesn't
+    // fail the build.
+    fs::remove_file(root.join("System/localized.pkg")).unwrap();
+    fs::write(
+        root.join("C/Classes/C.uc"),
+        "class C extends B; // changed\n",
+    )
+    .unwrap();
+    let (code, out) = build(root, &["--dumpint"]);
+    assert_eq!(code, 0, "{}", out);
+    assert!(
+        out.contains("Exported localization: 0 succeeded, 1 failed (C)"),
+        "{}",
+        out
+    );
+    assert!(out.contains("C: "), "{}", out);
 }
 
 #[cfg(unix)]
@@ -1980,7 +2046,7 @@ fn dumpint_exports_packages_while_the_rest_compile() {
     let root = dir.path();
     // The fake make waits for A's `.int` before compiling B.
     fs::write(root.join("System/wait-for"), "A").unwrap();
-    let (code, out) = build(root, &["--dumpint", "-j", "2"]);
+    let (code, out) = build(root, &["--dumpint", "--ucc-dumpint", "-j", "2"]);
     assert_eq!(code, 0, "{}", out);
     assert!(out.contains("exported early"), "{}", out);
     assert!(
@@ -2004,7 +2070,7 @@ fn dumpint_exports_packages_while_the_rest_compile() {
     );
 
     // With one job, UCC has it until it's done.
-    let (code, out) = build(root, &["--clean", "-j", "1"]);
+    let (code, out) = build(root, &["--clean", "--ucc-dumpint", "-j", "1"]);
     assert_eq!(code, 0, "{}", out);
     assert!(!out.contains("exported early"), "{}", out);
     assert!(

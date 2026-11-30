@@ -86,13 +86,16 @@ in the same change as the CLI, and add a test to
 `src/build/` holds the build command: `mod.rs` (the steps, in order, for a
 mod or for the game itself without one, and the `build.locked` checks),
 `ini.rs` (UE2 `.ini` files and how a mod's `Default.ini` changes the game's),
-`ucc.rs` (running UCC), `diagnostic.rs` (rewriting UCC's errors as
+`ucc.rs` (running UCC, and its DumpInt with `--ucc-dumpint`),
+`localization.rs` (exporting localization in-process, with
+`usagi_pkg::dump_int`), `diagnostic.rs` (rewriting UCC's errors as
 `path:line: error: message`, with paths on this machine), `progress.rs` (what the build prints: plain lines,
 or live progress bars on a terminal, following UCC's output), `lock.rs` (the build lock, an OS lock on `<root>/.usagi-build.lock` so that one build at a time runs in a game directory), `manifest.rs` (the `.usagi-build.toml` record) and
 `version.rs` (the generated version class). Its CLI tests run a fake
 `UCC.exe`, a shell script run by `sh` in place of Wine, that imitates what the
 real one does to the file system with `-mod=` and with `-ini=`, including its
-quirks (see `FAKE_UCC` in `tests/cli.rs`). Unlike the real one, it matches
+quirks (see `FAKE_UCC` in `tests/cli.rs`); the packages it compiles are copies
+of real ones (`fake_packages`), so that their localization can be exported. Unlike the real one, it matches
 package file names case-sensitively. When UCC turns out to behave differently, change the fake to
 match and add a test.
 

@@ -529,6 +529,11 @@ pub struct BuildArgs {
     #[arg(long)]
     pub dumpint: bool,
 
+    /// Export localization with UCC's DumpInt commandlet, one UCC for each
+    /// package, rather than in-process (as `usagi pkg dumpint` does).
+    #[arg(long)]
+    pub ucc_dumpint: bool,
+
     /// Compile debug packages, for UDebugger.
     #[arg(long)]
     pub debug: bool,

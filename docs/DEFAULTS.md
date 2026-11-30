@@ -365,6 +365,22 @@ UCC took 79 seconds for Darkest Hour's 20 packages, one after another (about
 4 seconds each, mostly starting the engine under Wine), and 41 seconds for
 RO's 27; `usagi pkg dumpint` took 0.6 and 0.2 seconds, on one thread.
 
+### In a build
+
+`usagi build --dumpint` exports with `dump_int` once UCC has compiled the
+packages (`--ucc-dumpint` runs UCC's DumpInt instead). Clean builds of
+Darkest Hour (19 packages) on a scratch copy took 37 seconds in-process and
+41 with UCC's DumpInt, most of which is the compile both share.
+
+Within a build, UCC's DumpInt isn't always the same as on its own: now and
+then it writes every string of a package in doubled quotes
+(`MenuName=""Paratroopers""`), as if it had loaded the package's old
+localization into its defaults. Which package varies from build to build
+(`DH_Artillery` in one, `DH_SovietPlayers` in another); run on its own, on
+the same package, it writes `MenuName="Paratroopers"`, as `dump_int` does
+every time. The game reads the doubled value as `"Paratroopers"`, quotes
+included. Why it happens isn't known.
+
 ## Next
 
 - The packages' `ClassLibrary`, and `usagi lint` finding a game's packages,
@@ -372,8 +388,6 @@ RO's 27; `usagi pkg dumpint` took 0.6 and 0.2 seconds, on one thread.
   defaults (step 5 of [PROJECT_ANALYSIS.md](PROJECT_ANALYSIS.md)). With the
   packages loaded, objects named without their group could be resolved as
   the engine resolves them.
-- `usagi build --dumpint` exporting localization with `dump_int` instead
-  of a UCC per package, once the packages are compiled.
 - Instances: a placed actor's values are its class's defaults with its own
   tags on top, the same way. [RUNTIME.md](RUNTIME.md) designs this, with
   config, editing and saving packages.
