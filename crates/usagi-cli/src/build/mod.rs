@@ -17,9 +17,13 @@
 //! it in `EditPackages` (which may depend on it), unless
 //! `--ignore-dependencies` is given. Locked packages (`build.locked`) are
 //! never deleted or rebuilt; a build that would have to is an error.
+//!
+//! One build at a time runs in a game directory: a build waits for the build
+//! lock (see `lock`) before it changes anything.
 
 mod diagnostic;
 pub mod ini;
+mod lock;
 mod manifest;
 mod progress;
 mod ucc;
@@ -55,6 +59,8 @@ pub struct Options {
     /// Globs of the packages never to delete or rebuild.
     pub locked: Vec<String>,
     pub clean: bool,
+    /// Build even if another build holds the build lock.
+    pub break_lock: bool,
     pub dumpint: bool,
     pub debug: bool,
     pub ignore_dependencies: bool,
@@ -293,6 +299,12 @@ pub fn run(options: &Options) -> Result<bool, String> {
     let root = require_dir(options.root.clone(), "game directory")?;
     let sys_dir = require_dir(root.join("System"), "System directory")?;
     let locks = Locks::new(&options.locked)?;
+    let _lock = lock::acquire(
+        &root,
+        options.mod_name.as_deref(),
+        options.break_lock,
+        &mut |message| eprintln!("{}", message),
+    )?;
 
     if let Some(class_path) = &options.version_class {
         let version = options

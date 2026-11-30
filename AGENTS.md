@@ -85,7 +85,7 @@ mod or for the game itself without one, and the `build.locked` checks),
 `ini.rs` (UE2 `.ini` files and how a mod's `Default.ini` changes the game's),
 `ucc.rs` (running UCC), `diagnostic.rs` (rewriting UCC's errors as
 `path:line: error: message`, with paths on this machine), `progress.rs` (what the build prints: plain lines,
-or live progress bars on a terminal, following UCC's output), `manifest.rs` (the `.usagi-build.toml` record) and
+or live progress bars on a terminal, following UCC's output), `lock.rs` (the build lock, an OS lock on `<root>/.usagi-build.lock` so that one build at a time runs in a game directory), `manifest.rs` (the `.usagi-build.toml` record) and
 `version.rs` (the generated version class). Its CLI tests run a fake
 `UCC.exe`, a shell script run by `sh` in place of Wine, that imitates what the
 real one does to the file system with `-mod=` and with `-ini=`, including its

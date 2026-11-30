@@ -1715,6 +1715,107 @@ fn a_mods_file_is_skipped_for_the_game_directorys() {
     assert!(!concise(&mod_dir, &[]).contains("S003"));
 }
 
+/// Holds the build lock of `root` as another build would, saying it's
+/// `pid=4242`'s, building `Other`.
+#[cfg(unix)]
+fn hold_build_lock(root: &Path) -> fs::File {
+    use std::io::Write;
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(root.join(".usagi-build.lock"))
+        .unwrap();
+    file.lock().unwrap();
+    file.write_all(b"pid=4242\nstarted=0\nmod=Other\n").unwrap();
+    file
+}
+
+#[cfg(unix)]
+#[test]
+fn build_waits_for_the_build_lock() {
+    use std::io::{BufRead, BufReader, Read};
+    use std::process::Stdio;
+
+    let dir = game();
+    let root = dir.path();
+    let held = hold_build_lock(root);
+    let mut child = std::process::Command::new(assert_cmd::cargo::cargo_bin("usagi"))
+        .current_dir(root)
+        .args(["build", "--color", "never"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stderr = BufReader::new(child.stderr.take().unwrap());
+    let mut line = String::new();
+    stderr.read_line(&mut line).unwrap();
+    assert!(
+        line.starts_with("waiting for another build in "),
+        "{}",
+        line
+    );
+    assert!(line.contains("(pid 4242, mod Other, started "), "{}", line);
+    // It waits without changing anything.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(child.try_wait().unwrap().is_none());
+    assert_eq!(made(root), "");
+
+    drop(held);
+    let mut rest = String::new();
+    stderr.read_to_string(&mut rest).unwrap();
+    let output = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success(), "{}{}", stdout, rest);
+    assert!(stdout.contains("3 succeeded, 0 failed"), "{}", stdout);
+    assert_eq!(made(root), "A\nB\nC\n");
+    // The lock file stays, naming no build.
+    assert_eq!(
+        fs::read_to_string(root.join(".usagi-build.lock")).unwrap(),
+        ""
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn build_breaks_the_build_lock() {
+    let dir = game();
+    let root = dir.path();
+    let held = hold_build_lock(root);
+    let (code, out) = build(root, &["--break-lock"]);
+    assert_eq!(code, 0, "{}", out);
+    assert!(
+        out.contains(
+            "warning: building without the build lock, held by another build \
+             (pid 4242, mod Other, started "
+        ),
+        "{}",
+        out
+    );
+    assert_eq!(made(root), "A\nB\nC\n");
+    // The other build's lock is left as it was.
+    assert_eq!(
+        fs::read_to_string(root.join(".usagi-build.lock")).unwrap(),
+        "pid=4242\nstarted=0\nmod=Other\n"
+    );
+    drop(held);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_build_lock_file_left_behind_is_ignored() {
+    let dir = game();
+    let root = dir.path();
+    // As a build killed while it held the lock leaves it.
+    fs::write(root.join(".usagi-build.lock"), "pid=4242\nstarted=0\n").unwrap();
+    let (code, out) = build(root, &[]);
+    assert_eq!(code, 0, "{}", out);
+    assert!(!out.contains("waiting"), "{}", out);
+    assert!(!out.contains("build lock"), "{}", out);
+    assert_eq!(made(root), "A\nB\nC\n");
+}
+
 #[test]
 fn build_setup_errors() {
     let dir = project(&[("System/UCC.exe", "")]);

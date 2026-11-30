@@ -241,13 +241,15 @@ kinds:
 
 A build does the following:
 
-1. Writes the version class, if `build.version-class` is set. It isn't
+1. Takes the build lock (see [The build lock](#the-build-lock)), waiting
+   for any other build in the game directory to finish.
+2. Writes the version class, if `build.version-class` is set. It isn't
    rewritten if it's unchanged.
-2. With a mod, removes the mod's packages from `<root>/System`, even if
+3. With a mod, removes the mod's packages from `<root>/System`, even if
    they match `build.locked`. UCC loads them from the mod's `System` folder,
    so a copy left in `<root>/System` by an interrupted build would be loaded
    first.
-3. With a mod, if `Default.ini` changed since the last build (or there was
+4. With a mod, if `Default.ini` changed since the last build (or there was
    no build yet), or `--clean` is given, rebuilds every package and exports
    localization. In `<root>/<Mod>/System/<Mod>.ini`, the arrays that
    `Default.ini` changes with `+Key=`/`-Key=` (`EditPackages`,
@@ -256,21 +258,21 @@ A build does the following:
    has no `System/Default.ini`, `<Mod>.ini` is removed, and UCC makes a new
    one. Without a mod, `--clean` rebuilds every package and exports
    localization.
-4. Fails if two files with the same name (in any letter case) are in the
+5. Fails if two files with the same name (in any letter case) are in the
    INI's `Paths`.
-5. Finds the out-of-date packages, in `EditPackages` order. A package is out
+6. Finds the out-of-date packages, in `EditPackages` order. A package is out
    of date when its sources changed since it was last built (a `.uc` file was
    added, removed, renamed or edited), or it hasn't been built by usagi yet.
    Every package after an out-of-date package is rebuilt too, since it may
    depend on it, unless `--ignore-dependencies` is given. A package without
    sources is never rebuilt; if it isn't compiled either, that's an error.
-6. Checks the locked packages (see below).
-7. Parses the sources of the packages it will compile, and stops if a file
+7. Checks the locked packages (see below).
+8. Parses the sources of the packages it will compile, and stops if a file
    doesn't parse, unless `--no-check` is given. `strict` applies.
-8. Removes the out-of-date packages and runs UCC. UCC's progress messages
+9. Removes the out-of-date packages and runs UCC. UCC's progress messages
    are hidden unless `--verbose` is given; on a terminal, they drive the
    progress bars (see [Output](#output)).
-9. With `--dumpint`, exports the localization (`.int` files) of the
+10. With `--dumpint`, exports the localization (`.int` files) of the
     packages whose sources changed, each as soon as UCC has compiled it
     (when UCC logs the heading of the next package, or exits), while UCC
     compiles the rest. One fewer export than `--jobs` runs at once while
@@ -289,11 +291,40 @@ A build does the following:
     mod, the `.int` files are moved to `<root>/<Mod>/System`.
     `System/UCC.log` is restored to the log of the build in any case, for
     editors that read errors from it.
-10. With a mod, moves the compiled packages to `<root>/<Mod>/System`, once
+11. With a mod, moves the compiled packages to `<root>/<Mod>/System`, once
     every export is done.
-11. Records each compiled package's sources in `.usagi-build.toml`, in the
+12. Records each compiled package's sources in `.usagi-build.toml`, in the
     mod folder or the game directory. A package that failed to compile isn't
     recorded, so it's rebuilt next time.
+
+#### The build lock
+
+Only one build at a time runs in a game directory, whichever mod each is
+for: they share `<root>/System`, where UCC compiles every package. A build
+takes an OS lock (`flock`, or `LockFileEx` on Windows) on
+`<root>/.usagi-build.lock` before it changes anything, and holds it until it
+exits. If another build holds it, the build prints which one to standard
+error and waits for it to finish:
+
+```text
+waiting for another build in /games/RO to finish (pid 1234, mod MyMod, started 2m ago)...
+```
+
+(On Windows, the lock keeps the waiting build from reading which build
+holds it, so it says only `waiting for another build in ... to finish...`.)
+
+The system releases the lock when the build's process ends, however it ends
+(even if it's killed or crashes), so a lock file left behind holds nothing,
+and the next build takes it. The file is never removed; while the lock is
+held, it says which build holds it (`pid=`, `started=` in seconds since the
+Unix epoch, and `mod=`), and it's emptied when the build finishes.
+
+A build that holds the lock is still running, and may be stuck (UCC waiting
+on a dialog under Wine, say): ending that process releases the lock. With
+`--break-lock`, a build doesn't wait: if the lock is held, it prints a
+warning and builds without it, and the two builds may overwrite each other's
+files. It also builds without the lock if the file system can't lock files,
+which is otherwise an error.
 
 #### Locked packages
 
@@ -321,7 +352,7 @@ In a mod build, locks don't apply to the mod's own packages (the
 `+EditPackages` of its `Default.ini`), which are built in its `System` folder,
 so `locked = ["*"]` protects everything in `<root>/System` without stopping
 the mod from building. A mod's own package left in `<root>/System` is always
-removed (step 2), even if it matches `locked`. Nothing is locked by default.
+removed (step 3), even if it matches `locked`. Nothing is locked by default.
 
 | Flag | Meaning |
 |---|---|
@@ -329,6 +360,7 @@ removed (step 2), even if it matches `locked`. Nothing is locked by default.
 | `--no-mod` | Build the game itself, even if `build.mod` is set. |
 | `--root DIR` | The game directory. Overrides `build.root`. |
 | `--clean` | Rebuild every package and export localization. |
+| `--break-lock` | Build even if another build holds the build lock, rather than waiting for it. |
 | `--dumpint` | Export localization for the packages that changed. |
 | `--debug` | Compile debug packages, for UDebugger. |
 | `--ignore-dependencies` | Don't rebuild the packages after one that changed. |
