@@ -264,4 +264,5 @@ or with `--all` against zero. See [CLI.md](CLI.md#usagi-pkg-defaults-path-classe
 - DumpInt: a class's localized properties, from its defaults, as `.int`
   sections (`IntExport` in `Editor/Src/xEdInt.cpp`).
 - Instances: a placed actor's values are its class's defaults with its own
-  tags on top, the same way.
+  tags on top, the same way. [RUNTIME.md](RUNTIME.md) designs this, with
+  config, editing and saving packages.
