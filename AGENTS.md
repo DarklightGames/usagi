@@ -10,7 +10,7 @@ static analysis on it, building mods with UCC, and reading package files:
 | Crate | Contents |
 |---|---|
 | `crates/usagi-core` | The library (`usagi_core`): parser, AST, symbol table and lints. |
-| `crates/usagi-object` | Objects' properties and values, wherever their classes come from (`usagi_object`): layouts, values, classes' defaults worked out through their chains, and values as text and from text. See [Defaults](#defaults). |
+| `crates/usagi-object` | Objects' properties and values, wherever their classes come from (`usagi_object`): layouts, values, classes' defaults worked out through their chains, values as text and from text, and localization (`.int`) files as DumpInt writes them (`localization`). See [Defaults](#defaults). |
 | `crates/usagi-pkg` | The package reader (`usagi_pkg`). See [Packages](#packages). |
 | `crates/usagi-io` | Exporting package data to file formats (`usagi_io`): asset models, adapters from `usagi-pkg`'s types, and writers. See [Exporting](#exporting). |
 | `crates/usagi-cli` | The `usagi` binary: `parse`, `lint` (and `lint rule`), `format` (in `src/format.rs`), `build` (in `src/build/`), `pkg` (in `src/pkg/`; `pkg obj` in `obj.rs`, `pkg defaults` in `defaults.rs`, `pkg export` in `export.rs`, `pkg diff` in `diff.rs`, and finding a game's `Paths` in `game.rs`) and configuration files. Its tests are in `tests/cli.rs`. |

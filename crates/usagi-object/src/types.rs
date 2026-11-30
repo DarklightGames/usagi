@@ -18,6 +18,9 @@ pub const CPF_LOCALIZED: u32 = 0x0000_8000;
 pub const CPF_GLOBAL_CONFIG: u32 = 0x0004_0000;
 /// `CPF_NoExport`: the property isn't exported.
 pub const CPF_NO_EXPORT: u32 = 0x0080_0000;
+/// `CPF_Cache`: DumpInt exports the property even when it's the same as the
+/// superclass's, in some classes (see [`localization`](crate::localization)).
+pub const CPF_CACHE: u32 = 0x0100_0000;
 
 /// An enum: its values' names, in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +62,19 @@ pub enum Type {
     Unknown,
 }
 
+impl Type {
+    /// Whether it's a struct with a localized member, or an array of them.
+    /// An array's inner property is localized when the array is
+    /// (`CPF_PropagateToArrayInner`), so only its struct matters.
+    pub fn has_localized(&self) -> bool {
+        match self {
+            Type::Struct(layout) => layout.properties().iter().any(Property::is_localized),
+            Type::Array(inner) => inner.has_localized(),
+            _ => false,
+        }
+    }
+}
+
 /// A property of a class or struct.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Property {
@@ -87,9 +103,12 @@ impl Property {
             && self.flags & CPF_NO_EXPORT == 0
     }
 
-    /// Whether it's localized (`CPF_Localized`).
+    /// Whether it's localized (`UProperty::IsLocalized`): it's
+    /// `CPF_Localized`, or it's a struct with a localized member, or an
+    /// array of them (`UStructProperty::IsLocalized`,
+    /// `UArrayProperty::IsLocalized`).
     pub fn is_localized(&self) -> bool {
-        self.flags & CPF_LOCALIZED != 0
+        self.flags & CPF_LOCALIZED != 0 || self.ty.has_localized()
     }
 
     /// The name defaults and T3D give it: a delegate's property
