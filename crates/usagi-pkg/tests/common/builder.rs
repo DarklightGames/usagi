@@ -239,6 +239,18 @@ impl Builder {
     }
 
     pub fn set_class(&mut self, export: i32, super_class: i32, children: i32, defaults: Vec<u8>) {
+        self.set_class_with_flags(export, super_class, children, defaults, 0);
+    }
+
+    /// A class's data, with its `ClassFlags`.
+    pub fn set_class_with_flags(
+        &mut self,
+        export: i32,
+        super_class: i32,
+        children: i32,
+        defaults: Vec<u8>,
+        flags: u32,
+    ) {
         let name = self.names[self.exports[export as usize - 1].object_name as usize].clone();
         let structure = self.structure(&name, super_class, children);
         let mut data = self.saved(Class {
@@ -246,6 +258,7 @@ impl Builder {
                 structure,
                 ..State::default()
             },
+            flags,
             ..Class::default()
         });
         data.extend(defaults);

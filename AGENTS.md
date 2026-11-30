@@ -126,6 +126,7 @@ document, update the document in the same change.
 | `src/uz2.rs` | Decompressing and compressing `.uz2` files. |
 | `src/edit.rs` | Changing package files in place (`set_package_flags`). |
 | `src/defaults.rs` | `Packages` as a `usagi_object::ClassSource`: classes' layouts from their declarations, and their own defaults from their tagged properties. |
+| `src/localization.rs` | A package's localization file, as DumpInt exports it (`dump_int`): which objects, and their values. |
 | `src/properties.rs` | Objects' tagged properties (`Package::properties`), read by their declarations when they can be found, and their values as T3D. |
 | `src/archive.rs` | `Archive` and `Serialize`: native data read and written by one function per type, as the engine does (`Loader`, `Saver`), `FString` and `LazyArray`. |
 | `src/class.rs` | Classes, states, functions, structs, property declarations, enums, constants and text buffers (`Package::class`, `Package::read_native`). |
@@ -174,8 +175,8 @@ and exporting values), with references to the engine's source, and the code
 follows them. When usagi turns out to differ from the engine, change both,
 with a test. `usagi-object` depends on neither `usagi-pkg` nor `usagi-core`,
 and keeps 100% coverage (`cargo llvm-cov --summary-only -p usagi-object`), as
-do `usagi-pkg/src/defaults.rs`, `usagi-core/src/defaults.rs` and
-`usagi-core/src/project_lint.rs`.
+do `usagi-pkg/src/defaults.rs`, `usagi-pkg/src/localization.rs`,
+`usagi-core/src/defaults.rs` and `usagi-core/src/project_lint.rs`.
 
 Check changes on real classes, as the document's checks do: a package's
 classes' defaults should give back exactly their tags (`Values::changes`),
