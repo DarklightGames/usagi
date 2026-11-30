@@ -256,6 +256,7 @@ fn run(cli: Cli) -> Result<bool, String> {
                 ini: build.ini.clone(),
                 locked: build.locked.clone(),
                 clean: args.clean,
+                break_lock: args.break_lock,
                 dumpint: args.dumpint,
                 debug: args.debug,
                 ignore_dependencies: args.ignore_dependencies,

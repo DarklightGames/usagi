@@ -468,6 +468,11 @@ pub struct BuildArgs {
     #[arg(long)]
     pub clean: bool,
 
+    /// Build even if another build in the game directory holds the build
+    /// lock, rather than waiting for it to finish.
+    #[arg(long)]
+    pub break_lock: bool,
+
     /// Export localization (`.int`) files for the packages that changed.
     #[arg(long)]
     pub dumpint: bool,
