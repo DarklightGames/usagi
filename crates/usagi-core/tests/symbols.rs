@@ -1,6 +1,8 @@
 // Tests for the symbol table: declarations, scopes and resolved references.
 use usagi_core::ast::{Identifier, PodType};
-use usagi_core::symbols::{Access, ConstValue, Namespace, ScopeId, ScopeKind, SymbolId, TypeRef};
+use usagi_core::symbols::{
+    Access, ConstValue, MemberOf, Namespace, Operand, ScopeId, ScopeKind, SymbolId, TypeRef,
+};
 use usagi_core::{ReferenceKind, SymbolKind, SymbolTable, parse_program};
 
 fn table(source: &str) -> SymbolTable {
@@ -350,6 +352,15 @@ fn labels_and_state_transitions() {
 }
 
 #[test]
+fn the_state_a_state_extends() {
+    let t = table("class A extends B;\nvar int V;\nstate S {}\nstate T extends S {}\n");
+    let extends = |ns, name| t.symbol(find(&t, ScopeId::CLASS, ns, name)).kind.extends();
+    assert_eq!(extends(Namespace::State, "S"), None);
+    assert_eq!(extends(Namespace::State, "T"), Some(&id("S")));
+    assert_eq!(extends(Namespace::Value, "V"), None);
+}
+
+#[test]
 fn unresolved_uses_in_bodies() {
     let source = "class A extends B;\n\
         var int Mine;\n\
@@ -385,4 +396,149 @@ fn unresolved_uses_in_bodies() {
     );
     let f = scope_named(&t, source, "function ", "F");
     assert!(t.unresolved_uses()[..6].iter().all(|u| u.scope == f));
+}
+
+/// Each member use: what it's of, how it's used, the text of its name and
+/// its line.
+fn member_uses(source: &str) -> Vec<(MemberOf, ReferenceKind, String, Option<usize>)> {
+    let mut program = parse_program(source).unwrap_or_else(|e| panic!("{}\n{:?}", source, e));
+    let lines = usagi_core::LineIndex::new(source);
+    program.symbols.set_lines(|offset| lines.line(offset));
+    program
+        .symbols
+        .member_uses()
+        .iter()
+        .map(|m| {
+            assert_eq!(m.name.as_str(), &source[m.span.start..m.span.end]);
+            (
+                m.of.clone(),
+                m.kind,
+                m.name.as_str().to_string(),
+                m.span.line,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn member_uses_of_other_objects() {
+    let source = "class Foo extends Bar;\n\
+        var Actor A;\n\
+        function F()\n{\n\
+        A.Destroy();\n\
+        A.Owner.Tag = 'X';\n\
+        A.Tick(A.LifeSpan);\n\
+        }\n";
+    let name = |n: &str| Operand::Name(id(n));
+    let member = |base: &str, n: &str| Operand::Member(Box::new(name(base)), id(n));
+    assert_eq!(
+        member_uses(source),
+        vec![
+            (
+                MemberOf::Object(name("A")),
+                ReferenceKind::Call,
+                "Destroy".into(),
+                Some(5)
+            ),
+            (
+                MemberOf::Object(member("A", "Owner")),
+                ReferenceKind::Write,
+                "Tag".into(),
+                Some(6)
+            ),
+            (
+                MemberOf::Object(name("A")),
+                ReferenceKind::Read,
+                "Owner".into(),
+                Some(6)
+            ),
+            (
+                MemberOf::Object(name("A")),
+                ReferenceKind::Call,
+                "Tick".into(),
+                Some(7)
+            ),
+            (
+                MemberOf::Object(name("A")),
+                ReferenceKind::Read,
+                "LifeSpan".into(),
+                Some(7)
+            ),
+        ]
+    );
+    // The object is still a reference to `A`.
+    let t = table(source);
+    let a = find(&t, ScopeId::CLASS, Namespace::Value, "A");
+    assert_eq!(t.references_to(a).count(), 4);
+}
+
+#[test]
+fn member_uses_through_static_default_and_super() {
+    let source = "class Foo extends Bar;\n\
+        var class<Actor> C;\n\
+        function F()\n{\n\
+        C.static.G();\n\
+        class'Baz'.static.H();\n\
+        C.default.D = 1;\n\
+        I = C.default.D + C.static.J;\n\
+        Super.K();\n\
+        super(Actor).L();\n\
+        Super(C).M();\n\
+        Super(Actor, C).N();\n\
+        Super(C[0]).O();\n\
+        }\n";
+    let c = || Operand::Name(id("C"));
+    let uses: Vec<_> = member_uses(source)
+        .into_iter()
+        .map(|(of, kind, name, _)| (of, kind, name))
+        .collect();
+    assert_eq!(
+        uses,
+        vec![
+            (MemberOf::Static(c()), ReferenceKind::Call, "G".into()),
+            (
+                MemberOf::Static(Operand::Cast(TypeRef::Class(id("Baz")))),
+                ReferenceKind::Call,
+                "H".into()
+            ),
+            (MemberOf::Default(c()), ReferenceKind::Write, "D".into()),
+            (MemberOf::Default(c()), ReferenceKind::Read, "D".into()),
+            (MemberOf::Static(c()), ReferenceKind::Read, "J".into()),
+            (MemberOf::Super(None), ReferenceKind::Call, "K".into()),
+            (
+                MemberOf::Super(Some(id("Actor"))),
+                ReferenceKind::Call,
+                "L".into()
+            ),
+            (
+                MemberOf::Super(Some(id("C"))),
+                ReferenceKind::Call,
+                "M".into()
+            ),
+            (
+                MemberOf::Object(Operand::Call(Box::new(Operand::Name(id("Super"))))),
+                ReferenceKind::Call,
+                "N".into()
+            ),
+            (
+                MemberOf::Object(Operand::Call(Box::new(Operand::Name(id("Super"))))),
+                ReferenceKind::Call,
+                "O".into()
+            ),
+        ]
+    );
+}
+
+#[test]
+fn members_of_self_are_not_member_uses() {
+    let source = "class Foo extends Bar;\n\
+        var int V;\n\
+        function F()\n{\n\
+        Self.G();\n\
+        Self.V = Self.V + default.V + Self.default.V;\n\
+        static.G();\n\
+        G();\n\
+        }\n\
+        function G();\n";
+    assert!(member_uses(source).is_empty());
 }

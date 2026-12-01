@@ -178,6 +178,14 @@ impl SymbolKind {
             _ => None,
         }
     }
+
+    /// The state a state `extends`, if it extends one.
+    pub fn extends(&self) -> Option<&Identifier> {
+        match self {
+            SymbolKind::State { extends } => extends.as_ref(),
+            _ => None,
+        }
+    }
 }
 
 /// A declaration.
@@ -269,6 +277,9 @@ pub struct Reference {
     /// declaration).
     pub text: String,
     pub kind: ReferenceKind,
+    /// The scope it's in: a function's or a state's for a name in code, the
+    /// class's elsewhere (`defaultproperties`, the replication block).
+    pub scope: ScopeId,
 }
 
 /// What an expression is, as far as the file can tell, for finding its type
@@ -288,7 +299,9 @@ pub enum Operand {
     Index(Box<Operand>),
     /// A call of the function `operand` names, or a cast to the type it names.
     Call(Box<Operand>),
-    /// A cast to a type that isn't a name, such as `byte(X)`.
+    /// A value whose type the expression says: a cast to a type that isn't
+    /// a name, such as `byte(X)`, or a class literal, `class'Foo'`, which is
+    /// a `class<Foo>`.
     Cast(TypeRef),
     /// Anything else, which has no type here.
     Unknown,
@@ -311,6 +324,13 @@ impl Operand {
                 Operand::Call(Box::new(Operand::Name(name.data.clone())))
             }
             Expression::Cast { type_, .. } => Operand::Cast(type_.into()),
+            Expression::Literal(literal) => match &literal.data {
+                Literal::Object { type_, reference } if type_.eq_ignore_ascii_case("class") => {
+                    let name = reference.trim_matches(['\'', '"']);
+                    Operand::Cast(TypeRef::Class(Identifier::new(name)))
+                }
+                _ => Operand::Unknown,
+            },
             _ => Operand::Unknown,
         }
     }
@@ -360,6 +380,13 @@ pub struct SymbolTable {
     /// The names used in function bodies and states that the file doesn't
     /// declare, which a parent class may.
     unresolved_uses: Vec<UnresolvedUse>,
+    /// The members used in code of anything but `Self`.
+    member_uses: Vec<MemberUse>,
+    /// The span of each function's whole declaration, from its first
+    /// modifier to its body's closing brace or its `;`.
+    function_spans: HashMap<SymbolId, AstSpan>,
+    /// The names in states' `ignores` lists, which the class may inherit.
+    ignored_functions: Vec<Identifier>,
     /// Where each function first uses a variable or non-static function that
     /// the file declares.
     instance_uses: HashMap<ScopeId, AstSpan>,
@@ -400,6 +427,38 @@ pub struct UnresolvedUse {
     pub instance: bool,
 }
 
+/// What a [`MemberUse`] is a member of.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MemberOf {
+    /// `Operand.Name`: of the object (or struct) the operand is.
+    Object(Operand),
+    /// `Operand.static.Name`: a function of the class of the object, or of
+    /// the class, the operand is.
+    Static(Operand),
+    /// `Operand.default.Name`: a default value of the class of the object, or
+    /// of the class, the operand is.
+    Default(Operand),
+    /// `Super.Name` (`None`) or `Super(Class).Name`: the version of the
+    /// class's parent, or of `Class`.
+    Super(Option<Identifier>),
+}
+
+/// A member of something other than `Self` used in code, such as a call of
+/// another object's function (`Other.F()`, `Class'Foo'.static.F()`,
+/// `Super.F()`). The file can't tell which declaration it is: that needs the
+/// type of what it's a member of (see [`crate::typing`]).
+#[derive(Debug, Clone)]
+pub struct MemberUse {
+    pub name: Identifier,
+    /// The span of the member's name.
+    pub span: AstSpan,
+    /// The scope it's used in: a function's or a state's.
+    pub scope: ScopeId,
+    pub of: MemberOf,
+    /// How it's used: `Read`, `Write` or `Call`.
+    pub kind: ReferenceKind,
+}
+
 impl SymbolTable {
     /// Builds the symbol table of `program`.
     pub fn build(program: &Program) -> SymbolTable {
@@ -412,6 +471,9 @@ impl SymbolTable {
             scopes_by_declaration: HashMap::new(),
             unresolved_defaults: Vec::new(),
             unresolved_uses: Vec::new(),
+            member_uses: Vec::new(),
+            function_spans: HashMap::new(),
+            ignored_functions: Vec::new(),
             instance_uses: HashMap::new(),
             switches: Vec::new(),
             unassigned_reads: Vec::new(),
@@ -519,6 +581,26 @@ impl SymbolTable {
         &self.unresolved_uses
     }
 
+    /// The members of anything but `Self` used in code, in order: the
+    /// functions of other objects or classes called (`Other.F()`), and their
+    /// variables used.
+    pub fn member_uses(&self) -> &[MemberUse] {
+        &self.member_uses
+    }
+
+    /// The span of `function`'s whole declaration, from its first modifier
+    /// to its body's closing brace or its `;`: `None` if it isn't a
+    /// function.
+    pub fn function_span(&self, function: SymbolId) -> Option<AstSpan> {
+        self.function_spans.get(&function).copied()
+    }
+
+    /// The names in states' `ignores` lists, in order, whether or not the
+    /// file declares them.
+    pub fn ignored_functions(&self) -> &[Identifier] {
+        &self.ignored_functions
+    }
+
     /// Where the function with scope `scope` first uses an instance variable
     /// or calls a non-static function that the file declares, if it does.
     /// Names the file doesn't declare are in [`Self::unresolved_uses`].
@@ -607,6 +689,12 @@ impl SymbolTable {
         }
         for switch in &mut self.switches {
             switch.span.line = Some(line_of(switch.span.start));
+        }
+        for span in self.function_spans.values_mut() {
+            span.line = Some(line_of(span.start));
+        }
+        for member in &mut self.member_uses {
+            member.span.line = Some(line_of(member.span.start));
         }
         for read in &mut self.unassigned_reads {
             read.span.line = Some(line_of(read.span.start));
@@ -740,6 +828,7 @@ impl SymbolTable {
             return_type: f.return_type.as_ref().map(TypeRef::from),
         };
         let id = self.add(scope, &f.name, kind, access);
+        self.function_spans.insert(id, f.span);
         let function_scope = self.add_scope(ScopeKind::Function(id), Some(scope));
         self.scopes_by_declaration
             .insert(f.name.span.start, function_scope);
@@ -985,6 +1074,31 @@ fn is_self(expression: &AstNode<Expression>) -> bool {
     matches!(&expression.data, Expression::Identifier(id) if id.eq_ignore_ascii_case("self"))
 }
 
+/// How a member is reached: `X.Name`, `X.static.Name` or `X.default.Name`.
+#[derive(Clone, Copy)]
+enum Via {
+    Object,
+    Static,
+    Default,
+}
+
+/// The class whose version `Super.F` or `Super(Class).F` calls, if
+/// `expression` is `Super` (`None`, the parent's) or `Super(Class)`.
+fn super_class(expression: &AstNode<Expression>) -> Option<Option<Identifier>> {
+    let is_super = |e: &AstNode<Expression>| matches!(&e.data, Expression::Identifier(id) if id.eq_ignore_ascii_case("super"));
+    if is_super(expression) {
+        return Some(None);
+    }
+    if let Expression::Call { operand, arguments } = &expression.data
+        && is_super(operand)
+        && let [Some(argument)] = arguments.expressions.as_slice()
+        && let Expression::Identifier(class) = &argument.data
+    {
+        return Some(Some(class.data.clone()));
+    }
+    None
+}
+
 /// Records the references in the code of a program.
 struct Resolver<'t> {
     table: &'t mut SymbolTable,
@@ -1042,6 +1156,7 @@ impl Resolver<'_> {
                 span,
                 text: name.string.clone(),
                 kind,
+                scope: self.scope,
             });
         } else if matches!(
             kind,
@@ -1151,6 +1266,7 @@ impl Resolver<'_> {
             self.refer_here(&[Namespace::State], parent, ReferenceKind::Name);
         }
         for ignored in &state.ignores {
+            self.table.ignored_functions.push(ignored.data.clone());
             self.refer_here(&[Namespace::Function], ignored, ReferenceKind::Name);
         }
         for statement in &state.statements {
@@ -1172,8 +1288,10 @@ impl Resolver<'_> {
 
     /// The functions named as values in `defaultproperties`, at any depth
     /// (`OnClick=InternalOnClick`, in a `Begin Object` block too): assigned
-    /// to delegates. One the class declares is referred to; every name is
-    /// kept, as a subclass's may name an inherited function.
+    /// to delegates. One the class declares is referred to, by its name or
+    /// qualified by the class's (`OnClick=MyPage.InternalOnClick`); every
+    /// name is kept as written, as a subclass's may name an inherited
+    /// function.
     fn delegate_values(&mut self, statements: &[t3d::syntax::Statement]) {
         use t3d::syntax::{StatementKind, ValueKind};
         for statement in statements {
@@ -1188,11 +1306,25 @@ impl Resolver<'_> {
                         end: value.span.end,
                         line: None,
                     };
+                    self.table
+                        .default_value_names
+                        .push(Identifier::new(function));
+                    // `Class.Function`, of this class.
+                    let (function, span) = match function.rsplit_once('.') {
+                        Some((qualifier, unqualified))
+                            if self.table.class.as_ref().is_some_and(|class| {
+                                class.name.eq_ignore_ascii_case(qualifier)
+                            }) =>
+                        {
+                            let start = span.end - unqualified.len();
+                            (unqualified, AstSpan { start, ..span })
+                        }
+                        _ => (function.as_str(), span),
+                    };
                     let name = AstNode {
                         data: Identifier::new(function),
                         span,
                     };
-                    self.table.default_value_names.push(name.data.clone());
                     self.refer(
                         ScopeId::CLASS,
                         &[Namespace::Function],
@@ -1393,8 +1525,46 @@ impl Resolver<'_> {
                 );
                 true
             }
+            Expression::MemberAccess { operand, target } => {
+                self.member(Via::Object, operand, target, ReferenceKind::Write);
+                true
+            }
+            Expression::DefaultAccess {
+                operand: Some(operand),
+                target,
+            } => {
+                self.member(Via::Default, operand, target, ReferenceKind::Write);
+                true
+            }
             _ => false,
         }
+    }
+
+    /// Records the use of `target`, a member of `operand` (which isn't
+    /// `Self`), and the references in `operand`.
+    fn member(
+        &mut self,
+        via: Via,
+        operand: &AstNode<Expression>,
+        target: &AstNode<Identifier>,
+        kind: ReferenceKind,
+    ) {
+        let base = || Operand::of(&operand.data);
+        let of = match via {
+            Via::Object => {
+                super_class(operand).map_or_else(|| MemberOf::Object(base()), MemberOf::Super)
+            }
+            Via::Static => MemberOf::Static(base()),
+            Via::Default => MemberOf::Default(base()),
+        };
+        self.table.member_uses.push(MemberUse {
+            name: target.data.clone(),
+            span: target.span,
+            scope: self.scope,
+            of,
+            kind,
+        });
+        self.expression(operand);
     }
 
     /// The function being called in a call expression.
@@ -1417,6 +1587,13 @@ impl Resolver<'_> {
                 ReferenceKind::Call,
                 false,
             ),
+            Expression::MemberAccess { operand, target } => {
+                self.member(Via::Object, operand, target, ReferenceKind::Call)
+            }
+            Expression::StaticAccess {
+                operand: Some(operand),
+                target,
+            } => self.member(Via::Static, operand, target, ReferenceKind::Call),
             _ => self.expression(operand),
         }
     }
@@ -1504,6 +1681,7 @@ impl Resolver<'_> {
                 span: label.span,
                 text: label.string.clone(),
                 kind: ReferenceKind::Name,
+                scope: self.scope,
             });
         }
     }
@@ -1559,7 +1737,9 @@ impl Resolver<'_> {
                 self.expression(argument);
             }
             Expression::DefaultAccess { operand, target } => match operand {
-                Some(operand) if !is_self(operand) => self.expression(operand),
+                Some(operand) if !is_self(operand) => {
+                    self.member(Via::Default, operand, target, ReferenceKind::Read)
+                }
                 _ => self.refer_as(
                     ScopeId::CLASS,
                     &[Namespace::Value],
@@ -1570,7 +1750,7 @@ impl Resolver<'_> {
                 ),
             },
             Expression::StaticAccess { operand, target } => match operand {
-                Some(operand) => self.expression(operand),
+                Some(operand) => self.member(Via::Static, operand, target, ReferenceKind::Read),
                 None => self.refer_as(
                     ScopeId::CLASS,
                     &[Namespace::Function],
@@ -1591,7 +1771,7 @@ impl Resolver<'_> {
                         ReferenceKind::Read,
                     );
                 } else {
-                    self.expression(operand);
+                    self.member(Via::Object, operand, target, ReferenceKind::Read);
                 }
             }
             Expression::Cast { operand, .. } => self.expression(operand),

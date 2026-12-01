@@ -85,7 +85,7 @@ fn run(cli: Cli) -> Result<bool, String> {
             };
             let settings = settings(&config, &args.files, cli.jobs, overrides, &cwd)?;
             if let Some(style) = args.add_ignore {
-                let (reports, _) = lint_files(args, &settings, false)?;
+                let (reports, _) = lint_files(args, &settings, None)?;
                 let style = match style {
                     cli::IgnoreStyle::Name => suppress::Style::Name,
                     cli::IgnoreStyle::Code => suppress::Style::Code,
@@ -101,7 +101,12 @@ fn run(cli: Cli) -> Result<bool, String> {
                 return Ok(true);
             }
             let fixing = args.fix || args.diff;
-            let (mut reports, mut project) = lint_files(args, &settings, fixing)?;
+            let fixes = fixing.then_some(if args.unsafe_fixes {
+                Applicability::Unsafe
+            } else {
+                Applicability::Safe
+            });
+            let (mut reports, mut project) = lint_files(args, &settings, fixes)?;
             let project_fixed = if fixing {
                 check::apply_project_fixes(&mut reports)
             } else {
@@ -134,7 +139,7 @@ fn run(cli: Cli) -> Result<bool, String> {
             // again to report what's left where it now is.
             let mut reports = reports;
             if args.fix && project_fixed > 0 {
-                let (again, again_project) = lint_files(args, &settings, false)?;
+                let (again, again_project) = lint_files(args, &settings, None)?;
                 reports = again;
                 project = again_project;
             }
@@ -404,7 +409,7 @@ fn settings(
 fn lint_files(
     args: &cli::LintArgs,
     settings: &Settings,
-    fix: bool,
+    fix: Option<Applicability>,
 ) -> Result<(Vec<FileReport>, Option<usagi_core::project::Project>), String> {
     let project_lints = settings.project_lints_enabled();
     let index = !args.no_project && (args.statistics || project_lints);
@@ -425,7 +430,7 @@ fn lint_files(
     let others = check::index_all(&others, settings.jobs)?;
     let project = project::build(&mut reports, others, &args.files.paths);
     if project_lints {
-        project::add_lints(&mut reports, &project, &enabled_in(settings));
+        project::add_lints(&mut reports, &project, &enabled_in(settings), fix);
     }
     Ok((reports, Some(project)))
 }
@@ -454,7 +459,8 @@ enum Checking {
         ast: bool,
     },
     Lint {
-        fix: bool,
+        /// Apply the fixes up to this applicability (see `CheckOptions::fix`).
+        fix: Option<Applicability>,
         /// Keep the symbol tables, to index the classes.
         project: bool,
     },
@@ -468,7 +474,7 @@ fn check_files(
     checking: Checking,
 ) -> Result<Vec<FileReport>, String> {
     let (lint, ast, fix, project) = match checking {
-        Checking::Parse { ast } => (false, ast, false, false),
+        Checking::Parse { ast } => (false, ast, None, false),
         Checking::Lint { fix, project } => (true, false, fix, project),
     };
     let paths = paths_or_cwd(paths);

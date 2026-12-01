@@ -2101,6 +2101,51 @@ fn opt_in_lints_that_need_no_project() {
 }
 
 #[test]
+fn functions_assigned_in_defaultproperties_by_the_class_name() {
+    // `OnClick=Foo.OnClicked` is this class's function; `Other.F` and
+    // `B.F` (a subobject's) aren't.
+    let source = "class Foo extends Object;\n\
+        private function OnClicked() {}\n\
+        private function OnPressed() {}\n\
+        private function OnHovered() {}\n\
+        defaultproperties\n\
+        {\n\
+        \x20   Begin Object Class=GUIButton Name=B\n\
+        \x20       OnClick=Foo.OnClicked\n\
+        \x20       OnPress=FOO.onpressed\n\
+        \x20       OnHover=Other.OnHovered\n\
+        \x20       OnDrag=B.OnHovered\n\
+        \x20   End Object\n\
+        }\n";
+    let result = parse_program(source).unwrap();
+    let found: Vec<_> = result
+        .errors
+        .iter()
+        .filter_map(|e| {
+            e.lint
+                .map(|l| (l.code(), &source[e.span.start..e.span.end]))
+        })
+        .filter(|(c, _)| matches!(*c, "R011" | "N006"))
+        .collect();
+    assert_eq!(found, [("R011", "OnHovered"), ("N006", "onpressed")]);
+    let names: Vec<&str> = result
+        .symbols
+        .default_value_names()
+        .iter()
+        .map(|n| n.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "Foo.OnClicked",
+            "FOO.onpressed",
+            "Other.OnHovered",
+            "B.OnHovered"
+        ]
+    );
+}
+
+#[test]
 fn functions_assigned_in_defaultproperties_are_referred_to() {
     // `OnClick=onclicked` uses the function, in a `Begin Object` block too.
     let source = "class Foo extends Object;\n\

@@ -4,7 +4,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use usagi_core::{ClassId, Lint, Origin, Parent, Problem, Project, SymbolTable, project_lint};
+use usagi_core::{
+    Applicability, ClassId, Lint, Origin, Parent, Problem, Project, SymbolTable, project_lint,
+};
 
 use crate::check::{self, FileReport};
 use crate::discover;
@@ -67,6 +69,7 @@ pub fn add_lints(
     reports: &mut [FileReport],
     project: &Project,
     is_enabled: &dyn Fn(&Path, Lint) -> bool,
+    fixes: Option<Applicability>,
 ) {
     let classes: HashMap<&Path, ClassId> = project
         .classes()
@@ -78,7 +81,7 @@ pub fn add_lints(
             continue;
         };
         let errors = project_lint::lint_in(&context, class, &report.source);
-        check::add_project_errors(report, &errors, is_enabled);
+        check::add_project_errors(report, &errors, is_enabled, fixes);
     }
 }
 

@@ -865,7 +865,7 @@ fn check_sources(
         lint: false,
         ast: false,
         project: false,
-        fix: false,
+        fix: None,
         is_enabled: &never,
         jobs: options.jobs,
     };

@@ -114,7 +114,7 @@ pub struct FileReport {
     pub fixed: usize,
     /// The file's symbol table, when asked for (`CheckOptions::project`).
     pub symbols: Option<SymbolTable>,
-    /// The safe fixes of the problems the project lints found, which are
+    /// The fixes to apply of the problems the project lints found, which are
     /// applied once they've all run (see [`apply_project_fixes`]).
     pub project_fixes: Vec<usagi_core::Fix>,
 }
@@ -125,8 +125,9 @@ pub struct CheckOptions<'a> {
     pub ast: bool,
     /// Keep each file's symbol table, to index the classes of a project.
     pub project: bool,
-    /// Apply safe fixes (in memory; the caller writes or diffs the result).
-    pub fix: bool,
+    /// Apply the fixes up to this applicability: `Safe` for the safe ones,
+    /// `Unsafe` for all (in memory; the caller writes or diffs the result).
+    pub fix: Option<Applicability>,
     /// Whether a lint is reported for a file.
     pub is_enabled: &'a (dyn Fn(&Path, Lint) -> bool + Sync),
     /// How many files to check at once.
@@ -134,11 +135,13 @@ pub struct CheckOptions<'a> {
 }
 
 /// Adds the problems of the lints that look at other classes, which are
-/// found once the project is indexed, to the report of their file.
+/// found once the project is indexed, to the report of their file, keeping
+/// the fixes up to `fixes` to apply (see [`CheckOptions::fix`]).
 pub fn add_project_errors(
     report: &mut FileReport,
     errors: &[ProgramError],
     is_enabled: &dyn Fn(&Path, Lint) -> bool,
+    fixes: Option<Applicability>,
 ) {
     let index = LineIndex::new(&report.source);
     for error in errors {
@@ -157,7 +160,7 @@ pub fn add_project_errors(
         problem.is_error = error.severity == ProgramErrorSeverity::Error;
         if let Some(fix) = &error.fix {
             problem.fix = Some((fix.title.clone(), fix.applicability));
-            if fix.applicability == Applicability::Safe {
+            if fixes.is_some_and(|fixes| fix.applicability <= fixes) {
                 report.project_fixes.push(fix.clone());
             }
         }
@@ -224,8 +227,8 @@ pub fn check_file(path: &Path, options: &CheckOptions) -> FileReport {
     let mut fixed = 0;
     let mut source = original.clone();
     let result = panic::catch_unwind(AssertUnwindSafe(|| {
-        if options.fix {
-            let (bytes, count) = fix_bytes(path, &bytes, options);
+        if let Some(fixes) = options.fix {
+            let (bytes, count) = fix_bytes(path, &bytes, options, fixes);
             if count > 0 {
                 source = usagi_core::decode(&bytes);
                 fixed_bytes = Some(bytes);
@@ -273,7 +276,13 @@ const MAX_FIX_ROUNDS: usize = 10;
 /// Applies the safe fixes of the enabled lints until there are none left.
 /// Returns the fixed bytes, in the file's own encoding, and the number of
 /// fixes applied.
-fn fix_bytes(path: &Path, bytes: &[u8], options: &CheckOptions) -> (Vec<u8>, usize) {
+/// Applies the fixes up to `fixes` (see [`CheckOptions::fix`]).
+fn fix_bytes(
+    path: &Path,
+    bytes: &[u8],
+    options: &CheckOptions,
+    fixes: Applicability,
+) -> (Vec<u8>, usize) {
     let mode = if options.strict {
         ParseMode::Strict
     } else {
@@ -292,8 +301,7 @@ fn fix_bytes(path: &Path, bytes: &[u8], options: &CheckOptions) -> (Vec<u8>, usi
         let fixes = parsed.result.errors.iter().filter_map(|e| {
             let lint = e.lint?;
             let fix = e.fix.as_ref()?;
-            (fix.applicability == Applicability::Safe && (options.is_enabled)(path, lint))
-                .then_some(fix)
+            (fix.applicability <= fixes && (options.is_enabled)(path, lint)).then_some(fix)
         });
         let (text, count) = usagi_core::fix::apply(&parsed.source.text, fixes);
         // A fix whose text the file's encoding can't store isn't applied.

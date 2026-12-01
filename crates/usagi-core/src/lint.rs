@@ -131,6 +131,7 @@ macro_rules! lints {
                         | Lint::UnassignedBoolCondition
                         | Lint::UnassignedOutArgument
                         | Lint::RedundantDefaultProperty
+                        | Lint::UnusedFunction
                 )
             }
 
@@ -283,6 +284,8 @@ lints! {
         "A function with an empty body, `{}`, which is the same as no body, `;`."),
     RedundantDefaultProperty = ("R019", "redundant-default-property", Redundancy, Warning, Sometimes,
         "A `defaultproperties` line that doesn't change the class's defaults: the value is what it inherits, or another line sets it again."),
+    UnusedFunction = ("R020", "unused-function", Redundancy, Warning, Sometimes,
+        "A function that nothing in the project calls or refers to."),
 
     // Naming
     ConstNameCase = ("N001", "const-name-case", Naming, Warning, Never,
