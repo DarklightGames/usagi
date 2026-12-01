@@ -63,7 +63,17 @@ Done (steps 0 to 4, the graph of 6 and the first typing of 7, of [Order of work]
   `--descendants` and `--depth` to cut a readable part out of thousands of
   classes (see [CLI.md](CLI.md#usagi-graph-paths)).
 
-Not yet: other project lints, packages as a source of declarations (step 5),
+- Classes' defaults, worked out from source (`usagi_core::defaults`), and the
+  lint that needed them: R019 `redundant-default-property`, opt-in, the first
+  project lint with a fix. See [DEFAULTS.md](DEFAULTS.md). Its class source,
+  `SourceClasses`, takes a `ClassLibrary` (from `usagi-object`) for the
+  classes the project extends but doesn't have: the trait of step 5, with
+  layouts, defaults, structs, enums, functions and consts. `usagi lint`
+  doesn't give it a game's packages yet, so a class whose chain ends outside
+  the project has unknown defaults.
+
+Not yet: other project lints, the packages' implementation of
+`ClassLibrary` and finding a game's packages from `usagi lint` (step 5),
 `graph` and the dependency lints (step 6), and typing (step 7).
 
 On a real tree (Red Orchestra and Darkest Hour: 7,551 classes, 12 cores):
@@ -203,7 +213,7 @@ First step, hierarchy and enums:
 - A non-`Actor` `Object` holding `Actor` references (C018; done), in its
   variables, their arrays and the members of their structs.
 - An override with a different signature from the one it overrides.
-- A redundant `defaultproperties` value equal to the parent's.
+- A redundant `defaultproperties` value equal to the parent's (R019; done).
 - A `config` variable that isn't `config` anywhere in its hierarchy.
 - `simulated` outside an `Actor` subclass.
 - An unresolved class: `extends`, `class'X'`, `Spawn(class'X')`, state
@@ -328,6 +338,8 @@ Corpus timings are too noisy on shared CI runners to gate on.
    it needs, non-exhaustive `switch` (*done*, S018).
 5. `DeclarationSource` and the packages implementation; then the stock
    classes resolve and the "chain ends in a missing parent" cases shrink.
+   *Begun:* `usagi_object::ClassLibrary` is the trait, which the defaults
+   use; the packages don't implement it yet.
 6. `usagi graph` (*done*), then the dependency lints.
 7. Minimal typing (*done*: what S018 needs), then the lints that need more:
    argument types against signatures, operators and literals, `private` and

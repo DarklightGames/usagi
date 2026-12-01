@@ -115,6 +115,14 @@ pub enum PkgCommand {
     /// Print objects' properties (`Format`, `USize`, ...) as T3D; with
     /// `--property`, as a table with a column for each property.
     Obj(PkgObjArgs),
+    /// Print classes' default properties, worked out through their
+    /// superclasses: by default what each class changes, as its
+    /// `defaultproperties` would say it.
+    Defaults(PkgDefaultsArgs),
+    /// Export packages' localization (`.int` files), as UCC's DumpInt does:
+    /// their localized classes' defaults, and their objects' localized
+    /// values.
+    Dumpint(PkgDumpintArgs),
     /// Export objects to files: each object's native data (the bytes after
     /// its properties) to a `.bin` file, and its properties as T3D to a
     /// `.t3d` file.
@@ -332,6 +340,50 @@ pub enum PkgObjFormat {
 }
 
 #[derive(Debug, Args)]
+pub struct PkgDumpintArgs {
+    /// The package files. A `.uz2` file is decompressed first.
+    #[arg(required = true, value_name = "PATH")]
+    pub paths: Vec<PathBuf>,
+
+    /// Where to write each `<Package>.int`, keeping some of the file already
+    /// there as DumpInt does. Default: the folder each package is in.
+    #[arg(short, long, value_name = "DIR")]
+    pub output: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct PkgDefaultsArgs {
+    /// The package file. A `.uz2` file is decompressed first.
+    pub path: PathBuf,
+
+    /// The classes, as UnrealScript refers to them: `Class'MyPkg.MyActor'`,
+    /// or without the class, `MyPkg.MyActor`. `*` matches any characters
+    /// within a name, and `?` one character. Default: every class in the
+    /// package.
+    #[arg(value_name = "CLASS")]
+    pub classes: Vec<String>,
+
+    /// Every value each class has, inherited ones included, not only those
+    /// that differ from its superclass's. Values that are zero (`0`, `None`,
+    /// `""`, `False`) are left out either way.
+    #[arg(long)]
+    pub all: bool,
+
+    /// How to print the defaults.
+    #[arg(long, value_enum, default_value_t = PkgDefaultsFormat::Text)]
+    pub format: PkgDefaultsFormat,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum PkgDefaultsFormat {
+    /// A `defaultproperties` block for each class, after a comment with
+    /// the class and its superclass, coloured on a terminal.
+    Text,
+    /// A JSON array of classes.
+    Json,
+}
+
+#[derive(Debug, Args)]
 pub struct PkgFlagsArgs {
     /// The package files. A `.uz2` file is decompressed, changed and
     /// compressed again.
@@ -476,6 +528,11 @@ pub struct BuildArgs {
     /// Export localization (`.int`) files for the packages that changed.
     #[arg(long)]
     pub dumpint: bool,
+
+    /// Export localization with UCC's DumpInt commandlet, one UCC for each
+    /// package, rather than in-process (as `usagi pkg dumpint` does).
+    #[arg(long)]
+    pub ucc_dumpint: bool,
 
     /// Compile debug packages, for UDebugger.
     #[arg(long)]

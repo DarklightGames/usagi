@@ -15,6 +15,7 @@ scripting language of Unreal Engine 2.
 |-----------|-------|------------------|
 | Library | [`usagi-core`](crates/usagi-core) | Reads UnrealScript source files and turns them into a syntax tree, then analyses that tree to find problems and suggest fixes. Other tools can build on it. |
 | Packages | [`usagi-pkg`](crates/usagi-pkg) | Reads Unreal package files (`.u`, `.utx`, `.ut2`, ...) and their `.uz2` compressed form. It reads the summary, the name, import and export tables, and objects' properties, and can change a package's flags. |
+| Objects | [`usagi-object`](crates/usagi-object) | Objects' properties and values, wherever their classes come from: class and struct layouts, values compared as the engine compares them, classes' default properties worked out through their superclasses, and values as T3D text. |
 | Export | [`usagi-io`](crates/usagi-io) | Writes package data to common file formats: sounds as WAV so far. |
 | CLI | [`usagi-cli`](crates/usagi-cli) | The `usagi` command. Finds your files, reads `usagi.toml`, runs the library over them, prints the problems it finds and applies fixes when you ask it to. Also builds packages, for a mod or the game itself: it works out which are out of date and compiles them with UCC, and shows what's in package files. |
 
@@ -34,8 +35,10 @@ cargo install usagi-cli
 
 The parser and lints are also available as a library,
 [`usagi-core`](https://crates.io/crates/usagi-core), the package reader as
-[`usagi-pkg`](https://crates.io/crates/usagi-pkg), and exporting package data
-to file formats as [`usagi-io`](https://crates.io/crates/usagi-io).
+[`usagi-pkg`](https://crates.io/crates/usagi-pkg), objects' properties and
+classes' defaults as [`usagi-object`](https://crates.io/crates/usagi-object),
+and exporting package data to file formats as
+[`usagi-io`](https://crates.io/crates/usagi-io).
 
 ## Getting started
 

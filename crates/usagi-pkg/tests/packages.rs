@@ -587,6 +587,7 @@ fn finding_declarations() {
             name: "Count".to_string(),
             array_dim: 2,
             flags: 0,
+            category: "None".to_string(),
             ty: Type::Int,
         }
     );

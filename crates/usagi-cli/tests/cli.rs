@@ -1244,7 +1244,10 @@ fn format_config() {
 /// UCC reports them. With `-mod=`,
 /// the packages are the `+EditPackages` of the mod's `Default.ini`, compiled ones are in the mod's System folder,
 /// and new ones are written to `System/`; with `-ini=`, the packages are that
-/// INI's `EditPackages`, all in `System/`. `dumpint` writes the package's
+/// INI's `EditPackages`, all in `System/`. A compiled package is a copy of
+/// `System/localized.pkg`, or of `System/plain.pkg` if a source mentions
+/// `NoStrings`, where they are (see [`fake_packages`]), and otherwise only
+/// its name. `dumpint` writes the package's
 /// `.int` (unless a source mentions `NoStrings`: one with no localizable
 /// strings gets none), and fails with the errors that the real DumpInt reports for its own
 /// name, `-ini=` and `-LOG=`. Both overwrite `UCC.log`, or the log `-LOG=` names. If `wait-for`
@@ -1303,7 +1306,11 @@ if [ "$cmd" = Editor.MakeCommandlet ]; then
         printf '%s\r\n' "$p.Broken: Unknown property in defaults:     Bogus=1"
       fi
     else
-      echo "$p" > $p.u
+      # A real package, if there are templates: one with a localized class,
+      # or none if a source mentions `NoStrings`.
+      template=localized.pkg
+      grep -q NoStrings ../$p/Classes/*.uc && template=plain.pkg
+      if [ -f $template ]; then cp $template $p.u; else echo "$p" > $p.u; fi
       echo "$p" >> ../made.log
     fi
   done
@@ -1326,7 +1333,7 @@ fi
 fn game() -> TempDir {
     let default_ini =
         "[Editor.EditorEngine]\r\n+EditPackages=A\r\n+EditPackages=B\r\n+EditPackages=C\r\n";
-    project(&[
+    let dir = project(&[
         ("usagi.toml", "[build]\nmod = \"Mod\"\nwine = \"sh\"\n"),
         ("System/UCC.exe", FAKE_UCC),
         ("System/Core.u", ""),
@@ -1338,7 +1345,17 @@ fn game() -> TempDir {
         ("A/Classes/A.uc", "class A extends Object;\n"),
         ("B/Classes/B.uc", "class B extends A;\n"),
         ("C/Classes/C.uc", "class C extends B;\n"),
-    ])
+    ]);
+    fake_packages(dir.path());
+    dir
+}
+
+/// The packages the fake UCC compiles: real ones, so that their
+/// localization can be exported.
+#[cfg(unix)]
+fn fake_packages(root: &Path) {
+    fs::write(root.join("System/localized.pkg"), dumpint_package(true)).unwrap();
+    fs::write(root.join("System/plain.pkg"), dumpint_package(false)).unwrap();
 }
 
 #[cfg(unix)]
@@ -1569,7 +1586,7 @@ fn build_live_progress_exports_while_compiling() {
     let dir = game();
     let root = dir.path();
     fs::write(root.join("System/wait-for"), "A").unwrap();
-    let (code, out) = build_live(root, &["--dumpint", "-j", "2"], "C");
+    let (code, out) = build_live(root, &["--dumpint", "--ucc-dumpint", "-j", "2"], "C");
     assert_eq!(code, 0, "{}", out);
     assert!(out.contains("Exporting localization"), "{}", out);
     assert!(out.contains("+ Localization"), "{}", out);
@@ -1923,7 +1940,7 @@ fn jobs_flag_and_setting() {
 #[cfg(unix)]
 fn modless_game(config: &str) -> TempDir {
     let edit_packages = "[Editor.EditorEngine]\r\nEditPackages=Core\r\nEditPackages=NoSource\r\nEditPackages=A\r\nEditPackages=B\r\nEditPackages=C\r\n";
-    project(&[
+    let dir = project(&[
         ("usagi.toml", &format!("[build]\nwine = \"sh\"\n{}", config)),
         ("System/UCC.exe", FAKE_UCC),
         ("System/Core.u", "stock"),
@@ -1936,7 +1953,9 @@ fn modless_game(config: &str) -> TempDir {
         ("A/Classes/A.uc", "class A extends Object;\n"),
         ("B/Classes/B.uc", "class B extends A;\n"),
         ("C/Classes/C.uc", "class C extends B;\n"),
-    ])
+    ]);
+    fake_packages(dir.path());
+    dir
 }
 
 #[cfg(unix)]
@@ -1961,16 +1980,63 @@ fn dumpint_without_localizable_strings_is_not_an_error() {
         "class C extends B; // NoStrings\n",
     )
     .unwrap();
-    let (code, out) = build(root, &["--dumpint"]);
+    for args in [&["--dumpint"][..], &["--clean", "--ucc-dumpint"]] {
+        let (code, out) = build(root, args);
+        assert_eq!(code, 0, "{}", out);
+        assert!(
+            out.contains("Exported localization: 4 succeeded, 0 failed"),
+            "{}",
+            out
+        );
+        assert!(!out.contains("no C.int was written"), "{}", out);
+        assert!(root.join("System/A.int").is_file());
+        assert!(!root.join("System/C.int").exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn dumpint_exports_in_process_once_compiled() {
+    let dir = game();
+    let root = dir.path();
+    // A `.int` left in `System/` by an interrupted build is removed.
+    fs::write(root.join("System/A.int"), "[Stale]\r\n").unwrap();
+    let (code, out) = build(root, &["--dumpint", "--verbose"]);
     assert_eq!(code, 0, "{}", out);
+    assert!(out.contains("A: exported 2 properties"), "{}", out);
     assert!(
-        out.contains("Exported localization: 4 succeeded, 0 failed"),
+        out.contains("Exported localization: 3 succeeded, 0 failed"),
         "{}",
         out
     );
-    assert!(!out.contains("no C.int was written"), "{}", out);
-    assert!(root.join("System/A.int").is_file());
-    assert!(!root.join("System/C.int").exists());
+    // As DumpInt writes it, not as the fake UCC's DumpInt would.
+    assert_eq!(
+        fs::read_to_string(root.join("Mod/System/A.int")).unwrap(),
+        "[Base]\r\nTitle=\"Hi\"\r\n\r\n[Derived]\r\nTitle=\"Yo\"\r\n\r\n"
+    );
+    assert!(!root.join("System/A.int").exists());
+    // No UCC ran for it: no log of its own.
+    assert_eq!(
+        fs::read_to_string(root.join("System/UCC.log")).unwrap(),
+        "make\n"
+    );
+
+    // A package that can't be read is a failed export, shown, which doesn't
+    // fail the build.
+    fs::remove_file(root.join("System/localized.pkg")).unwrap();
+    fs::write(
+        root.join("C/Classes/C.uc"),
+        "class C extends B; // changed\n",
+    )
+    .unwrap();
+    let (code, out) = build(root, &["--dumpint"]);
+    assert_eq!(code, 0, "{}", out);
+    assert!(
+        out.contains("Exported localization: 0 succeeded, 1 failed (C)"),
+        "{}",
+        out
+    );
+    assert!(out.contains("C: "), "{}", out);
 }
 
 #[cfg(unix)]
@@ -1980,7 +2046,7 @@ fn dumpint_exports_packages_while_the_rest_compile() {
     let root = dir.path();
     // The fake make waits for A's `.int` before compiling B.
     fs::write(root.join("System/wait-for"), "A").unwrap();
-    let (code, out) = build(root, &["--dumpint", "-j", "2"]);
+    let (code, out) = build(root, &["--dumpint", "--ucc-dumpint", "-j", "2"]);
     assert_eq!(code, 0, "{}", out);
     assert!(out.contains("exported early"), "{}", out);
     assert!(
@@ -2004,7 +2070,7 @@ fn dumpint_exports_packages_while_the_rest_compile() {
     );
 
     // With one job, UCC has it until it's done.
-    let (code, out) = build(root, &["--clean", "-j", "1"]);
+    let (code, out) = build(root, &["--clean", "--ucc-dumpint", "-j", "1"]);
     assert_eq!(code, 0, "{}", out);
     assert!(!out.contains("exported early"), "{}", out);
     assert!(
@@ -5653,5 +5719,454 @@ fn add_ignore_names_lints_by_default() {
         text.starts_with("// usagi: ignore[class-name-ends-in-digit]\n"),
         "{}",
         text
+    );
+}
+
+const DEFAULTS_NAMES: &[&str] = &[
+    "None",
+    "Core",
+    "Package",
+    "Class",
+    "IntProperty",
+    "StrProperty",
+    "Base",
+    "Derived",
+    "Count",
+    "Title",
+    "Orphan",
+    "Nowhere",
+    "Gone",
+    "Stats",
+];
+
+fn defaults_name(text: &str) -> i32 {
+    DEFAULTS_NAMES.iter().position(|&n| n == text).unwrap() as i32
+}
+
+/// A property tag of `name` for a value of 1 to 255 bytes.
+fn defaults_prop(name: &str, kind: u8, value: &[u8]) -> Vec<u8> {
+    let mut out = compact_index(defaults_name(name));
+    out.push(kind | 0x50);
+    out.push(value.len() as u8);
+    out.extend(value);
+    out
+}
+
+/// A class's data: its superclass, first field and name, no script, then
+/// its defaults (tagged properties, ended by `None`).
+fn defaults_class(super_class: i32, children: i32, name: &str, defaults: &[u8]) -> Vec<u8> {
+    defaults_class_with_flags(super_class, children, name, defaults, 0)
+}
+
+/// A class's data, as [`defaults_class`], with its `ClassFlags`.
+fn defaults_class_with_flags(
+    super_class: i32,
+    children: i32,
+    name: &str,
+    defaults: &[u8],
+    flags: u32,
+) -> Vec<u8> {
+    let mut data = compact_index(super_class); // SuperField
+    data.push(0); // Next
+    data.push(0); // ScriptText
+    data.extend(compact_index(children));
+    data.extend(compact_index(defaults_name(name))); // FriendlyName
+    data.extend(0u32.to_le_bytes()); // StructFlags
+    data.extend(0i32.to_le_bytes()); // Line
+    data.extend(0i32.to_le_bytes()); // TextPos
+    data.extend(0i32.to_le_bytes()); // Script size
+    data.extend([0; 8 + 8 + 2 + 4]); // ProbeMask, IgnoreMask, LabelTableOffset, StateFlags
+    data.extend(flags.to_le_bytes()); // ClassFlags
+    data.extend([0; 16]); // ClassGuid
+    data.extend([0, 0]); // Dependencies, PackageImports
+    data.push(0); // ClassWithin
+    data.extend(compact_index(defaults_name("None"))); // ClassConfigName
+    data.push(0); // HideCategories
+    data.extend(defaults);
+    data.push(0);
+    data
+}
+
+/// A property declaration: no tagged properties, then `SuperField`,
+/// `Next`, `ArrayDim`, `PropertyFlags` and `Category`.
+fn defaults_decl(next: i32, category: &str) -> Vec<u8> {
+    defaults_decl_with_flags(next, category, 0)
+}
+
+/// A property declaration, as [`defaults_decl`], with its `PropertyFlags`.
+fn defaults_decl_with_flags(next: i32, category: &str, flags: u32) -> Vec<u8> {
+    let mut data = vec![0, 0];
+    data.extend(compact_index(next));
+    data.extend(1i32.to_le_bytes());
+    data.extend(flags.to_le_bytes());
+    data.extend(compact_index(defaults_name(category)));
+    data
+}
+
+/// ```text
+/// -1  Core.Package  Core
+/// -2  Core.Class    Core.IntProperty
+/// -3  Core.Class    Core.StrProperty
+/// -4  Core.Package  Nowhere
+/// -5  Core.Class    Nowhere.Gone
+///  1  Class        Base      Count=5, Title="Hi"
+///  2  Class        Derived   extends Base: Count=7
+///  3  IntProperty  Base.Count
+///  4  StrProperty  Base.Title
+///  5  Class        Orphan    extends Nowhere.Gone
+///  6  Class        None      (deleted: no data)
+/// ```
+fn defaults_package() -> Vec<u8> {
+    let n = defaults_name;
+    let imports = [
+        (n("Core"), n("Package"), 0, n("Core")),
+        (n("Core"), n("Class"), -1, n("IntProperty")),
+        (n("Core"), n("Class"), -1, n("StrProperty")),
+        (n("Core"), n("Package"), 0, n("Nowhere")),
+        (n("Core"), n("Class"), -4, n("Gone")),
+    ];
+    let mut base = defaults_prop("Count", 2, &5i32.to_le_bytes());
+    base.extend(defaults_prop("Title", 13, &[3, b'H', b'i', 0]));
+    let derived = defaults_prop("Count", 2, &7i32.to_le_bytes());
+    let flags = 0x00070004;
+    package_file(
+        DEFAULTS_NAMES,
+        &imports,
+        &[
+            (0, 0, n("Base"), flags, defaults_class(0, 3, "Base", &base)),
+            (
+                0,
+                0,
+                n("Derived"),
+                flags,
+                defaults_class(1, 0, "Derived", &derived),
+            ),
+            (-2, 1, n("Count"), flags, defaults_decl(4, "Stats")),
+            (-3, 1, n("Title"), flags, defaults_decl(0, "None")),
+            (
+                0,
+                0,
+                n("Orphan"),
+                flags,
+                defaults_class(-5, 0, "Orphan", &[]),
+            ),
+            (0, 0, n("None"), 0, vec![]),
+        ],
+    )
+}
+
+/// A package for DumpInt: `Base` (localized if `localized`), with
+/// `Count=5` and a localized `Title="Hi"`, and `Derived`, which extends it
+/// with `Title="Yo"`.
+fn dumpint_package(localized: bool) -> Vec<u8> {
+    let n = defaults_name;
+    let imports = [
+        (n("Core"), n("Package"), 0, n("Core")),
+        (n("Core"), n("Class"), -1, n("IntProperty")),
+        (n("Core"), n("Class"), -1, n("StrProperty")),
+    ];
+    let mut base = defaults_prop("Count", 2, &5i32.to_le_bytes());
+    base.extend(defaults_prop("Title", 13, &[3, b'H', b'i', 0]));
+    let derived = defaults_prop("Title", 13, &[3, b'Y', b'o', 0]);
+    let class_flags = if localized { 0x20 } else { 0 };
+    let flags = 0x00070004;
+    package_file(
+        DEFAULTS_NAMES,
+        &imports,
+        &[
+            (
+                0,
+                0,
+                n("Base"),
+                flags,
+                defaults_class_with_flags(0, 3, "Base", &base, class_flags),
+            ),
+            (
+                0,
+                0,
+                n("Derived"),
+                flags,
+                defaults_class(1, 0, "Derived", &derived),
+            ),
+            (-2, 1, n("Count"), flags, defaults_decl(4, "Stats")),
+            (
+                -3,
+                1,
+                n("Title"),
+                flags,
+                defaults_decl_with_flags(0, "None", 0x8000),
+            ),
+        ],
+    )
+}
+
+#[test]
+fn pkg_dumpint_writes_each_packages_localization() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("Loc.u"), dumpint_package(true)).unwrap();
+    fs::write(dir.path().join("Plain.u"), dumpint_package(false)).unwrap();
+    usagi(dir.path())
+        .args(["pkg", "dumpint", "Loc.u", "Plain.u"])
+        .assert()
+        .code(0)
+        .stdout("Loc.int: exported 2 properties\nPlain: nothing to export\n");
+    let expected = "[Base]\r\nTitle=\"Hi\"\r\n\r\n[Derived]\r\nTitle=\"Yo\"\r\n\r\n";
+    assert_eq!(
+        fs::read_to_string(dir.path().join("Loc.int")).unwrap(),
+        expected
+    );
+    assert!(!dir.path().join("Plain.int").exists());
+    // Again: the same, so it's left as it is.
+    usagi(dir.path())
+        .args(["pkg", "dumpint", "Loc.u"])
+        .assert()
+        .code(0)
+        .stdout("Loc.int: unchanged (2 properties)\n");
+
+    // Into another folder, over the file there (in any case), keeping its
+    // standard sections.
+    let out = dir.path().join("out");
+    fs::create_dir(&out).unwrap();
+    fs::write(
+        out.join("loc.INT"),
+        "[Base]\r\nTitle=\"Old\"\r\n[public]\r\nObject=(Name=Loc.Base)\r\n",
+    )
+    .unwrap();
+    usagi(dir.path())
+        .args(["pkg", "dumpint", "--output", "out", "Loc.u"])
+        .assert()
+        .code(0)
+        .stdout(format!(
+            "{}: exported 2 properties\n",
+            Path::new("out").join("loc.INT").display()
+        ));
+    assert_eq!(
+        fs::read_to_string(out.join("loc.INT")).unwrap(),
+        format!("[Public]\r\nObject=(Name=Loc.Base)\r\n\r\n{}", expected)
+    );
+    // A folder that isn't there yet.
+    usagi(dir.path())
+        .args(["pkg", "dumpint", "-o", "new/int", "Loc.u"])
+        .assert()
+        .code(0);
+    assert!(dir.path().join("new/int/Loc.int").exists());
+}
+
+#[test]
+fn pkg_dumpint_reports_packages_it_cant_export() {
+    let dir = defaults_dir();
+    fs::write(dir.path().join("Loc.u"), dumpint_package(true)).unwrap();
+    usagi(dir.path())
+        .args(["pkg", "dumpint", "Defs.u", "Loc.u"])
+        .assert()
+        .code(1)
+        .stdout("Loc.int: exported 2 properties\n")
+        .stderr("usagi: Defs.u: the superclass of Class'Defs.Orphan' can't be found\n");
+    usagi(dir.path())
+        .args(["pkg", "dumpint", "Missing.u"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::starts_with("usagi: Missing.u: "));
+    // A file where the folder should be.
+    usagi(dir.path())
+        .args(["pkg", "dumpint", "-o", "Loc.u", "Loc.u"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::starts_with("usagi: Loc.u: "));
+}
+
+fn pkg_defaults(dir: &Path, args: &[&str]) -> assert_cmd::assert::Assert {
+    usagi(dir)
+        .args(["pkg", "defaults", "Defs.u", "--color", "never"])
+        .args(args)
+        .assert()
+}
+
+fn defaults_dir() -> TempDir {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("Defs.u"), defaults_package()).unwrap();
+    dir
+}
+
+#[test]
+fn pkg_defaults_prints_what_each_class_changes() {
+    let dir = defaults_dir();
+    pkg_defaults(dir.path(), &["Defs.Base", "Class'Defs.Derived'"])
+        .code(0)
+        .stdout(
+            "// Class'Defs.Base'\n\
+             defaultproperties\n{\n    Count=5\n    Title=\"Hi\"\n}\n\
+             \n\
+             // Class'Defs.Derived' extends Class'Defs.Base'\n\
+             defaultproperties\n{\n    Count=7\n}\n",
+        );
+    // With `--all`, what it inherits too.
+    pkg_defaults(dir.path(), &["Defs.Derived", "--all"])
+        .code(0)
+        .stdout(
+            "// Class'Defs.Derived' extends Class'Defs.Base'\n\
+             defaultproperties\n{\n    Count=7\n    Title=\"Hi\"\n}\n",
+        );
+}
+
+#[test]
+fn pkg_defaults_reports_classes_it_cant_work_out() {
+    let dir = defaults_dir();
+    // Every class: the deleted one isn't one.
+    let out = pkg_defaults(dir.path(), &[]).code(1).get_output().clone();
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.ends_with(
+        "// Class'Defs.Orphan' extends Class'Nowhere.Gone'\n\
+         // its defaults can't be worked out: the superclass of Class'Defs.Orphan', \
+         Class'Nowhere.Gone', can't be found\n"
+    ));
+    assert_eq!(stdout.matches("// Class'").count(), 3);
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        "usagi: Defs.u: Class'Defs.Orphan': its defaults can't be worked out: the superclass \
+         of Class'Defs.Orphan', Class'Nowhere.Gone', can't be found\n"
+    );
+}
+
+#[test]
+fn pkg_defaults_as_json() {
+    let dir = defaults_dir();
+    let out = pkg_defaults(dir.path(), &["--format", "json"])
+        .code(1)
+        .get_output()
+        .stdout
+        .clone();
+    let json: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(
+        json,
+        serde_json::json!([
+            {
+                "class": "Class'Defs.Base'",
+                "superclass": null,
+                "properties": [
+                    { "name": "Count", "value": "5" },
+                    { "name": "Title", "value": "\"Hi\"" }
+                ]
+            },
+            {
+                "class": "Class'Defs.Derived'",
+                "superclass": "Class'Defs.Base'",
+                "properties": [{ "name": "Count", "value": "7" }]
+            },
+            {
+                "class": "Class'Defs.Orphan'",
+                "superclass": "Class'Nowhere.Gone'",
+                "error": "the superclass of Class'Defs.Orphan', Class'Nowhere.Gone', can't be found"
+            }
+        ])
+    );
+}
+
+#[test]
+fn pkg_defaults_needs_classes() {
+    let dir = defaults_dir();
+    pkg_defaults(dir.path(), &["Defs.Nope"])
+        .code(2)
+        .stderr("usagi: Defs.Nope isn't in Defs.u\n");
+    pkg_defaults(dir.path(), &["Defs.Base.Count"])
+        .code(2)
+        .stderr("usagi: Defs.Base.Count isn't a class: it's IntProperty'Defs.Base.Count'\n");
+    usagi(dir.path())
+        .args(["pkg", "defaults", "Missing.u"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::starts_with("usagi: Missing.u: "));
+}
+
+const DEFAULTS_OBJECT: &str = "class Object;
+var int Health;
+var bool bHidden;
+defaultproperties
+{
+    Health=100
+}
+";
+
+const DEFAULTS_PAWN: &str = "class Pawn extends Object;
+var int Armor;
+defaultproperties
+{
+    Health=100
+    Armor=5
+    bHidden=False // as it was
+}
+";
+
+#[test]
+fn redundant_default_properties_are_opt_in_and_fixed() {
+    let dir = project(&[
+        ("Core/Classes/Object.uc", DEFAULTS_OBJECT),
+        ("Mod/Classes/Pawn.uc", DEFAULTS_PAWN),
+    ]);
+    let found = "Mod/Classes/Pawn.uc:5:5: R019 [*] `Health` is already `100` without this line, \
+                 inherited from `Object`\n\
+                 Mod/Classes/Pawn.uc:7:5: R019 `bHidden` is already `False` without this line, \
+                 inherited from `Object`\n";
+    assert_eq!(concise(dir.path(), &[]), "");
+    assert_eq!(concise(dir.path(), &["--select", "R"]), "");
+    assert_eq!(concise(dir.path(), &["--select", "R019"]), found);
+    assert_eq!(
+        concise(dir.path(), &["--select", "redundant-default-property"]),
+        found
+    );
+    // `--diff` shows the fix without making it.
+    usagi(dir.path())
+        .args(["lint", "--select", "R019", "--diff"])
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains("-    Health=100\n"))
+        .stderr(predicate::str::contains("Would fix 1 problem in 1 file"));
+    assert_eq!(
+        fs::read_to_string(dir.path().join("Mod/Classes/Pawn.uc")).unwrap(),
+        DEFAULTS_PAWN
+    );
+    // `--fix` makes it, and reports what's left where it now is.
+    usagi(dir.path())
+        .args(["lint", "--select", "R019", "--fix", "--format", "concise"])
+        .assert()
+        .code(1)
+        .stdout(
+            "Mod/Classes/Pawn.uc:6:5: R019 `bHidden` is already `False` without this line, \
+             inherited from `Object`\n",
+        )
+        .stderr(predicate::str::contains("Fixed 1 problem in 1 file"));
+    assert_eq!(
+        fs::read_to_string(dir.path().join("Mod/Classes/Pawn.uc")).unwrap(),
+        DEFAULTS_PAWN.replace("    Health=100\n", "")
+    );
+}
+
+#[test]
+fn project_fixes_after_file_fixes() {
+    // A file fix (R012's `Self.`) and a project fix in one file.
+    let pawn = "class Pawn extends Object;
+function F() { Self.Health = 1; }
+defaultproperties
+{
+    Health=100
+}
+";
+    let dir = project(&[
+        ("Core/Classes/Object.uc", DEFAULTS_OBJECT),
+        ("Mod/Classes/Pawn.uc", pawn),
+    ]);
+    usagi(dir.path())
+        .args(["lint", "--select", "R012,R019", "--fix"])
+        .assert()
+        .code(0)
+        .stderr(predicate::str::contains("Fixed 2 problems in 1 file"));
+    assert_eq!(
+        fs::read_to_string(dir.path().join("Mod/Classes/Pawn.uc")).unwrap(),
+        "class Pawn extends Object;
+function F() { Health = 1; }
+defaultproperties
+{
+}
+"
     );
 }

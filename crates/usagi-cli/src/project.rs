@@ -72,11 +72,12 @@ pub fn add_lints(
         .classes()
         .map(|class| (project.origin(class).path.as_path(), class))
         .collect();
+    let context = project_lint::Context::new(project, &usagi_object::NoLibrary);
     for report in reports {
         let Some(&class) = classes.get(report.path.as_path()) else {
             continue;
         };
-        let errors = project_lint::lint(project, class, &report.source);
+        let errors = project_lint::lint_in(&context, class, &report.source);
         check::add_project_errors(report, &errors, is_enabled);
     }
 }

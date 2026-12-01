@@ -10,9 +10,10 @@ static analysis on it, building mods with UCC, and reading package files:
 | Crate | Contents |
 |---|---|
 | `crates/usagi-core` | The library (`usagi_core`): parser, AST, symbol table and lints. |
+| `crates/usagi-object` | Objects' properties and values, wherever their classes come from (`usagi_object`): layouts, values, classes' defaults worked out through their chains, values as text and from text, and localization (`.int`) files as DumpInt writes them (`localization`). See [Defaults](#defaults). |
 | `crates/usagi-pkg` | The package reader (`usagi_pkg`). See [Packages](#packages). |
 | `crates/usagi-io` | Exporting package data to file formats (`usagi_io`): asset models, adapters from `usagi-pkg`'s types, and writers. See [Exporting](#exporting). |
-| `crates/usagi-cli` | The `usagi` binary: `parse`, `lint` (and `lint rule`), `format` (in `src/format.rs`), `build` (in `src/build/`), `pkg` (in `src/pkg/`; `pkg obj` in `obj.rs`, `pkg export` in `export.rs`, `pkg diff` in `diff.rs`, and finding a game's `Paths` in `game.rs`) and configuration files. Its tests are in `tests/cli.rs`. |
+| `crates/usagi-cli` | The `usagi` binary: `parse`, `lint` (and `lint rule`), `format` (in `src/format.rs`), `build` (in `src/build/`), `pkg` (in `src/pkg/`; `pkg obj` in `obj.rs`, `pkg defaults` in `defaults.rs`, `pkg dumpint` in `dumpint.rs`, `pkg export` in `export.rs`, `pkg diff` in `diff.rs`, and finding a game's `Paths` in `game.rs`) and configuration files. Its tests are in `tests/cli.rs`. |
 
 Paths below are relative to `crates/usagi-core`.
 
@@ -24,6 +25,8 @@ Paths below are relative to `crates/usagi-core`.
 | `src/symbols.rs` | The per-file symbol table: declarations, scopes and resolved references. |
 | `src/visitor.rs` | The lint checks. |
 | `src/lint.rs` | The lint registry (codes, names, categories, severities) and `LintSelection`. |
+| `src/defaults.rs` | Classes' defaults from source: `SourceClasses`, the project as a `usagi_object::ClassSource`, with a `ClassLibrary` for the classes it extends but doesn't have. |
+| `src/project_lint.rs` | The lints that look at other classes, run on the project once it's indexed (`lint_in` with a `Context` they share). |
 | `src/suppression.rs` | Suppression comments (`// usagi: ignore[S008]`, `// usagi: ignore-file[...]`), applied in `parse_program_with`. |
 | `src/format/` | The formatter (see [`docs/FORMATTING.md`](docs/FORMATTING.md)). `printer.rs` prints a program in the house style, breaking lines that are too long and placing comments by their positions; `normalize.rs` undoes the changes formatting may make, so `format::equivalent` can check that a formatted file is the same program. |
 | `tests/` | Integration tests. `tests/lints.rs` covers the lints, `tests/symbols.rs` the symbol table, and `tests/formatter.rs` and `tests/format.rs` the formatter's output and its safety check. |
@@ -83,13 +86,16 @@ in the same change as the CLI, and add a test to
 `src/build/` holds the build command: `mod.rs` (the steps, in order, for a
 mod or for the game itself without one, and the `build.locked` checks),
 `ini.rs` (UE2 `.ini` files and how a mod's `Default.ini` changes the game's),
-`ucc.rs` (running UCC), `diagnostic.rs` (rewriting UCC's errors as
+`ucc.rs` (running UCC, and its DumpInt with `--ucc-dumpint`),
+`localization.rs` (exporting localization in-process, with
+`usagi_pkg::dump_int`), `diagnostic.rs` (rewriting UCC's errors as
 `path:line: error: message`, with paths on this machine), `progress.rs` (what the build prints: plain lines,
 or live progress bars on a terminal, following UCC's output), `lock.rs` (the build lock, an OS lock on `<root>/.usagi-build.lock` so that one build at a time runs in a game directory), `manifest.rs` (the `.usagi-build.toml` record) and
 `version.rs` (the generated version class). Its CLI tests run a fake
 `UCC.exe`, a shell script run by `sh` in place of Wine, that imitates what the
 real one does to the file system with `-mod=` and with `-ini=`, including its
-quirks (see `FAKE_UCC` in `tests/cli.rs`). Unlike the real one, it matches
+quirks (see `FAKE_UCC` in `tests/cli.rs`); the packages it compiles are copies
+of real ones (`fake_packages`), so that their localization can be exported. Unlike the real one, it matches
 package file names case-sensitively. When UCC turns out to behave differently, change the fake to
 match and add a test.
 
@@ -100,11 +106,12 @@ install; use a scratch copy (copy `System/Default.ini`, the mod's `System`
 folder and the `.ini` files, and symlink the source package folders).
 
 Releases are built by `.github/workflows/release.yml` when a `v*` tag is
-pushed. It also publishes `usagi-core`, `usagi-pkg`, `usagi-io` and then
-`usagi-cli` to crates.io, so before tagging, set `version` in the root
-`Cargo.toml` to match the tag, and the `usagi-core`, `usagi-pkg` and
-`usagi-io` dependencies' `version` in `crates/usagi-cli/Cargo.toml` and
-`crates/usagi-io/Cargo.toml` to the same.
+pushed. It also publishes `usagi-object`, `usagi-core`, `usagi-pkg`,
+`usagi-io` and then `usagi-cli` to crates.io, so before tagging, set
+`version` in the root `Cargo.toml` to match the tag, and the `usagi-object`,
+`usagi-core`, `usagi-pkg` and `usagi-io` dependencies' `version` in the
+crates' `Cargo.toml` files (`usagi-core`, `usagi-pkg`, `usagi-io` and
+`usagi-cli`) to the same.
 
 ## Packages
 
@@ -121,6 +128,8 @@ document, update the document in the same change.
 | `src/flags.rs` | Package flags and object flags. |
 | `src/uz2.rs` | Decompressing and compressing `.uz2` files. |
 | `src/edit.rs` | Changing package files in place (`set_package_flags`). |
+| `src/defaults.rs` | `Packages` as a `usagi_object::ClassSource`: classes' layouts from their declarations, and their own defaults from their tagged properties. |
+| `src/localization.rs` | A package's localization file, as DumpInt exports it (`dump_int`): which objects, and their values. |
 | `src/properties.rs` | Objects' tagged properties (`Package::properties`), read by their declarations when they can be found, and their values as T3D. |
 | `src/archive.rs` | `Archive` and `Serialize`: native data read and written by one function per type, as the engine does (`Loader`, `Saver`), `FString` and `LazyArray`. |
 | `src/class.rs` | Classes, states, functions, structs, property declarations, enums, constants and text buffers (`Package::class`, `Package::read_native`). |
@@ -158,6 +167,27 @@ LFS objects (`git lfs pull`/`fetch`, a checkout of other revisions, or
 `usagi pkg diff --online`). `usagi pkg diff` is offline by default: it reads
 only LFS objects already in the local cache, and fails rather than download
 one.
+
+## Defaults
+
+`crates/usagi-object` works out classes' default properties, the same way
+from packages (`usagi-pkg`) and from source (`usagi-core`), as
+[`docs/DEFAULTS.md`](docs/DEFAULTS.md) describes. **Keep that document up to
+date:** it states the engine's rules (loading, saving, comparing, importing
+and exporting values), with references to the engine's source, and the code
+follows them. When usagi turns out to differ from the engine, change both,
+with a test. `usagi-object` depends on neither `usagi-pkg` nor `usagi-core`,
+and keeps 100% coverage (`cargo llvm-cov --summary-only -p usagi-object`), as
+do `usagi-pkg/src/defaults.rs`, `usagi-pkg/src/localization.rs`,
+`usagi-core/src/defaults.rs` and `usagi-core/src/project_lint.rs`.
+
+Check changes on real classes, as the document's checks do: a package's
+classes' defaults should give back exactly their tags (`Values::changes`),
+source's defaults should match its compiled packages' (Red Orchestra
+with Darkest Hour has both), and `usagi pkg dumpint` should write the same
+files as UCC's DumpInt (run on a scratch copy of the game, never the
+install). Never write to the game's or the corpus's files:
+apply R019's fixes to a copy.
 
 ## Exporting
 

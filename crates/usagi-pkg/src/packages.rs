@@ -22,7 +22,7 @@ pub(crate) const CPF_TRANSIENT: u32 = 0x0000_2000;
 
 /// How many superclasses or outers are followed before giving up, in case
 /// a package refers to itself in a loop.
-const MAX_CHAIN: usize = 64;
+pub(crate) const MAX_CHAIN: usize = 64;
 
 /// Where to look for packages: files named `<Package><extension>` in a
 /// folder. A game's `Paths` setting (`../Textures/*.utx`) is a list of them
@@ -68,6 +68,15 @@ impl std::fmt::Debug for Scope {
 impl PartialEq for Scope {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.package, &other.package) && self.export == other.export
+    }
+}
+
+impl Eq for Scope {}
+
+impl std::hash::Hash for Scope {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::ptr::hash(Arc::as_ptr(&self.package), state);
+        self.export.hash(state);
     }
 }
 
@@ -124,6 +133,8 @@ pub struct Decl {
     pub array_dim: i32,
     /// `CPF_` flags.
     pub flags: u32,
+    /// Its editor category (`var(Category)`); `None` if it has none.
+    pub category: String,
     pub ty: Type,
 }
 
@@ -147,11 +158,11 @@ pub enum Lookup {
 
 /// A struct's own properties, and its superclass.
 #[derive(Debug)]
-struct StructInfo {
-    properties: Vec<Arc<Decl>>,
+pub(crate) struct StructInfo {
+    pub(crate) properties: Vec<Arc<Decl>>,
     /// `Some(None)` if it has no superclass; `None` if it has one that
     /// couldn't be found.
-    super_scope: Option<Option<Scope>>,
+    pub(crate) super_scope: Option<Option<Scope>>,
 }
 
 /// Packages that refer to each other, loaded as they're needed from
@@ -165,6 +176,10 @@ pub struct Packages {
     loaded: RwLock<HashMap<String, Option<Arc<Package>>>>,
     structs: RwLock<HashMap<(String, usize), Arc<StructInfo>>>,
     resolved: RwLock<HashMap<(String, usize), Option<Scope>>>,
+    /// Layouts of classes and structs, for their defaults.
+    pub(crate) layouts: RwLock<HashMap<(String, usize), Option<Arc<usagi_object::Layout>>>>,
+    /// Enums' values, for their defaults.
+    pub(crate) enums: RwLock<HashMap<(String, usize), Option<Arc<usagi_object::Enum>>>>,
 }
 
 impl Packages {
@@ -347,7 +362,7 @@ impl Packages {
         None
     }
 
-    fn struct_info(&self, scope: &Scope) -> Option<Arc<StructInfo>> {
+    pub(crate) fn struct_info(&self, scope: &Scope) -> Option<Arc<StructInfo>> {
         let key = (scope.package.name.to_lowercase(), scope.export);
         if let Some(info) = self.structs.read().expect("lock").get(&key) {
             return Some(Arc::clone(info));
@@ -384,6 +399,7 @@ impl Packages {
                         .to_string(),
                     array_dim: decl.array_dim,
                     flags: decl.flags,
+                    category: package.name(decl.category.0 as usize).to_string(),
                     ty: self.type_of(package, &decl.kind, 0),
                 }));
                 child = decl.field.next;

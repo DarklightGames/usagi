@@ -13,7 +13,8 @@
 //! does ([`archive::Serialize`]), so what's read can be written back the
 //! same. [`Packages`] finds the packages a package refers to, and reads
 //! tagged properties by their declarations ([`Packages::properties`]).
-//! [`diff`] compares two versions of a package.
+//! [`diff`] compares two versions of a package, and [`dump_int`] exports a
+//! package's localization as UCC's DumpInt does.
 //!
 //! ```no_run
 //! let package = usagi_pkg::Package::read("System/Engine.u".as_ref())?;
@@ -23,10 +24,12 @@
 
 pub mod archive;
 mod class;
+mod defaults;
 pub mod diff;
 mod edit;
 mod error;
 mod flags;
+mod localization;
 mod media;
 mod package;
 mod packages;
@@ -46,6 +49,7 @@ pub use class::{
 pub use edit::set_package_flags;
 pub use error::{Error, Result};
 pub use flags::{ObjectFlags, PackageFlags};
+pub use localization::{IntDump, dump_int};
 pub use media::{
     Color, Mipmap, PALETTE_ALPHA_VERSION, Palette, SOUND_GROUP_SOUNDS_LICENSEE_VERSION, Sound,
     SoundGroup, TEXTURE_MIPS_VERSION, Texture, TextureFormat,
@@ -53,7 +57,9 @@ pub use media::{
 pub use package::{Package, package_name};
 pub use packages::{Decl, Lookup, Packages, Scope, SearchPath, Type};
 pub use pattern::ObjectPattern;
-pub use properties::{Properties, Property, PropertyType, TAGGED_STRUCTS_LICENSEE_VERSION, Value};
+pub use properties::{
+    Properties, Property, PropertyType, Reading, TAGGED_STRUCTS_LICENSEE_VERSION, Value,
+};
 pub use summary::{
     Generation, Guid, Heritage, PACKAGE_FILE_TAG, Summary, TRIPWIRE_PACKAGE_FILE_TAG,
 };

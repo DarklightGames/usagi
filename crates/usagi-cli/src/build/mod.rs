@@ -23,6 +23,7 @@
 
 mod diagnostic;
 pub mod ini;
+mod localization;
 mod lock;
 mod manifest;
 mod progress;
@@ -62,6 +63,9 @@ pub struct Options {
     /// Build even if another build holds the build lock.
     pub break_lock: bool,
     pub dumpint: bool,
+    /// Export localization with UCC's DumpInt, one UCC per package, rather
+    /// than in-process.
+    pub ucc_dumpint: bool,
     pub debug: bool,
     pub ignore_dependencies: bool,
     pub check: bool,
@@ -114,6 +118,8 @@ struct Target {
     out_dir: Option<PathBuf>,
     /// UCC's arguments that choose the mod or the INI.
     ucc_args: Vec<String>,
+    /// The INI UCC reads: the mod's `<Mod>.ini`, or the game's.
+    ini_path: PathBuf,
     /// `EditPackages`, in order.
     packages: Vec<String>,
     /// Skip packages compiled in `sys_dir`: with a mod, they're the game's.
@@ -153,19 +159,26 @@ impl Locks {
 }
 
 /// Finds the entry called `name` in `dir`, ignoring case, the way Windows
-/// (and so UCC) would.
+/// (and so UCC) would, with its name as it is in `dir`: one in exactly
+/// `name`'s case if there is one. (On a file system that ignores case,
+/// `dir.join(name)` exists whatever the entry's case.)
 pub(crate) fn find_ci(dir: &Path, name: &str) -> Option<PathBuf> {
     let exact = dir.join(name);
-    if exact.exists() {
-        return Some(exact);
+    let Ok(entries) = fs::read_dir(dir) else {
+        return exact.exists().then_some(exact);
+    };
+    let mut found = None;
+    for entry in entries.flatten() {
+        let entry_name = entry.file_name();
+        match entry_name.to_str() {
+            Some(n) if n == name => return Some(exact),
+            Some(n) if found.is_none() && n.eq_ignore_ascii_case(name) => {
+                found = Some(entry.path())
+            }
+            _ => {}
+        }
     }
-    fs::read_dir(dir).ok()?.flatten().find_map(|entry| {
-        entry
-            .file_name()
-            .to_str()
-            .is_some_and(|n| n.eq_ignore_ascii_case(name))
-            .then(|| entry.path())
-    })
+    found.or_else(|| exact.exists().then_some(exact))
 }
 
 /// Moves a file, copying it if it can't be renamed (e.g. across devices).
@@ -351,24 +364,33 @@ pub fn run(options: &Options) -> Result<bool, String> {
     reporter.compile_started();
 
     // With `--dumpint`, a package that changed has its localization exported
-    // as soon as it's compiled, while UCC compiles the rest: leaving one of
-    // the `jobs` for UCC until it's done.
+    // once it's compiled. Any `.int` already written for one is removed
+    // first, since one left by an interrupted build would look like success.
     let changed: Vec<&str> = to_compile
         .iter()
         .filter(|p| p.status == Status::Changed)
         .map(|p| p.name.as_str())
         .collect();
+    let dumpint = target.dumpint && !changed.is_empty();
+    if dumpint {
+        for package in &changed {
+            if let Some(path) = find_ci(&target.sys_dir, &format!("{}.int", package)) {
+                remove_file(&path)?;
+            }
+        }
+    }
     let ucc = ucc::Ucc::find(&target.sys_dir, &options.wine)?;
+    // With UCC's DumpInt, each as soon as it's compiled, while UCC compiles
+    // the rest: leaving one of the `jobs` for UCC until it's done.
     let mut exports = None;
-    if target.dumpint && !changed.is_empty() {
+    if dumpint && options.ucc_dumpint {
         let ticker = reporter.dumpint_started(changed.len());
         let exporter = ucc.exporter(
-            &changed,
             &target.ucc_args,
             options.jobs,
             options.jobs.saturating_sub(1),
             ticker.clone(),
-        )?;
+        );
         exports = Some((exporter, ticker));
     }
 
@@ -440,6 +462,21 @@ pub fn run(options: &Options) -> Result<bool, String> {
         }
         if let (Some(path), Some(log)) = (&log_path, &log) {
             fs::write(path, log).map_err(|e| format!("{}: {}", path.display(), e))?;
+        }
+    } else if dumpint {
+        // In-process, once UCC is done: the packages a package extends are
+        // compiled by then.
+        let names: Vec<&str> = compiled
+            .iter()
+            .filter(|p| p.status == Status::Changed)
+            .map(|p| p.name.as_str())
+            .collect();
+        if !names.is_empty() {
+            let ticker = reporter.dumpint_started(names.len());
+            let paths =
+                localization::search_paths(&sys_dir, &target.ini_path, target.out_dir.as_deref());
+            let results = localization::export(&sys_dir, paths, &names, options.jobs, &ticker);
+            reporter.dumpint_finished(&results);
         }
     }
 
@@ -557,6 +594,7 @@ fn mod_target(
         sys_dir,
         out_dir: Some(mod_sys_dir),
         ucc_args: vec![format!("-mod={}", mod_name)],
+        ini_path: config_path,
         packages,
         skip_compiled: true,
         unlockable: mod_packages.clone(),
@@ -594,6 +632,7 @@ fn game_target(root: &Path, sys_dir: PathBuf, options: &Options) -> Result<Targe
         sys_dir,
         out_dir: None,
         ucc_args: vec![format!("-ini={}", ini_name)],
+        ini_path: ini_path.clone(),
         packages: ini.values(EDITOR_SECTION, "EditPackages", Op::Set),
         skip_compiled: false,
         unlockable: Vec::new(),
@@ -859,6 +898,23 @@ fn check_sources(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn find_ci_gives_the_name_on_disk() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let root = dir.path();
+        fs::write(root.join("loc.INT"), "").unwrap();
+        assert_eq!(find_ci(root, "Loc.int"), Some(root.join("loc.INT")));
+        assert_eq!(find_ci(root, "Other.int"), None);
+        assert_eq!(find_ci(&root.join("Nowhere"), "Loc.int"), None);
+        // An entry in exactly its case, where there's one (a file system
+        // that keeps case apart can have both).
+        fs::write(root.join("Loc.int"), "").unwrap();
+        if fs::read_dir(root).unwrap().count() == 2 {
+            assert_eq!(find_ci(root, "Loc.int"), Some(root.join("Loc.int")));
+            assert_eq!(find_ci(root, "loc.INT"), Some(root.join("loc.INT")));
+        }
+    }
 
     #[test]
     fn crc_covers_names_and_contents() {
