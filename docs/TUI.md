@@ -111,6 +111,28 @@ open to start with. ← → fold and open, Enter on a material or brush goes to
 it and otherwise folds or opens, and `/` finds a row by its name or value.
 Positions are shown to a tenth of a unit, directions to a thousandth.
 
+### Skeletal meshes and animations
+
+A skeletal mesh (`Engine.SkeletalMesh`) and an animation
+(`Engine.MeshAnimation`) show tabs, switched with `[` `]`:
+
+- A mesh's **Summary**: bones and the skeleton's depth, vertices (its raw
+  vertices, as imported), faces, wedges, its LODs (each one's faces, points
+  and display factor), its materials, bounds and bounding sphere, scale,
+  origin and rotation, its default animation (Enter goes to it), and its
+  collision: each bone's sphere or box, the collision static mesh and Karma
+  properties. **Skeleton**: each bone under its parent, the root open; an
+  open bone shows its reference position, orientation and length, then its
+  children. **Tags**: each attachment alias and the bone it's on.
+- An animation's **Summary**: how many sequences, bones and frames, and its
+  compressed keys (rotations, positions and times, and their size).
+  **Sequences**, in stored order: each one's frames, rate and length,
+  opening to its start frame, groups and notifies, each at its frame, with
+  Enter going to the notify object. **Bones**: each bone and its parent.
+- Either's **Properties**: its properties, as any object's.
+
+The lists fold, follow references and find as a `Polys` object's do.
+
 ### Previews
 
 - **Textures** (`Engine.Texture` itself): the largest mipmap, with its

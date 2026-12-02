@@ -15,7 +15,12 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use tempfile::TempDir;
 use usagi_pkg::archive::FString;
-use usagi_pkg::{ObjectRef, Poly, Polys, PropertyKind, TextBuffer, Vector};
+use usagi_pkg::archive::{LazyArray, NameRef, Saver, Serialize};
+use usagi_pkg::{
+    AnimNotify, AnimSeq, BoneShape, ImpostorProps, JointPos, LodMesh, MeshAnimation, MeshBone,
+    MeshCollision, MotionChunk, NamedBone, ObjectRef, Poly, Polys, Primitive, PropertyKind, Quat,
+    SkeletalMesh, Sphere, StaticLodModel, TextBuffer, Vector,
+};
 use usagi_runtime::{CPF_EDIT, Game};
 use usagi_tui::{App, Data, Tab};
 
@@ -130,6 +135,117 @@ fn game(root: &Path) {
         ],
     });
     b.set_data(polys, [vec![0], data].concat());
+    // A skeletal mesh and its animation.
+    let mesh_class = b.import("Engine", "Class", engine, "SkeletalMesh");
+    let animation_class = b.import("Engine", "Class", engine, "MeshAnimation");
+    let mesh = b.export(mesh_class, 0, "Soldier");
+    let animation = b.export(animation_class, 0, "SoldierAnims");
+    for name in ["root", "spine", "head", "weapon"] {
+        b.name(name);
+    }
+    let name = |b: &mut Builder, text: &str| NameRef(b.name(text));
+    let bone = |name: NameRef, parent: i32| MeshBone {
+        name,
+        parent,
+        position: JointPos {
+            position: Vector {
+                x: 0.0,
+                y: 0.0,
+                z: 16.0,
+            },
+            orientation: Quat {
+                w: 1.0,
+                ..Quat::default()
+            },
+            length: 16.0,
+            ..JointPos::default()
+        },
+        ..MeshBone::default()
+    };
+    let (root, spine, head, weapon) = (
+        name(&mut b, "root"),
+        name(&mut b, "spine"),
+        name(&mut b, "head"),
+        name(&mut b, "weapon"),
+    );
+    let mesh_data = SkeletalMesh {
+        lod_mesh: LodMesh {
+            internal_version: 4,
+            materials: vec![ob(brick)],
+            impostor: Some((0, ImpostorProps::default())),
+            skin_tesselation_factor: Some(0.0),
+            primitive: Primitive {
+                bounding_sphere: Sphere {
+                    radius: Some(10.0),
+                    ..Sphere::default()
+                },
+                ..Primitive::default()
+            },
+            ..LodMesh::default()
+        },
+        ref_skeleton: vec![bone(root, 0), bone(spine, 0), bone(head, 1)],
+        default_anim: ob(animation),
+        skeletal_depth: 3,
+        tag_aliases: vec![weapon],
+        tag_names: vec![head],
+        lod_models: vec![StaticLodModel::default()],
+        raw_verts: LazyArray {
+            seek_pos: None,
+            items: vec![Vector::default(); 5],
+        },
+        authentication_key: Some(0),
+        collision: Some(MeshCollision {
+            spheres: vec![BoneShape {
+                bone: head,
+                size: 8.0,
+                block_karma: Some(1),
+                block_extent: Some((1, 1)),
+                ..BoneShape::default()
+            }],
+            static_mesh: Some(ObjectRef::Null),
+            ..MeshCollision::default()
+        }),
+        ..SkeletalMesh::default()
+    };
+    let animation_data = MeshAnimation {
+        internal_version: 1,
+        ref_bones: vec![
+            NamedBone {
+                name: root,
+                flags: 0,
+                parent: 0,
+            },
+            NamedBone {
+                name: spine,
+                flags: 0,
+                parent: 0,
+            },
+        ],
+        moves: vec![MotionChunk::default()],
+        sequences: vec![AnimSeq {
+            bookmark: Some(0.0),
+            name: name(&mut b, "Fire"),
+            groups: vec![name(&mut b, "Weapon")],
+            start_frame: 0,
+            num_frames: 30,
+            notifies: vec![AnimNotify {
+                time: 0.5,
+                function: NameRef(0),
+                object: Some(ob(brick)),
+            }],
+            rate: 15.0,
+        }],
+    };
+    b.set_data(animation, [vec![0], b.saved(animation_data)].concat());
+    // The mesh's lazy arrays hold where they end in the file: written
+    // once to find where its data goes, then again for there.
+    b.set_data(mesh, [vec![0], b.saved(mesh_data.clone())].concat());
+    let laid_out = usagi_pkg::Package::from_bytes(&b.bytes()).unwrap();
+    let offset = laid_out.exports()[mesh as usize - 1].serial_offset.unwrap() as usize + 1;
+    let mut saver = Saver::new(128, 29).at(offset);
+    let mut again = mesh_data;
+    again.serialize(&mut saver).unwrap();
+    b.set_data(mesh, [vec![0], saver.into_bytes()].concat());
     b.write(&system, "Engine.u");
 }
 
@@ -201,7 +317,7 @@ fn browsing_a_package() {
         .press(KeyCode::Down)
         .press(KeyCode::Enter);
     let screen = run.screen();
-    assert!(screen.contains("Engine (13 objects)"), "{}", screen);
+    assert!(screen.contains("Engine (15 objects)"), "{}", screen);
     assert!(screen.contains("Package'Engine'"));
     assert!(screen.contains("Light  Class"));
     // An object: its class's defaults, and its own values.
@@ -340,7 +456,7 @@ fn filtering_each_pane_on_its_own() {
         .press(KeyCode::Enter);
     let screen = run.screen();
     assert!(
-        screen.contains("Engine (13 objects) [filter: material]"),
+        screen.contains("Engine (15 objects) [filter: material]"),
         "{}",
         screen
     );
@@ -554,4 +670,72 @@ fn a_brushs_polygons() {
         .find("Vertices")
         .press(KeyCode::Enter);
     assert!(!run.shows("(64.0, 0.0, 0.0)"));
+}
+
+#[test]
+fn a_skeletal_mesh_and_its_animation() {
+    let mut run = Run::new();
+    run.press(KeyCode::Down)
+        .press(KeyCode::Down)
+        .press(KeyCode::Enter)
+        .find("Soldier");
+    let screen = run.screen();
+    assert!(
+        screen.contains("SkeletalMesh'Engine.Soldier'"),
+        "{}",
+        screen
+    );
+    assert!(screen.contains("3 bones, 5 vertices, 1 LOD"));
+    assert!(screen.contains("Summary │ Skeleton │ Tags │ Properties"));
+    assert!(screen.contains("DefaultAnim      MeshAnimation'Engine.SoldierAnims'"));
+    // Collision opens to its shapes.
+    run.press(KeyCode::Tab)
+        .find("Collision")
+        .press(KeyCode::Right);
+    assert!(run.shows("sphere radius 8.0"));
+    // The skeleton: the root open, its child under it, which opens.
+    run.press(KeyCode::Char(']'));
+    let screen = run.screen();
+    assert!(screen.contains("▾ root"), "{}", screen);
+    assert!(screen.contains("(1 child)"));
+    assert!(screen.contains("Length"));
+    run.find("spine").press(KeyCode::Right);
+    assert!(run.shows("head"));
+    // Tags.
+    run.press(KeyCode::Char(']'));
+    assert!(run.shows("→ head"));
+    // Properties, as any object's; and round to the summary again.
+    run.press(KeyCode::Char(']'));
+    assert!(run.shows("Engine.SkeletalMesh"));
+    run.press(KeyCode::Char(']'));
+    assert!(run.shows("Vertices"));
+    // The animation: Enter on DefaultAnim goes to it.
+    run.find("DefaultAnim").press(KeyCode::Enter);
+    let screen = run.screen();
+    assert!(
+        screen.contains("MeshAnimation'Engine.SoldierAnims'"),
+        "{}",
+        screen
+    );
+    assert!(screen.contains("1 sequence, 2 bones, 30 frames"));
+    assert!(screen.contains("Summary │ Sequences │ Bones │ Properties"));
+    // A sequence, with its notify at its frame, which goes to its object.
+    run.press(KeyCode::Tab).press(KeyCode::Char(']'));
+    assert!(run.shows("30 frames, 15 fps, 2.00 s"));
+    run.press(KeyCode::Right)
+        .find("Notifies")
+        .press(KeyCode::Right);
+    let screen = run.screen();
+    assert!(screen.contains("Weapon"), "{}", screen);
+    assert!(screen.contains("frame 15.0"));
+    run.press(KeyCode::Down);
+    assert!(run.shows("Enter: go to Material'Engine.Walls.Brick'"));
+    // Bones, by their parents.
+    run.press(KeyCode::Char(']'));
+    let screen = run.screen();
+    assert!(screen.contains("[1] spine"), "{}", screen);
+    assert!(screen.contains("parent root"));
+    // [ goes back.
+    run.press(KeyCode::Char('['));
+    assert!(run.shows("Fire"));
 }

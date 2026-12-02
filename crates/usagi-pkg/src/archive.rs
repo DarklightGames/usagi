@@ -138,6 +138,21 @@ impl Serialize for NameRef {
     }
 }
 
+/// Plain values, for arrays of them (`TArray<_WORD>`, `TArray<INT>`, ...).
+macro_rules! plain {
+    ($($t:ty => $method:ident),*) => {
+        $(
+            impl Serialize for $t {
+                fn serialize(&mut self, ar: &mut dyn Archive) -> Result<()> {
+                    ar.$method(self, stringify!($t))
+                }
+            }
+        )*
+    };
+}
+
+plain!(u8 => u8, u16 => u16, u32 => u32, i32 => i32, f32 => f32);
+
 impl Serialize for ObjectRef {
     fn serialize(&mut self, ar: &mut dyn Archive) -> Result<()> {
         ar.object(self, "object reference")
@@ -220,6 +235,22 @@ impl Serialize for FString {
     }
 }
 
+/// An element of a [`LazyArray`]: how an array of them is read and written.
+/// Bytes are read in one go; anything else one at a time.
+pub trait LazyItem: Serialize {
+    fn array(ar: &mut dyn Archive, items: &mut Vec<Self>, what: &'static str) -> Result<()> {
+        ar.array_of(items, what)
+    }
+}
+
+impl LazyItem for u8 {
+    fn array(ar: &mut dyn Archive, items: &mut Vec<Self>, what: &'static str) -> Result<()> {
+        byte_array(ar, items, what)
+    }
+}
+
+impl LazyItem for u16 {}
+
 /// A `TLazyArray` (`Core/Inc/UnTemplate.h`): an array the engine can skip
 /// when it loads the object, and load later. From version 62 it's preceded
 /// by `SeekPos`, the absolute file offset of its end, from which the engine
@@ -232,22 +263,25 @@ pub struct LazyArray<T> {
     pub items: Vec<T>,
 }
 
-impl Serialize for LazyArray<u8> {
+impl<T: LazyItem> Serialize for LazyArray<T> {
     fn serialize(&mut self, ar: &mut dyn Archive) -> Result<()> {
         if ar.version() <= 61 {
             // Only the array: the engine works out where it ends.
-            return byte_array(ar, &mut self.items, "lazy array");
+            return T::array(ar, &mut self.items, "lazy array");
         }
         let at = ar.pos();
         if !ar.is_loading() {
-            let count = i32::try_from(self.items.len()).expect("fewer than 2^31 bytes");
-            let end = ar.file_offset() + at + 4 + compact_index(count).len() + self.items.len();
+            // Where it ends: after `SeekPos` and the array, written as it
+            // will be.
+            let mut array = Saver::new(ar.version(), ar.licensee_version());
+            T::array(&mut array, &mut self.items, "lazy array")?;
+            let end = ar.file_offset() + at + 4 + array.into_bytes().len();
             self.seek_pos = Some(i32::try_from(end).expect("a file smaller than 2 GiB"));
         }
         let seek_pos = self.seek_pos.get_or_insert(0);
         ar.i32(seek_pos, "lazy array")?;
         let seek_pos = i64::from(*seek_pos);
-        byte_array(ar, &mut self.items, "lazy array")?;
+        T::array(ar, &mut self.items, "lazy array")?;
         if ar.is_loading() {
             // The engine carries on from `SeekPos`: skip to it.
             let end = (ar.file_offset() + ar.pos()) as i64;

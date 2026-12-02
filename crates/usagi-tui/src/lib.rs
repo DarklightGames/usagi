@@ -8,6 +8,8 @@ mod app;
 mod classes;
 mod data;
 mod details;
+mod fold;
+mod meshes;
 mod model;
 mod packages;
 mod polys;

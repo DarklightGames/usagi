@@ -181,3 +181,94 @@ impl Serialize for Polys {
         Ok(())
     }
 }
+
+/// `FQuat`.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Quat {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub w: f32,
+}
+
+impl Serialize for Quat {
+    fn serialize(&mut self, ar: &mut dyn Archive) -> Result<()> {
+        ar.f32(&mut self.x, "quaternion")?;
+        ar.f32(&mut self.y, "quaternion")?;
+        ar.f32(&mut self.z, "quaternion")?;
+        ar.f32(&mut self.w, "quaternion")
+    }
+}
+
+/// `FRotator`, in units of 65536 to a turn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Rotator {
+    pub pitch: i32,
+    pub yaw: i32,
+    pub roll: i32,
+}
+
+impl Serialize for Rotator {
+    fn serialize(&mut self, ar: &mut dyn Archive) -> Result<()> {
+        ar.i32(&mut self.pitch, "rotator")?;
+        ar.i32(&mut self.yaw, "rotator")?;
+        ar.i32(&mut self.roll, "rotator")
+    }
+}
+
+/// `FCoords`: an origin and three axes.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Coords {
+    pub origin: Vector,
+    pub x_axis: Vector,
+    pub y_axis: Vector,
+    pub z_axis: Vector,
+}
+
+impl Serialize for Coords {
+    fn serialize(&mut self, ar: &mut dyn Archive) -> Result<()> {
+        self.origin.serialize(ar)?;
+        self.x_axis.serialize(ar)?;
+        self.y_axis.serialize(ar)?;
+        self.z_axis.serialize(ar)
+    }
+}
+
+/// `FBox`: its corners, and whether it's been set.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct BoundingBox {
+    pub min: Vector,
+    pub max: Vector,
+    pub is_valid: u8,
+}
+
+impl Serialize for BoundingBox {
+    fn serialize(&mut self, ar: &mut dyn Archive) -> Result<()> {
+        self.min.serialize(ar)?;
+        self.max.serialize(ar)?;
+        ar.u8(&mut self.is_valid, "bounding box")
+    }
+}
+
+/// The version up to which a sphere (`FSphere`) has no radius: it's stored
+/// as a vector, and from the next as a plane.
+pub const SPHERE_RADIUS_VERSION: u16 = 62;
+
+/// `FSphere`: its centre and, from version 62, its radius.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Sphere {
+    pub center: Vector,
+    pub radius: Option<f32>,
+}
+
+impl Serialize for Sphere {
+    fn serialize(&mut self, ar: &mut dyn Archive) -> Result<()> {
+        self.center.serialize(ar)?;
+        if ar.version() >= SPHERE_RADIUS_VERSION {
+            ar.f32(self.radius.get_or_insert(0.0), "sphere")?;
+        }
+        Ok(())
+    }
+}
+
+impl crate::archive::LazyItem for Vector {}

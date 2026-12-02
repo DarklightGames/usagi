@@ -842,6 +842,66 @@ A vector (`FVector`) is three floats, X, Y and Z. Every one of the 396,937
 `Polys` of Red Orchestra's packages and the 43,243 of Killing Floor's reads
 this way to the end of its data.
 
+### Skeletal meshes (`Engine.SkeletalMesh`)
+
+After the tagged properties come, in turn, `UPrimitive`'s, `UMesh`'s (none),
+`ULodMesh`'s and `USkeletalMesh`'s data (`Serialize` in
+`Engine/Src/UnPrim.cpp`, `UnMesh.cpp`, `UnLodMesh.cpp` and
+`UnSkeletalMesh.cpp`; the types in `Engine/Inc/UnLodMesh.h` and
+`UnSkeletalMesh.h`). `TArray`s are a compact index count, then the items;
+`UBOOL`s are 4 bytes.
+
+| Part | Fields |
+|---|---|
+| `UPrimitive` | `BoundingBox` (`FBox`: min and max vectors, then `IsValid`, a byte); `BoundingSphere` (`FSphere`: a vector, and from version 62 a radius float). |
+| `ULodMesh` | `InternalVersion` (`INT`), `ModelVerts` (`INT`), `Verts` (`TArray<DWORD>`, packed vertices), `Materials` (objects), `Scale`, `Origin` (vectors), `RotOrigin` (`FRotator`: pitch, yaw, roll `INT`s), `FaceLevel` (`WORD`s), `Faces` (`FMeshFace`: three wedge `WORD`s and a material `WORD`), `CollapseWedgeThus` (`WORD`s), `Wedges` (`FMeshWedge`: a vertex `WORD` and U, V floats), `MeshMaterials` (`FMeshMaterial`: `PolyFlags` and an index), `MeshScaleMax`, `LODHysteresis`, `LODStrength` (floats), `LODMinVerts` (`INT`), `LODMorph`, `LODZDisplace` (floats); from internal version 3, `bImpostorPresent` and `ImpostorProps` (material, location, rotation, scale, an `FColor`, three `INT` modes); from 4, `SkinTesselationFactor`. Before internal version 2 there's legacy data (`FMeshTri`s and more), which usagi doesn't read. |
+| `USkeletalMesh` | `Points` (vectors), `RefSkeleton` (`FMeshBone`: name, flags, `VJointPos`, `NumChildren`, `ParentIndex`), `DefaultAnim` (object), `SkeletalDepth` (`INT`), `MultiBlends` (`VWeightIndex`: `WORD`s and an `INT`), `Weights` (`VBoneInfluence`: two `WORD`s), `TagAliases`, `TagNames` (names, pairwise: an alias and the bone it's on), `TagCoords` (`FCoords`: four vectors); then `LODModels` (`FStaticLODModel`, below), `DefaultRefMesh` (object), and the lazy arrays `RawVerts` (vectors), `RawWedges`, `RawFaces` (`VTriangle`: three `WORD`s, two bytes, a `DWORD`), `RawInfluences` (`FVertInfluence`: a float and two `WORD`s), `RawCollapseWedges`, `RawFaceLevel` (`WORD`s); from version 120 `AuthenticationKey` (`DWORD`); from 122 `KPhysicsProps` (object), `BoneCollisionSpheres` and `BoneCollisionBoxes` (a bone name, an offset, a radius float or radii vector, then from 124 `bBlockKarma` and from 125 `bBlockNonZeroExtent` and `bBlockZeroExtent`), `BoneCollisionBoxModels` (objects); from 127 `CollisionStaticMesh` (object). |
+
+A `VJointPos` is an `FQuat` (X, Y, Z, W floats), a position vector,
+`Length`, then **`XSize`, `XSize`, `ZSize`**: the engine writes `XSize`
+twice and never `YSize`, and reads the second into `XSize`.
+
+An `FStaticLODModel` is `SkinningStream` (`DWORD`s), `SmoothVerts`
+(`FSkinPoint`: a vector and a packed normal `DWORD`), `SmoothStreamWedges`
+(`INT`), `SmoothSections` and `RigidSections` (`FSkelMeshSection`: nine
+`WORD`s, `MaterialIndex`, `FirstIndex`, `MinIndex`, `MaxIndex`,
+`TotalVerts`, `MaxInfluences`, `ShaderIndex`, `FirstFace`, `TotalFaces`;
+`TotalWedges` isn't stored), `SmoothIndexBuffer` and `RigidIndexBuffer`
+(`FRawIndexBuffer`: `WORD`s and an `INT` revision), `RigidVertexStream`
+(`FSkinVertexStream`: an `INT` revision, two `UBOOL`s, then
+`FAnimMeshVertex`es of a position, a normal and U, V), the lazy arrays
+`Influences`, `Wedges`, `Faces` and `Points`, then `DisplayFactor`,
+`LODHysteresis` (floats), `DupVertCount`, `MaxInfluences` (`INT`s),
+`bUniqueSubset` and `bUseSmoothing`.
+
+A lazy array (`TLazyArray`, `Core/Inc/UnTemplate.h`) of anything is as a
+sound's data is: from version 62, `SeekPos` (an `INT`, the absolute file
+offset of its end), then the array, after which the engine carries on
+from `SeekPos`.
+
+Every one of Red Orchestra's 1,739 and Killing Floor's 398 skeletal meshes
+reads this way to the end of its data; all are internal version 4.
+
+### Animations (`Engine.MeshAnimation`)
+
+`UMeshAnimation::Serialize` writes `InternalVersion` (`INT`), `RefBones`
+(`FNamedBone`: name, flags, `ParentIndex`), `Moves` and `AnimSeqs`, each a
+`TArray`:
+
+- A move (`MotionChunk`) is `RootSpeed3D` (vector), `TrackTime` (float),
+  `StartBone` (`INT`), `Flags` (`DWORD`), `BoneIndices` (`INT`s),
+  `AnimTracks`, then `RootTrack`; a track (`AnalogTrack`) is `Flags`, then
+  arrays of `KeyQuat` (`FQuat`s), `KeyPos` (vectors) and `KeyTime` (floats).
+- A sequence (`FMeshAnimSeq`, `Engine/Src/UnMesh.cpp`) starts, from version
+  115, with `Bookmark` (float); then `Name`, `Groups` (names),
+  `StartFrame`, `NumFrames` (`INT`s), `Notifys`, and `Rate` (float, frames
+  a second).
+- A notify (`FMeshAnimNotify`) is `Time` (float, from 0 to 1 through the
+  sequence), `Function` (name), and from version 112 `NotifyObject`.
+
+All of Red Orchestra's 798 and Killing Floor's 188 read to the end of their
+data.
+
 ## Compressed packages (`.uz2`)
 
 Packages for redirect downloads are compressed with `ucc compress` into

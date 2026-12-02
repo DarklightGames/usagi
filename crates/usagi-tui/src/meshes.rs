@@ -1,0 +1,512 @@
+//! Skeletal meshes and their animations in the details pane, as tabs: a
+//! mesh's summary, skeleton and attachment tags; an animation's summary,
+//! sequences and bones; and either's properties.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use crossterm::event::{KeyCode, KeyEvent};
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::text::Line;
+use ratatui::widgets::{Paragraph, Tabs};
+use usagi_runtime::usagi_pkg::{
+    MeshAnimation, MeshBone, ObjectRef, Package, Quat, Scope, SkeletalMesh,
+};
+
+use crate::data::Data;
+use crate::details::{Action, Details};
+use crate::fold::{Build, FoldList, Row};
+use crate::model::Filter;
+use crate::polys::{direction, position};
+use crate::ui::{DIM, HEADING, SELECTED};
+
+/// A tab of a [`Tabbed`] view.
+enum Tab {
+    List(FoldList),
+    /// The object's properties, as any object's.
+    Properties(Box<Details>),
+}
+
+/// Native data shown as tabs, the last of which is the object's
+/// properties.
+pub struct Tabbed {
+    title: String,
+    about: String,
+    tabs: Vec<(&'static str, Tab)>,
+    tab: usize,
+}
+
+impl Tabbed {
+    pub fn key(&mut self, key: KeyEvent) -> Action {
+        match key.code {
+            KeyCode::Char(']') => self.tab = (self.tab + 1) % self.tabs.len(),
+            KeyCode::Char('[') => self.tab = (self.tab + self.tabs.len() - 1) % self.tabs.len(),
+            _ => {
+                return match &mut self.tabs[self.tab].1 {
+                    Tab::List(list) => list.key(key),
+                    Tab::Properties(details) => details.key(key),
+                };
+            }
+        }
+        Action::None
+    }
+
+    pub fn find(&mut self, query: &str, here: bool) -> bool {
+        match &mut self.tabs[self.tab].1 {
+            Tab::List(list) => list.find(query, here),
+            Tab::Properties(details) => details.find(query, here),
+        }
+    }
+
+    /// Which properties its properties tab shows.
+    pub fn property_filter(&self) -> Option<Filter> {
+        self.tabs.iter().find_map(|(_, tab)| match tab {
+            Tab::Properties(details) => details.property_filter(),
+            Tab::List(_) => None,
+        })
+    }
+
+    pub fn hints(&self) -> &'static str {
+        match &self.tabs[self.tab].1 {
+            Tab::List(_) => "[ ] tab  ←→ fold  Enter follow  / find",
+            Tab::Properties(details) => details.hints(),
+        }
+    }
+
+    pub fn draw(&mut self, frame: &mut Frame, area: Rect) {
+        let [header, tabs, body] = Layout::vertical([
+            Constraint::Length(2),
+            Constraint::Length(1),
+            Constraint::Fill(1),
+        ])
+        .areas(area);
+        frame.render_widget(
+            Paragraph::new(vec![
+                Line::styled(self.title.clone(), HEADING),
+                Line::styled(self.about.clone(), DIM),
+            ]),
+            header,
+        );
+        let titles: Vec<&str> = self.tabs.iter().map(|(title, _)| *title).collect();
+        frame.render_widget(
+            Tabs::new(titles).select(self.tab).highlight_style(SELECTED),
+            tabs,
+        );
+        match &mut self.tabs[self.tab].1 {
+            Tab::List(list) => list.draw(frame, body),
+            Tab::Properties(details) => details.draw(frame, body),
+        }
+    }
+}
+
+/// Reads an object's native data as a `T`.
+fn read<T: usagi_runtime::usagi_pkg::archive::Serialize>(scope: &Scope) -> Result<T, String> {
+    let package = &scope.package;
+    let start = package
+        .native_start(scope.export)
+        .map_err(|e| e.to_string())?;
+    package
+        .read_native::<T>(scope.export, start)
+        .map(|(value, _)| value)
+        .map_err(|e| e.to_string())
+}
+
+/// A name in a package's name table.
+fn name(package: &Package, name: usagi_runtime::usagi_pkg::archive::NameRef) -> String {
+    package.name(name.0 as usize).to_string()
+}
+
+/// A row for a reference to an object: Enter goes to it.
+fn reference(package: &Package, depth: usize, label: &str, object: ObjectRef) -> Row {
+    Row::new(depth, label, package.reference(object)).refers(package.full_path(object))
+}
+
+fn quat(q: Quat) -> String {
+    format!("({:.3}, {:.3}, {:.3}, {:.3})", q.x, q.y, q.z, q.w)
+}
+
+/// How many of something, with its noun in the singular or the plural.
+fn count(n: usize, one: &str, many: &str) -> String {
+    format!("{} {}", n, if n == 1 { one } else { many })
+}
+
+/// A skeletal mesh's details: Summary, Skeleton, Tags and Properties.
+pub fn skeletal_mesh(data: &Data, scope: &Scope, filter: Filter) -> Result<Tabbed, String> {
+    let mesh: SkeletalMesh = read(scope)?;
+    let package = Arc::clone(&scope.package);
+    let mesh = Arc::new(mesh);
+    let about = format!(
+        "{}, {}, {}",
+        count(mesh.ref_skeleton.len(), "bone", "bones"),
+        count(vertices(&mesh), "vertex", "vertices"),
+        count(mesh.lod_models.len(), "LOD", "LODs"),
+    );
+    let summary: Build = {
+        let (package, mesh) = (Arc::clone(&package), Arc::clone(&mesh));
+        Box::new(move |open| mesh_summary(&package, &mesh, open))
+    };
+    let skeleton: Build = {
+        let (package, mesh) = (Arc::clone(&package), Arc::clone(&mesh));
+        Box::new(move |open| skeleton_rows(&package, &mesh.ref_skeleton, open))
+    };
+    let tags: Build = {
+        let (package, mesh) = (Arc::clone(&package), Arc::clone(&mesh));
+        Box::new(move |_| {
+            let rows: Vec<Row> = mesh
+                .tag_aliases
+                .iter()
+                .zip(&mesh.tag_names)
+                .map(|(alias, bone)| {
+                    Row::new(
+                        0,
+                        name(&package, *alias),
+                        format!("→ {}", name(&package, *bone)),
+                    )
+                })
+                .collect();
+            if rows.is_empty() {
+                vec![Row::new(0, "(none)", "")]
+            } else {
+                rows
+            }
+        })
+    };
+    Ok(Tabbed {
+        title: package.reference(ObjectRef::Export(scope.export)),
+        about,
+        tabs: vec![
+            ("Summary", Tab::List(FoldList::new(summary, []))),
+            (
+                "Skeleton",
+                Tab::List(FoldList::new(skeleton, ["b0".to_string()]).with_name_width(32)),
+            ),
+            (
+                "Tags",
+                Tab::List(FoldList::new(tags, []).with_name_width(24)),
+            ),
+            (
+                "Properties",
+                Tab::Properties(Box::new(Details::properties(data, scope.clone(), filter))),
+            ),
+        ],
+        tab: 0,
+    })
+}
+
+/// How many vertices a mesh has: its raw vertices, as imported; or its
+/// first LOD's points, or its points, if it has none (`Points` is empty in
+/// meshes as shipped).
+fn vertices(mesh: &SkeletalMesh) -> usize {
+    let raw = mesh.raw_verts.items.len();
+    let lod = mesh.lod_models.first().map_or(0, |m| m.points.items.len());
+    [raw, lod, mesh.points.len()]
+        .into_iter()
+        .find(|&n| n > 0)
+        .unwrap_or(0)
+}
+
+fn mesh_summary(package: &Package, mesh: &SkeletalMesh, open: &HashSet<String>) -> Vec<Row> {
+    let lod = &mesh.lod_mesh;
+    let primitive = &lod.primitive;
+    let mut rows = vec![
+        Row::new(
+            0,
+            "Bones",
+            format!(
+                "{} (depth {})",
+                mesh.ref_skeleton.len(),
+                mesh.skeletal_depth
+            ),
+        ),
+        Row::new(0, "Vertices", vertices(mesh).to_string()),
+        Row::new(0, "Faces", mesh.raw_faces.items.len().to_string()),
+        Row::new(0, "Wedges", mesh.raw_wedges.items.len().to_string()),
+        Row::new(0, "LODs", mesh.lod_models.len().to_string()).folding("lods"),
+    ];
+    if open.contains("lods") {
+        for (i, model) in mesh.lod_models.iter().enumerate() {
+            rows.push(Row::new(
+                1,
+                format!("[{}]", i),
+                format!(
+                    "{}, {}, display factor {}",
+                    count(model.faces.items.len(), "face", "faces"),
+                    count(model.points.items.len(), "point", "points"),
+                    model.display_factor
+                ),
+            ));
+        }
+    }
+    rows.push(Row::new(0, "Materials", lod.materials.len().to_string()).folding("materials"));
+    if open.contains("materials") {
+        for (i, material) in lod.materials.iter().enumerate() {
+            rows.push(reference(package, 1, &format!("[{}]", i), *material));
+        }
+    }
+    let bounds = &primitive.bounding_box;
+    rows.push(Row::new(
+        0,
+        "Bounds",
+        format!("{} – {}", position(bounds.min), position(bounds.max)),
+    ));
+    let sphere = &primitive.bounding_sphere;
+    rows.push(Row::new(
+        0,
+        "Sphere",
+        match sphere.radius {
+            Some(radius) => format!("{} radius {:.1}", position(sphere.center), radius),
+            None => position(sphere.center),
+        },
+    ));
+    rows.push(Row::new(0, "Scale", direction(lod.scale)));
+    rows.push(Row::new(0, "Origin", position(lod.origin)));
+    let r = lod.rot_origin;
+    rows.push(Row::new(
+        0,
+        "RotOrigin",
+        format!("(Pitch={},Yaw={},Roll={})", r.pitch, r.yaw, r.roll),
+    ));
+    rows.push(reference(package, 0, "DefaultAnim", mesh.default_anim));
+    if mesh.default_ref_mesh != ObjectRef::Null {
+        rows.push(reference(
+            package,
+            0,
+            "DefaultRefMesh",
+            mesh.default_ref_mesh,
+        ));
+    }
+    if let Some(collision) = &mesh.collision {
+        let shapes = collision.spheres.len() + collision.boxes.len();
+        rows.push(Row::new(0, "Collision", count(shapes, "shape", "shapes")).folding("collision"));
+        if open.contains("collision") {
+            for sphere in &collision.spheres {
+                rows.push(Row::new(
+                    1,
+                    name(package, sphere.bone),
+                    format!(
+                        "sphere radius {:.1} at {}",
+                        sphere.size,
+                        position(sphere.offset)
+                    ),
+                ));
+            }
+            for shape in &collision.boxes {
+                rows.push(Row::new(
+                    1,
+                    name(package, shape.bone),
+                    format!("box {} at {}", position(shape.size), position(shape.offset)),
+                ));
+            }
+            if let Some(static_mesh) = collision.static_mesh {
+                rows.push(reference(package, 1, "StaticMesh", static_mesh));
+            }
+            rows.push(reference(
+                package,
+                1,
+                "KPhysicsProps",
+                collision.k_physics_props,
+            ));
+        }
+    }
+    rows
+}
+
+/// The skeleton, each bone under its parent; an open bone shows its
+/// reference position before its children.
+fn skeleton_rows(package: &Package, bones: &[MeshBone], open: &HashSet<String>) -> Vec<Row> {
+    // A bone's parent is its index in the skeleton; the root's is itself.
+    let children = |i: usize| -> Vec<usize> {
+        (0..bones.len())
+            .filter(|&c| c != i && bones[c].parent as usize == i)
+            .collect()
+    };
+    let roots: Vec<usize> = (0..bones.len())
+        .filter(|&i| {
+            let parent = bones[i].parent as usize;
+            parent == i || parent >= bones.len()
+        })
+        .collect();
+    let mut rows = Vec::new();
+    // Depth first, children in order; a loop in the parents can't recur,
+    // since a bone is visited once.
+    let mut visited = vec![false; bones.len()];
+    let mut stack: Vec<(usize, usize)> = roots.iter().rev().map(|&r| (r, 0)).collect();
+    while let Some((i, depth)) = stack.pop() {
+        if std::mem::replace(&mut visited[i], true) {
+            continue;
+        }
+        let bone = &bones[i];
+        let id = format!("b{}", i);
+        let kids = children(i);
+        let value = if kids.is_empty() {
+            String::new()
+        } else {
+            format!("({})", count(kids.len(), "child", "children"))
+        };
+        rows.push(Row::new(depth, name(package, bone.name), value).folding(id.clone()));
+        if !open.contains(&id) {
+            continue;
+        }
+        let pos = &bone.position;
+        rows.push(Row::new(depth + 1, "Position", position(pos.position)));
+        rows.push(Row::new(depth + 1, "Orientation", quat(pos.orientation)));
+        rows.push(Row::new(depth + 1, "Length", format!("{:.1}", pos.length)));
+        stack.extend(kids.iter().rev().map(|&c| (c, depth + 1)));
+    }
+    rows
+}
+
+/// An animation's details: Summary, Sequences, Bones and Properties.
+pub fn mesh_animation(data: &Data, scope: &Scope, filter: Filter) -> Result<Tabbed, String> {
+    let animation: MeshAnimation = read(scope)?;
+    let package = Arc::clone(&scope.package);
+    let animation = Arc::new(animation);
+    let frames: i64 = animation
+        .sequences
+        .iter()
+        .map(|s| i64::from(s.num_frames))
+        .sum();
+    let about = format!(
+        "{}, {}, {} frames",
+        count(animation.sequences.len(), "sequence", "sequences"),
+        count(animation.ref_bones.len(), "bone", "bones"),
+        frames
+    );
+    let summary: Build = {
+        let animation = Arc::clone(&animation);
+        Box::new(move |_| {
+            // Each key: a quaternion (16 bytes), a position (12) and a time
+            // (4), as stored.
+            let (mut quats, mut positions, mut times) = (0usize, 0usize, 0usize);
+            for chunk in &animation.moves {
+                for track in chunk.anim_tracks.iter().chain([&chunk.root_track]) {
+                    quats += track.key_quat.len();
+                    positions += track.key_pos.len();
+                    times += track.key_time.len();
+                }
+            }
+            let bytes = quats * 16 + positions * 12 + times * 4;
+            vec![
+                Row::new(0, "Sequences", animation.sequences.len().to_string()),
+                Row::new(0, "Bones", animation.ref_bones.len().to_string()),
+                Row::new(0, "Frames", frames.to_string()),
+                Row::new(
+                    0,
+                    "Keys",
+                    format!(
+                        "{} rotations, {} positions, {} times ({:.1} KB)",
+                        quats,
+                        positions,
+                        times,
+                        bytes as f64 / 1024.0
+                    ),
+                ),
+                Row::new(0, "Version", animation.internal_version.to_string()),
+            ]
+        })
+    };
+    let sequences: Build = {
+        let (package, animation) = (Arc::clone(&package), Arc::clone(&animation));
+        Box::new(move |open| sequence_rows(&package, &animation, open))
+    };
+    let bones: Build = {
+        let (package, animation) = (Arc::clone(&package), Arc::clone(&animation));
+        Box::new(move |_| {
+            let bones = &animation.ref_bones;
+            bones
+                .iter()
+                .enumerate()
+                .map(|(i, bone)| {
+                    let parent = bone.parent as usize;
+                    let value = if parent == i || parent >= bones.len() {
+                        "root".to_string()
+                    } else {
+                        format!("parent {}", name(&package, bones[parent].name))
+                    };
+                    Row::new(0, format!("[{}] {}", i, name(&package, bone.name)), value)
+                })
+                .collect()
+        })
+    };
+    Ok(Tabbed {
+        title: package.reference(ObjectRef::Export(scope.export)),
+        about,
+        tabs: vec![
+            ("Summary", Tab::List(FoldList::new(summary, []))),
+            (
+                "Sequences",
+                Tab::List(FoldList::new(sequences, []).with_name_width(28)),
+            ),
+            (
+                "Bones",
+                Tab::List(FoldList::new(bones, []).with_name_width(32)),
+            ),
+            (
+                "Properties",
+                Tab::Properties(Box::new(Details::properties(data, scope.clone(), filter))),
+            ),
+        ],
+        tab: 0,
+    })
+}
+
+/// The sequences, in stored order; an open one shows its fields and its
+/// notifies.
+fn sequence_rows(package: &Package, animation: &MeshAnimation, open: &HashSet<String>) -> Vec<Row> {
+    let mut rows = Vec::new();
+    for (i, sequence) in animation.sequences.iter().enumerate() {
+        let id = format!("s{}", i);
+        let length = if sequence.rate > 0.0 {
+            sequence.num_frames as f32 / sequence.rate
+        } else {
+            0.0
+        };
+        rows.push(
+            Row::new(
+                0,
+                name(package, sequence.name),
+                format!(
+                    "{}, {} fps, {:.2} s",
+                    count(sequence.num_frames.max(0) as usize, "frame", "frames"),
+                    sequence.rate,
+                    length
+                ),
+            )
+            .folding(id.clone()),
+        );
+        if !open.contains(&id) {
+            continue;
+        }
+        rows.push(Row::new(1, "StartFrame", sequence.start_frame.to_string()));
+        let groups: Vec<String> = sequence.groups.iter().map(|g| name(package, *g)).collect();
+        rows.push(Row::new(
+            1,
+            "Groups",
+            if groups.is_empty() {
+                "none".to_string()
+            } else {
+                groups.join(", ")
+            },
+        ));
+        let notifies = format!("n{}", i);
+        let mut row = Row::new(1, "Notifies", sequence.notifies.len().to_string());
+        if !sequence.notifies.is_empty() {
+            row = row.folding(notifies.clone());
+        }
+        rows.push(row);
+        if open.contains(&notifies) {
+            for notify in &sequence.notifies {
+                // The time is a fraction of the sequence.
+                let label = format!("frame {:.1}", notify.time * sequence.num_frames as f32);
+                rows.push(match notify.object {
+                    Some(object) if object != ObjectRef::Null => {
+                        reference(package, 2, &label, object)
+                    }
+                    _ => Row::new(2, label, name(package, notify.function)),
+                });
+            }
+        }
+    }
+    rows
+}

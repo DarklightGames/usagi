@@ -29,6 +29,7 @@ mod error;
 mod flags;
 mod geometry;
 mod media;
+mod mesh;
 mod package;
 mod packages;
 mod pattern;
@@ -48,11 +49,21 @@ pub use edit::set_package_flags;
 pub use error::{Error, Result};
 pub use flags::{ObjectFlags, PackageFlags};
 pub use geometry::{
-    POLY_LIGHT_MAP_SCALE_VERSION, POLY_MAX_VERTICES, POLY_PAN_VERSION, Poly, Polys, Vector,
+    BoundingBox, Coords, POLY_LIGHT_MAP_SCALE_VERSION, POLY_MAX_VERTICES, POLY_PAN_VERSION, Poly,
+    Polys, Quat, Rotator, SPHERE_RADIUS_VERSION, Sphere, Vector,
 };
 pub use media::{
     Color, Mipmap, PALETTE_ALPHA_VERSION, Palette, SOUND_GROUP_SOUNDS_LICENSEE_VERSION, Sound,
     SoundGroup, TEXTURE_MIPS_VERSION, Texture, TextureFormat,
+};
+pub use mesh::{
+    ANIM_BOOKMARK_VERSION, ANIM_NOTIFY_OBJECT_VERSION, AnalogTrack, AnimMeshVertex, AnimNotify,
+    AnimSeq, BONE_BLOCK_EXTENT_VERSION, BONE_BLOCK_KARMA_VERSION, BoneInfluence, BoneShape, Bool,
+    ImpostorProps, JointPos, LOD_MESH_MIN_VERSION, LodMesh, MESH_AUTHENTICATION_VERSION,
+    MESH_COLLISION_STATIC_MESH_VERSION, MESH_COLLISION_VERSION, MeshAnimation, MeshBone,
+    MeshCollision, MeshFace, MeshMaterial, MeshUv, MeshWedge, MotionChunk, NamedBone, Primitive,
+    RawIndexBuffer, SkelMeshSection, SkeletalMesh, SkinPoint, SkinVertexStream, StaticLodModel,
+    Triangle, VertInfluence, WeightIndex,
 };
 pub use package::{Package, package_name};
 pub use packages::{Decl, Lookup, Packages, Scope, SearchPath, Type};

@@ -2,16 +2,18 @@
 //! then each polygon, which folds open to its fields and vertices.
 
 use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
 
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::KeyEvent;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Cell, Paragraph, Row as TableRow, Table, TableState};
+use ratatui::text::Line;
+use ratatui::widgets::Paragraph;
 use usagi_runtime::usagi_pkg::{ObjectRef, Package, Poly, Polys, Scope, Vector};
 
-use crate::details::{Action, find_in, movement};
-use crate::ui::{DIM, HEADING, SELECTED};
+use crate::details::Action;
+use crate::fold::{Build, FoldList, Row};
+use crate::ui::{DIM, HEADING};
 
 /// `PF_` flags' names (`EPolyFlags`, `Engine/Inc/UnObj.h`). Some bits have
 /// two names, for the game and for the editor.
@@ -64,265 +66,111 @@ pub fn poly_flags(flags: u32) -> String {
 }
 
 /// A position, to a tenth of a unit.
-fn position(v: Vector) -> String {
+pub fn position(v: Vector) -> String {
     format!("({:.1}, {:.1}, {:.1})", v.x, v.y, v.z)
 }
 
 /// A direction, to a thousandth.
-fn direction(v: Vector) -> String {
+pub fn direction(v: Vector) -> String {
     format!("({:.3}, {:.3}, {:.3})", v.x, v.y, v.z)
-}
-
-/// What folds open: a polygon, or its vertices.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum Fold {
-    Poly(usize),
-    Vertices(usize),
-}
-
-/// A row of the list.
-#[derive(Debug, Clone, PartialEq)]
-struct Row {
-    depth: usize,
-    name: String,
-    value: String,
-    fold: Option<Fold>,
-    open: bool,
-    /// The object it refers to, by path, if it's one.
-    target: Option<String>,
 }
 
 pub struct PolysDetails {
     title: String,
     summary: Vec<String>,
-    polys: Vec<Poly>,
-    /// Each polygon's actor and material, as references and as paths.
-    refs: Vec<[(String, Option<String>); 2]>,
-    item_names: Vec<String>,
-    open: HashSet<Fold>,
-    rows: Vec<Row>,
-    state: TableState,
+    list: FoldList,
 }
 
 impl PolysDetails {
     /// A `Polys` object's polygons; why they can't be read, if they can't.
     pub fn new(scope: &Scope) -> Result<PolysDetails, String> {
-        let package = &scope.package;
+        let package = Arc::clone(&scope.package);
         let start = package
             .native_start(scope.export)
             .map_err(|e| e.to_string())?;
         let (polys, _) = package
             .read_native::<Polys>(scope.export, start)
             .map_err(|e| e.to_string())?;
-        let reference = |object: ObjectRef| (package.reference(object), package.full_path(object));
-        let refs = polys
-            .polys
-            .iter()
-            .map(|p| [reference(p.actor), reference(p.material)])
-            .collect();
-        let item_names = polys
-            .polys
-            .iter()
-            .map(|p| package.name(p.item_name.0 as usize).to_string())
-            .collect();
-        let mut details = PolysDetails {
-            title: package.reference(ObjectRef::Export(scope.export)),
-            summary: summary(package, &polys.polys),
-            polys: polys.polys,
-            refs,
-            item_names,
+        let title = package.reference(ObjectRef::Export(scope.export));
+        let summary = summary(&package, &polys.polys);
+        let build: Build = Box::new(move |open| rows(&package, &polys.polys, open));
+        Ok(PolysDetails {
+            title,
+            summary,
             // The first polygon open, to show what's in one.
-            open: [Fold::Poly(0), Fold::Vertices(0)].into(),
-            rows: Vec::new(),
-            state: TableState::default().with_selected(Some(0)),
-        };
-        details.relist();
-        Ok(details)
-    }
-
-    /// Works the rows out again, keeping the selected one selected.
-    fn relist(&mut self) {
-        let selected = self
-            .state
-            .selected()
-            .and_then(|i| self.rows.get(i))
-            .cloned();
-        self.rows = Vec::new();
-        for (i, poly) in self.polys.iter().enumerate() {
-            let open = self.open.contains(&Fold::Poly(i));
-            let [actor, material] = &self.refs[i];
-            self.rows.push(Row {
-                depth: 0,
-                name: format!("[{}]", i),
-                value: format!("{} vertices  {}", poly.vertices.len(), material.0),
-                fold: Some(Fold::Poly(i)),
-                open,
-                target: None,
-            });
-            if !open {
-                continue;
-            }
-            let field = |name: &str, value: String| Row {
-                depth: 1,
-                name: name.to_string(),
-                value,
-                fold: None,
-                open: false,
-                target: None,
-            };
-            self.rows.push(field("Normal", direction(poly.normal)));
-            self.rows.push(field("Base", position(poly.base)));
-            self.rows.push(field("TextureU", direction(poly.texture_u)));
-            self.rows.push(field("TextureV", direction(poly.texture_v)));
-            self.rows.push(field("Flags", poly_flags(poly.flags)));
-            for (name, (text, path)) in [("Material", material), ("Actor", actor)] {
-                self.rows.push(Row {
-                    target: path.clone(),
-                    ..field(name, text.clone())
-                });
-            }
-            if self.item_names[i] != "None" {
-                self.rows
-                    .push(field("ItemName", self.item_names[i].clone()));
-            }
-            self.rows.push(field("iLink", poly.link.to_string()));
-            self.rows
-                .push(field("iBrushPoly", poly.brush_poly.to_string()));
-            if let Some(scale) = poly.light_map_scale {
-                self.rows.push(field("LightMapScale", format!("{}", scale)));
-            }
-            if let Some((u, v)) = poly.pan {
-                self.rows
-                    .push(field("Pan", format!("{}, {}", u as i16, v as i16)));
-            }
-            let vertices_open = self.open.contains(&Fold::Vertices(i));
-            self.rows.push(Row {
-                fold: Some(Fold::Vertices(i)),
-                open: vertices_open,
-                ..field("Vertices", format!("({})", poly.vertices.len()))
-            });
-            if vertices_open {
-                for (k, vertex) in poly.vertices.iter().enumerate() {
-                    self.rows.push(Row {
-                        depth: 2,
-                        ..field(&format!("[{}]", k), position(*vertex))
-                    });
-                }
-            }
-        }
-        let row = selected
-            .and_then(|old| {
-                self.rows
-                    .iter()
-                    .position(|r| r.fold.is_some() && r.fold == old.fold)
-            })
-            .or(self.state.selected())
-            .map(|r| r.min(self.rows.len().saturating_sub(1)));
-        self.state.select(row);
-    }
-
-    fn selected(&self) -> Option<&Row> {
-        self.rows.get(self.state.selected()?)
-    }
-
-    fn set_open(&mut self, open: bool) {
-        let Some(fold) = self.selected().and_then(|r| r.fold) else {
-            return;
-        };
-        if open {
-            self.open.insert(fold);
-        } else {
-            self.open.remove(&fold);
-        }
-        self.relist();
+            list: FoldList::new(build, ["p0".to_string(), "v0".to_string()]),
+        })
     }
 
     pub fn key(&mut self, key: KeyEvent) -> Action {
-        if let Some(delta) = movement(key) {
-            let last = self.rows.len().saturating_sub(1);
-            let current = self.state.selected().unwrap_or(0);
-            self.state
-                .select(Some(current.saturating_add_signed(delta).min(last)));
-            return Action::None;
-        }
-        let Some(row) = self.selected().cloned() else {
-            return Action::None;
-        };
-        match key.code {
-            KeyCode::Right | KeyCode::Char('l') if row.open => {
-                self.state
-                    .select(Some(self.state.selected().unwrap_or(0) + 1));
-            }
-            KeyCode::Right | KeyCode::Char('l') => self.set_open(true),
-            KeyCode::Left | KeyCode::Char('h') if row.open => self.set_open(false),
-            KeyCode::Left | KeyCode::Char('h') => {
-                // The row it's in.
-                let here = self.state.selected().unwrap_or(0);
-                let parent = (0..here).rev().find(|&i| self.rows[i].depth < row.depth);
-                if parent.is_some() {
-                    self.state.select(parent);
-                }
-            }
-            KeyCode::Enter => match row.target {
-                Some(path) => return Action::Open(path),
-                None => self.set_open(!row.open),
-            },
-            _ => {}
-        }
-        Action::None
+        self.list.key(key)
     }
 
     pub fn find(&mut self, query: &str, here: bool) -> bool {
-        let rows = &self.rows;
-        let found = find_in(rows.len(), self.state.selected(), here, query, |i| {
-            vec![rows[i].name.clone(), rows[i].value.clone()]
-        });
-        if found.is_some() {
-            self.state.select(found);
-        }
-        found.is_some()
+        self.list.find(query, here)
     }
 
     pub fn draw(&mut self, frame: &mut Frame, area: Rect) {
         let header_height = 1 + self.summary.len() as u16;
-        let [header, list, footer] = Layout::vertical([
-            Constraint::Length(header_height),
-            Constraint::Fill(1),
-            Constraint::Length(1),
-        ])
-        .areas(area);
+        let [header, list] =
+            Layout::vertical([Constraint::Length(header_height), Constraint::Fill(1)]).areas(area);
         let mut lines = vec![Line::styled(self.title.clone(), HEADING)];
         lines.extend(self.summary.iter().map(|l| Line::styled(l.clone(), DIM)));
         frame.render_widget(Paragraph::new(lines), header);
-        let height = list.height as usize;
-        let selected = self.state.selected().unwrap_or(0);
-        let offset = crate::tree::scroll(self.state.offset(), selected, height);
-        *self.state.offset_mut() = offset;
-        let rows = self.rows.iter().skip(offset).take(height).map(|row| {
-            let marker = match (row.fold, row.open) {
-                (None, _) => "  ",
-                (Some(_), false) => "▸ ",
-                (Some(_), true) => "▾ ",
-            };
-            TableRow::new([
-                Cell::from(format!("{}{}{}", "  ".repeat(row.depth), marker, row.name)),
-                Cell::from(row.value.as_str()),
-            ])
-        });
-        let mut window =
-            TableState::default().with_selected(self.state.selected().map(|s| s - offset));
-        frame.render_stateful_widget(
-            Table::new(rows, [Constraint::Length(18), Constraint::Fill(1)])
-                .row_highlight_style(SELECTED),
-            list,
-            &mut window,
+        self.list.draw(frame, list);
+    }
+}
+
+/// The rows of the polygons: each one, and if it's open, its fields and
+/// its vertices.
+fn rows(package: &Package, polys: &[Poly], open: &HashSet<String>) -> Vec<Row> {
+    let reference = |object: ObjectRef| (package.reference(object), package.full_path(object));
+    let mut rows = Vec::new();
+    for (i, poly) in polys.iter().enumerate() {
+        let id = format!("p{}", i);
+        let (material, material_path) = reference(poly.material);
+        rows.push(
+            Row::new(
+                0,
+                format!("[{}]", i),
+                format!("{} vertices  {}", poly.vertices.len(), material),
+            )
+            .folding(id.clone()),
         );
-        // A reference: say what Enter goes to.
-        if let Some(row) = self.selected().filter(|r| r.target.is_some()) {
-            let text = format!("Enter: go to {}", row.value);
-            frame.render_widget(Paragraph::new(Line::from(Span::styled(text, DIM))), footer);
+        if !open.contains(&id) {
+            continue;
+        }
+        rows.push(Row::new(1, "Normal", direction(poly.normal)));
+        rows.push(Row::new(1, "Base", position(poly.base)));
+        rows.push(Row::new(1, "TextureU", direction(poly.texture_u)));
+        rows.push(Row::new(1, "TextureV", direction(poly.texture_v)));
+        rows.push(Row::new(1, "Flags", poly_flags(poly.flags)));
+        rows.push(Row::new(1, "Material", material).refers(material_path));
+        let (actor, actor_path) = reference(poly.actor);
+        rows.push(Row::new(1, "Actor", actor).refers(actor_path));
+        let item_name = package.name(poly.item_name.0 as usize);
+        if item_name != "None" {
+            rows.push(Row::new(1, "ItemName", item_name));
+        }
+        rows.push(Row::new(1, "iLink", poly.link.to_string()));
+        rows.push(Row::new(1, "iBrushPoly", poly.brush_poly.to_string()));
+        if let Some(scale) = poly.light_map_scale {
+            rows.push(Row::new(1, "LightMapScale", scale.to_string()));
+        }
+        if let Some((u, v)) = poly.pan {
+            rows.push(Row::new(1, "Pan", format!("{}, {}", u as i16, v as i16)));
+        }
+        let vertices = format!("v{}", i);
+        rows.push(
+            Row::new(1, "Vertices", format!("({})", poly.vertices.len())).folding(vertices.clone()),
+        );
+        if open.contains(&vertices) {
+            for (k, vertex) in poly.vertices.iter().enumerate() {
+                rows.push(Row::new(2, format!("[{}]", k), position(*vertex)));
+            }
         }
     }
+    rows
 }
 
 /// What a brush's polygons come to: how many, their bounds, and their

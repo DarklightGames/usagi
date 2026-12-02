@@ -14,6 +14,7 @@ use usagi_runtime::Type;
 use usagi_runtime::usagi_pkg::{ObjectRef, Package, Scope};
 
 use crate::data::{Data, class_path};
+use crate::meshes::{self, Tabbed};
 use crate::model::{self, Filter, Line, Properties};
 use crate::polys::PolysDetails;
 use crate::preview::{self, Preview};
@@ -42,6 +43,8 @@ pub enum Details {
     Text(Box<TextDetails>),
     /// A brush's polygons.
     Polys(Box<PolysDetails>),
+    /// A skeletal mesh's or an animation's native data, as tabs.
+    Tabbed(Box<Tabbed>),
 }
 
 pub struct PackageDetails {
@@ -93,6 +96,7 @@ impl Details {
     pub fn property_filter(&self) -> Option<Filter> {
         match self {
             Details::Object(o) => Some(o.filter),
+            Details::Tabbed(t) => t.property_filter(),
             _ => None,
         }
     }
@@ -111,6 +115,23 @@ impl Details {
                 )),
             };
         }
+        let tabbed = if class.eq_ignore_ascii_case("Engine.SkeletalMesh") {
+            Some(meshes::skeletal_mesh(data, &scope, filter))
+        } else if class.eq_ignore_ascii_case("Engine.MeshAnimation") {
+            Some(meshes::mesh_animation(data, &scope, filter))
+        } else {
+            None
+        };
+        if let Some(tabbed) = tabbed {
+            return match tabbed {
+                Ok(tabbed) => Details::Tabbed(Box::new(tabbed)),
+                Err(why) => Details::Empty(format!(
+                    "{} can't be read: {}",
+                    scope.package.reference(ObjectRef::Export(scope.export)),
+                    why
+                )),
+            };
+        }
         if class.eq_ignore_ascii_case("Core.TextBuffer") {
             return match TextDetails::new(&scope) {
                 Ok(text) => Details::Text(Box::new(text)),
@@ -121,6 +142,11 @@ impl Details {
                 )),
             };
         }
+        Details::properties(data, scope, filter)
+    }
+
+    /// An object's or class's properties, as a table, whatever its class.
+    pub fn properties(data: &Data, scope: Scope, filter: Filter) -> Details {
         let properties = model::object_properties(data, &scope);
         let preview = properties
             .as_ref()
@@ -156,6 +182,7 @@ impl Details {
                 Action::None
             }
             Details::Polys(p) => p.key(key),
+            Details::Tabbed(t) => t.key(key),
             Details::Package(p) => p.key(key),
             Details::Object(o) => o.key(key),
         }
@@ -168,6 +195,7 @@ impl Details {
             Details::Empty(_) => false,
             Details::Text(t) => t.find(query, here),
             Details::Polys(p) => p.find(query, here),
+            Details::Tabbed(t) => t.find(query, here),
             Details::Package(p) if p.tab > 0 => {
                 let rows = &p.tables[p.tab - 1].rows;
                 let state = &mut p.states[p.tab - 1];
@@ -209,6 +237,7 @@ impl Details {
             Details::Object(o) => o.draw(frame, area),
             Details::Text(t) => t.draw(frame, area),
             Details::Polys(p) => p.draw(frame, area),
+            Details::Tabbed(t) => t.draw(frame, area),
         }
     }
 
@@ -218,6 +247,7 @@ impl Details {
             Details::Empty(_) => "",
             Details::Text(_) => "↑↓ PgUp PgDn scroll  ←→ sideways  / find",
             Details::Polys(_) => "←→ fold  Enter follow  / find",
+            Details::Tabbed(t) => t.hints(),
             Details::Package(_) => "[ ] tab  Enter go to",
             Details::Object(o) if o.preview.is_some() => {
                 "[ ] tab  ←→ fold  t T3D  a filter  Enter follow  Space play"
