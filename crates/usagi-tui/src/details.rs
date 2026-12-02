@@ -9,9 +9,6 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style, Stylize};
 use ratatui::text::{Line as TextLine, Span};
 use ratatui::widgets::{Cell, Paragraph, Row as TableRow, Table, TableState, Tabs, Wrap};
-use ratatui_image::StatefulImage;
-use ratatui_image::picker::Picker;
-use ratatui_image::protocol::StatefulProtocol;
 use usagi_runtime::Type;
 use usagi_runtime::usagi_pkg::{ObjectRef, Package, Scope};
 
@@ -60,7 +57,8 @@ pub struct ObjectDetails {
     state: TableState,
     t3d_scroll: u16,
     preview: Option<Result<Preview, String>>,
-    image: Option<StatefulProtocol>,
+    /// The texture as it was last drawn, and the size it was drawn for.
+    drawn: Option<((u16, u16), Vec<TextLine<'static>>)>,
     /// Whether the preview tab is showing.
     previewing: bool,
 }
@@ -102,7 +100,7 @@ impl Details {
             state: TableState::default(),
             t3d_scroll: 0,
             preview,
-            image: None,
+            drawn: None,
             previewing: false,
         };
         details.relist();
@@ -154,35 +152,13 @@ impl Details {
         }
     }
 
-    pub fn draw(&mut self, frame: &mut Frame, area: Rect, picker: &Picker) {
+    pub fn draw(&mut self, frame: &mut Frame, area: Rect) {
         match self {
             Details::Empty(why) => {
                 frame.render_widget(Paragraph::new(why.as_str()).style(DIM), area);
             }
             Details::Package(p) => p.draw(frame, area),
-            Details::Object(o) => o.draw(frame, area, picker),
-        }
-    }
-
-    /// What image the next draw shows, if any: the object whose texture it
-    /// is (its package's address and its export), to tell when it changes.
-    pub fn image(&self) -> Option<(usize, usize)> {
-        match self {
-            Details::Object(o) if o.previewing => match &o.preview {
-                Some(Ok(Preview::Texture(_))) => {
-                    Some((Arc::as_ptr(&o.scope.package) as usize, o.scope.export))
-                }
-                _ => None,
-            },
-            _ => None,
-        }
-    }
-
-    /// Forgets the image drawn for its preview, so that it's made again for
-    /// the picker it's next drawn with.
-    pub fn forget_image(&mut self) {
-        if let Details::Object(o) = self {
-            o.image = None;
+            Details::Object(o) => o.draw(frame, area),
         }
     }
 
@@ -401,7 +377,7 @@ impl ObjectDetails {
         Action::None
     }
 
-    fn draw(&mut self, frame: &mut Frame, area: Rect, picker: &Picker) {
+    fn draw(&mut self, frame: &mut Frame, area: Rect) {
         let properties = match &self.properties {
             Ok(properties) => properties,
             Err(why) => {
@@ -447,7 +423,7 @@ impl ObjectDetails {
             );
         }
         if self.previewing {
-            self.draw_preview(frame, body, picker);
+            self.draw_preview(frame, body);
         } else if self.t3d {
             let text: Vec<TextLine> = properties
                 .t3d
@@ -535,16 +511,20 @@ impl ObjectDetails {
         frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), area);
     }
 
-    fn draw_preview(&mut self, frame: &mut Frame, area: Rect, picker: &Picker) {
+    fn draw_preview(&mut self, frame: &mut Frame, area: Rect) {
         match &self.preview {
             Some(Ok(Preview::Texture(texture))) => {
                 let [about, image] =
                     Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
                 frame.render_widget(Paragraph::new(texture.about.as_str()).style(DIM), about);
-                let protocol = self
-                    .image
-                    .get_or_insert_with(|| picker.new_resize_protocol(texture.image.clone()));
-                frame.render_stateful_widget(StatefulImage::default(), image, protocol);
+                // Drawn again only when the size changes.
+                let size = (image.width, image.height);
+                if self.drawn.as_ref().is_none_or(|(drawn, _)| *drawn != size) {
+                    let lines = preview::halfblocks(&texture.picture, size.0, size.1);
+                    self.drawn = Some((size, lines));
+                }
+                let (_, lines) = self.drawn.as_ref().expect("just drawn");
+                frame.render_widget(Paragraph::new(lines.clone()), image);
             }
             Some(Ok(Preview::Sound(sound))) => {
                 let mut lines: Vec<TextLine> = sound

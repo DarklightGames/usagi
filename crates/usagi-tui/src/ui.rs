@@ -26,6 +26,15 @@ pub fn pane(title: impl Into<Line<'static>>, focused: bool) -> Block<'static> {
     }
 }
 
+/// A pane's title, with its filter if it has one.
+pub fn titled(title: &str, filter: &str) -> String {
+    if filter.is_empty() {
+        format!(" {} ", title)
+    } else {
+        format!(" {} [filter: {}] ", title, filter)
+    }
+}
+
 /// Draws a tree's rows that fit in `area`, keeping the selected one in view.
 pub fn draw_tree<T>(frame: &mut Frame, area: Rect, tree: &mut Tree<T>, focused: bool) {
     let height = area.height as usize;
@@ -41,7 +50,7 @@ pub fn draw_tree<T>(frame: &mut Frame, area: Rect, tree: &mut Tree<T>, focused: 
             let node = tree.node(row.node);
             let marker = if !tree.has_children(row.node) {
                 "  "
-            } else if tree.is_expanded(row.node) {
+            } else if row.open {
                 "▾ "
             } else {
                 "▸ "

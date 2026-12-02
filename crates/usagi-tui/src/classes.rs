@@ -4,13 +4,12 @@
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui_image::picker::Picker;
 use usagi_runtime::ClassIndex;
 
 use crate::data::Data;
 use crate::details::{Action, Details};
 use crate::tree::Tree;
-use crate::ui::{draw_tree, pane};
+use crate::ui::{draw_tree, pane, titled};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pane {
@@ -114,18 +113,15 @@ impl ClassesTab {
         }
     }
 
-    pub fn draw(&mut self, frame: &mut Frame, area: Rect, picker: &Picker) {
+    pub fn draw(&mut self, frame: &mut Frame, area: Rect) {
         let [tree, details] =
             Layout::horizontal([Constraint::Percentage(40), Constraint::Percentage(60)])
                 .areas(area);
-        let mut title = format!(" Classes ({}) ", self.tree.len());
+        let mut title = format!("Classes ({})", self.tree.len());
         if self.errors > 0 {
-            title = format!(
-                " Classes ({}, {} unreadable) ",
-                self.tree.len(),
-                self.errors
-            );
+            title = format!("Classes ({}, {} unreadable)", self.tree.len(), self.errors);
         }
+        let title = titled(&title, self.tree.filter());
         let block = pane(title, self.focus == Pane::Tree);
         let inner = block.inner(tree);
         frame.render_widget(block, tree);
@@ -134,7 +130,7 @@ impl ClassesTab {
         let block = pane(" Details ", self.focus == Pane::Details);
         let inner = block.inner(details);
         frame.render_widget(block, details);
-        self.details.draw(frame, inner, picker);
+        self.details.draw(frame, inner);
     }
 
     pub fn next_pane(&mut self) {
@@ -142,6 +138,22 @@ impl ClassesTab {
             Pane::Tree => Pane::Details,
             Pane::Details => Pane::Tree,
         };
+    }
+
+    /// The focused pane's filter; `None` if it can't be filtered.
+    pub fn filter(&self) -> Option<&str> {
+        match self.focus {
+            Pane::Tree => Some(self.tree.filter()),
+            Pane::Details => None,
+        }
+    }
+
+    /// Filters the focused pane, if it can be.
+    pub fn set_filter(&mut self, data: &Data, filter: &str) {
+        if self.focus == Pane::Tree {
+            self.tree.set_filter(filter);
+            self.show(data);
+        }
     }
 
     pub fn find(&mut self, data: &Data, query: &str, here: bool) -> bool {

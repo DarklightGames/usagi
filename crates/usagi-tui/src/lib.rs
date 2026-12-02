@@ -8,7 +8,6 @@ mod app;
 mod classes;
 mod data;
 mod details;
-pub mod graphics;
 mod model;
 mod packages;
 mod preview;

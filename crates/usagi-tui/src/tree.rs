@@ -20,6 +20,20 @@ pub struct Node<T> {
 pub struct Row {
     pub node: usize,
     pub depth: usize,
+    /// Whether its children are shown below it.
+    pub open: bool,
+}
+
+/// What a filter does to a node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Keep {
+    /// Shown, and folded or expanded as it's set: it matches, or it's
+    /// inside one that does, or there's no filter.
+    All,
+    /// Shown, and open, with only its children that are shown: something
+    /// inside it matches.
+    Path,
+    Hidden,
 }
 
 /// A tree of nodes, its rows (the nodes whose parents are all expanded, in
@@ -35,6 +49,10 @@ pub struct Tree<T> {
     /// The nodes [`find`](Tree::find) expanded to show what it found,
     /// which it folds again before it looks for the next.
     found_expanded: Vec<usize>,
+    /// The filter, as typed: empty for none.
+    filter: String,
+    /// What the filter does to each node.
+    keep: Vec<Keep>,
 }
 
 impl<T> Default for Tree<T> {
@@ -46,6 +64,8 @@ impl<T> Default for Tree<T> {
             selected: 0,
             offset: 0,
             found_expanded: Vec::new(),
+            filter: String::new(),
+            keep: Vec::new(),
         }
     }
 }
@@ -63,6 +83,7 @@ impl<T> Tree<T> {
             children: Vec::new(),
             expanded: false,
         });
+        self.keep.push(Keep::All);
         match parent {
             Some(parent) => self.nodes[parent].children.push(id),
             None => self.roots.push(id),
@@ -91,8 +112,49 @@ impl<T> Tree<T> {
         !self.nodes[id].children.is_empty()
     }
 
-    pub fn is_expanded(&self, id: usize) -> bool {
-        self.nodes[id].expanded
+    /// The filter: empty for none.
+    pub fn filter(&self) -> &str {
+        &self.filter
+    }
+
+    /// Shows only the nodes whose label or note contains `filter` in any
+    /// case, with what's inside them and the nodes they're inside; an empty
+    /// one shows every node.
+    pub fn set_filter(&mut self, filter: &str) {
+        self.filter = filter.to_string();
+        let query = filter.to_lowercase();
+        let matches = |node: &Node<T>| {
+            query.is_empty()
+                || node.label.to_lowercase().contains(&query)
+                || node.note.to_lowercase().contains(&query)
+        };
+        let order = self.order();
+        // Whether it, or something inside it, matches: children first.
+        let mut leads = vec![false; self.nodes.len()];
+        for &node in order.iter().rev() {
+            leads[node] =
+                matches(&self.nodes[node]) || self.nodes[node].children.iter().any(|&c| leads[c]);
+        }
+        // Parents first: whether it or a parent matches.
+        let mut in_match = vec![false; self.nodes.len()];
+        for &node in &order {
+            in_match[node] = !query.is_empty()
+                && (matches(&self.nodes[node])
+                    || self.nodes[node].parent.is_some_and(|p| in_match[p]));
+            self.keep[node] = if query.is_empty() || in_match[node] {
+                Keep::All
+            } else if leads[node] {
+                Keep::Path
+            } else {
+                Keep::Hidden
+            };
+        }
+        self.refresh();
+    }
+
+    /// Whether a node's children are shown.
+    fn is_open(&self, id: usize) -> bool {
+        self.keep[id] == Keep::Path || self.nodes[id].expanded
     }
 
     /// The rows, once [`refresh`](Tree::refresh)ed.
@@ -115,15 +177,24 @@ impl<T> Tree<T> {
     pub fn refresh(&mut self) {
         let selected = self.selected();
         self.rows.clear();
-        let mut stack: Vec<(usize, usize)> = self.roots.iter().rev().map(|&r| (r, 0)).collect();
+        let shown = |keep: &[Keep], node: usize| keep[node] != Keep::Hidden;
+        let mut stack: Vec<(usize, usize)> = self
+            .roots
+            .iter()
+            .rev()
+            .filter(|&&r| shown(&self.keep, r))
+            .map(|&r| (r, 0))
+            .collect();
         while let Some((node, depth)) = stack.pop() {
-            self.rows.push(Row { node, depth });
-            if self.nodes[node].expanded {
+            let open = self.is_open(node) && self.has_children(node);
+            self.rows.push(Row { node, depth, open });
+            if open {
                 stack.extend(
                     self.nodes[node]
                         .children
                         .iter()
                         .rev()
+                        .filter(|&&c| shown(&self.keep, c))
                         .map(|&c| (c, depth + 1)),
                 );
             }
@@ -148,8 +219,12 @@ impl<T> Tree<T> {
         self.selected = self.selected.saturating_add_signed(delta).min(last);
     }
 
-    /// Selects a node, expanding its parents to show it.
+    /// Selects a node, expanding its parents to show it. A node the filter
+    /// hides isn't selected.
     pub fn select(&mut self, id: usize) {
+        if self.keep[id] == Keep::Hidden {
+            return;
+        }
         let mut parent = self.nodes[id].parent;
         while let Some(p) = parent {
             self.nodes[p].expanded = true;
@@ -168,7 +243,7 @@ impl<T> Tree<T> {
         if !self.has_children(id) {
             return;
         }
-        if self.nodes[id].expanded {
+        if self.is_open(id) {
             self.move_by(1);
         } else {
             self.set_expanded(id, true);
@@ -176,10 +251,10 @@ impl<T> Tree<T> {
     }
 
     /// Left: folds the selected node, or if it is already (or has no
-    /// children), moves to its parent.
+    /// children, or is held open by the filter), moves to its parent.
     pub fn left(&mut self) {
         let Some(id) = self.selected() else { return };
-        if self.nodes[id].expanded {
+        if self.keep[id] == Keep::All && self.nodes[id].expanded {
             self.set_expanded(id, false);
         } else if let Some(parent) = self.nodes[id].parent {
             self.select(parent);
@@ -190,6 +265,7 @@ impl<T> Tree<T> {
     pub fn toggle(&mut self) {
         if let Some(id) = self.selected()
             && self.has_children(id)
+            && self.keep[id] == Keep::All
         {
             let expanded = self.nodes[id].expanded;
             self.set_expanded(id, !expanded);
@@ -217,7 +293,8 @@ impl<T> Tree<T> {
             return false;
         }
         let query = query.to_lowercase();
-        let order = self.order();
+        let mut order = self.order();
+        order.retain(|&node| self.keep[node] != Keep::Hidden);
         let start = self
             .selected()
             .and_then(|node| order.iter().position(|&n| n == node))
@@ -352,6 +429,48 @@ mod tests {
         tree.set_expanded(4, false);
         assert!(tree.find("e", true));
         assert_eq!(labels(&tree), ["a", "b", "Deep", "c", "e"]);
+    }
+
+    #[test]
+    fn filtering() {
+        let mut tree = sample();
+        // A match deep inside: the nodes it's in, open, and nothing else.
+        tree.set_filter("DEE");
+        assert_eq!(tree.filter(), "DEE");
+        assert_eq!(labels(&tree), ["a", "b", "Deep"]);
+        assert!(tree.rows()[0].open);
+        // Left from a node held open moves to its parent; it can't fold.
+        tree.select(1);
+        tree.left();
+        assert_eq!(tree.selected(), Some(0));
+        tree.toggle();
+        assert_eq!(labels(&tree), ["a", "b", "Deep"]);
+        // A matching node keeps what's inside it, folded as it was.
+        tree.set_filter("b");
+        assert_eq!(labels(&tree), ["a", "b"]);
+        tree.select(1);
+        tree.right();
+        assert_eq!(labels(&tree), ["a", "b", "Deep"]);
+        // Finding looks only at what the filter shows: "e" (a root) is
+        // hidden, so it finds "Deep".
+        assert!(tree.find("e", false));
+        assert_eq!(tree.node(tree.selected().unwrap()).label, "Deep");
+        // Hidden nodes can't be selected.
+        tree.select(4);
+        assert_ne!(tree.selected(), Some(4));
+        // Notes match too.
+        let mut noted = Tree::default();
+        noted.add(None, "Stone".into(), "Texture".into(), ());
+        noted.add(None, "Hit".into(), "Sound".into(), ());
+        noted.refresh();
+        noted.set_filter("texture");
+        assert_eq!(noted.rows().len(), 1);
+        // No filter: everything, as it was.
+        tree.set_filter("");
+        assert_eq!(labels(&tree), ["a", "b", "Deep", "c", "e"]);
+        tree.set_filter("nothing");
+        assert!(tree.rows().is_empty());
+        assert_eq!(tree.selected(), None);
     }
 
     #[test]

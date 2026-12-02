@@ -4,7 +4,8 @@
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
-use image::DynamicImage;
+use ratatui::style::{Color, Style};
+use ratatui::text::{Line, Span};
 use usagi_io::{Audio, AudioFormat, Image, Pixels};
 use usagi_runtime::usagi_pkg::{
     Package, Palette, Scope, Sound, TEXTURE_MIPS_VERSION, TextureFormat,
@@ -22,7 +23,7 @@ pub enum Preview {
 pub struct TexturePreview {
     /// Format, size and mipmaps.
     pub about: String,
-    pub image: DynamicImage,
+    pub picture: Picture,
 }
 
 pub struct SoundPreview {
@@ -96,22 +97,97 @@ fn texture(data: &Data, object: &Scope, values: &Values) -> Result<TexturePrevie
     );
     Ok(TexturePreview {
         about,
-        image: dynamic_image(&image),
+        picture: picture(&image),
     })
 }
 
+/// An image's pixels, as red, green, blue and alpha, in rows from the top.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Picture {
+    pub width: usize,
+    pub height: usize,
+    pub rgba: Vec<[u8; 4]>,
+}
+
 /// An image's largest mipmap, for drawing.
-fn dynamic_image(image: &Image) -> DynamicImage {
+fn picture(image: &Image) -> Picture {
     let level = &image.levels[0];
-    let (w, h) = (level.width as u32, level.height as u32);
-    let image = match image.pixels() {
-        Pixels::Rgba(rgba) => image::RgbaImage::from_raw(w, h, rgba).map(DynamicImage::ImageRgba8),
-        Pixels::Gray(gray) => image::GrayImage::from_raw(w, h, gray).map(DynamicImage::ImageLuma8),
-        Pixels::Gray16(gray) => {
-            image::ImageBuffer::from_raw(w, h, gray).map(DynamicImage::ImageLuma16)
-        }
+    let rgba = match image.pixels() {
+        Pixels::Rgba(rgba) => rgba
+            .chunks_exact(4)
+            .map(|p| [p[0], p[1], p[2], p[3]])
+            .collect(),
+        Pixels::Gray(gray) => gray.iter().map(|&g| [g, g, g, 255]).collect(),
+        Pixels::Gray16(gray) => gray
+            .iter()
+            .map(|&g| {
+                let g = (g >> 8) as u8;
+                [g, g, g, 255]
+            })
+            .collect(),
     };
-    image.expect("as many pixels as its size")
+    Picture {
+        width: level.width,
+        height: level.height,
+        rgba,
+    }
+}
+
+/// What transparent pixels are drawn over.
+const BACKGROUND: [u8; 3] = [24, 24, 24];
+
+/// A picture drawn with half-block characters (`▀`, its top half in the
+/// foreground colour and its bottom half in the background), two pixels to
+/// a character, as big as fits in `columns` × `rows` keeping its shape.
+/// Each pixel drawn is the average of the picture's pixels it covers, over
+/// a dark background where they're transparent.
+pub fn halfblocks(picture: &Picture, columns: u16, rows: u16) -> Vec<Line<'static>> {
+    let (w, h) = (picture.width, picture.height);
+    if w == 0 || h == 0 || columns == 0 || rows == 0 {
+        return Vec::new();
+    }
+    let (max_w, max_h) = (usize::from(columns), usize::from(rows) * 2);
+    // The largest size, up or down, that fits; at least a pixel each way.
+    let (out_w, out_h) = if max_w * h <= max_h * w {
+        (max_w, (max_w * h / w).max(1))
+    } else {
+        ((max_h * w / h).max(1), max_h)
+    };
+    let pixel = |ox: usize, oy: usize| -> Color {
+        let (x0, y0) = (ox * w / out_w, oy * h / out_h);
+        let x1 = ((ox + 1) * w / out_w).max(x0 + 1);
+        let y1 = ((oy + 1) * h / out_h).max(y0 + 1);
+        let mut sum = [0u64; 3];
+        let mut count = 0u64;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let [r, g, b, a] = picture.rgba[y * w + x];
+                let a = u64::from(a);
+                for (s, (c, bg)) in sum.iter_mut().zip([r, g, b].into_iter().zip(BACKGROUND)) {
+                    *s += (u64::from(c) * a + u64::from(bg) * (255 - a)) / 255;
+                }
+                count += 1;
+            }
+        }
+        let [r, g, b] = sum.map(|s| (s / count) as u8);
+        Color::Rgb(r, g, b)
+    };
+    (0..out_h.div_ceil(2))
+        .map(|row| {
+            let spans: Vec<Span> = (0..out_w)
+                .map(|x| {
+                    let top = pixel(x, row * 2);
+                    let style = if row * 2 + 1 < out_h {
+                        Style::new().fg(top).bg(pixel(x, row * 2 + 1))
+                    } else {
+                        Style::new().fg(top)
+                    };
+                    Span::styled("▀", style)
+                })
+                .collect();
+            Line::from(spans)
+        })
+        .collect()
 }
 
 fn sound(object: &Scope) -> Result<SoundPreview, String> {
@@ -312,33 +388,75 @@ mod tests {
     }
 
     #[test]
-    fn images_from_each_kind_of_pixels() {
+    fn pictures_from_each_kind_of_pixels() {
         use usagi_io::Level;
         let level = |data: Vec<u8>| Level {
             width: 2,
             height: 1,
             data,
         };
-        let rgba = Image {
-            format: TextureFormat::Rgba8,
-            levels: vec![level(vec![0; 8])],
+        let image = |format, data| Image {
+            format,
+            levels: vec![level(data)],
             palette: Vec::new(),
         };
-        assert_eq!(dynamic_image(&rgba).width(), 2);
-        let gray = Image {
-            format: TextureFormat::L8,
-            levels: vec![level(vec![0; 2])],
-            palette: Vec::new(),
+        // RGBA8 is stored blue first.
+        let rgba = picture(&image(TextureFormat::Rgba8, vec![1, 2, 3, 4, 5, 6, 7, 8]));
+        assert_eq!(rgba.rgba, [[3, 2, 1, 4], [7, 6, 5, 8]]);
+        let gray = picture(&image(TextureFormat::L8, vec![9, 10]));
+        assert_eq!(gray.rgba, [[9, 9, 9, 255], [10, 10, 10, 255]]);
+        let gray16 = picture(&image(TextureFormat::G16, vec![0, 0x12, 0, 0xFF]));
+        assert_eq!(
+            gray16.rgba,
+            [[0x12, 0x12, 0x12, 255], [0xFF, 0xFF, 0xFF, 255]]
+        );
+    }
+
+    fn cell(line: &Line, x: usize) -> (Option<Color>, Option<Color>) {
+        (line.spans[x].style.fg, line.spans[x].style.bg)
+    }
+
+    #[test]
+    fn drawing_with_halfblocks() {
+        // 4×4: the top half red, the bottom half transparent.
+        let red = [255, 0, 0, 255];
+        let clear = [0, 0, 0, 0];
+        let picture = Picture {
+            width: 4,
+            height: 4,
+            rgba: [vec![red; 8], vec![clear; 8]].concat(),
         };
-        assert!(matches!(dynamic_image(&gray), DynamicImage::ImageLuma8(_)));
-        let gray16 = Image {
-            format: TextureFormat::G16,
-            levels: vec![level(vec![0; 4])],
-            palette: Vec::new(),
+        // 2×1 characters: 2×2 pixels, each the average of 2×2.
+        let lines = halfblocks(&picture, 2, 1);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].spans.len(), 2);
+        assert_eq!(
+            cell(&lines[0], 0),
+            (Some(Color::Rgb(255, 0, 0)), Some(Color::Rgb(24, 24, 24)))
+        );
+        // Room for more than its size: it's scaled up to fit, keeping its
+        // shape (a wide area, so the height decides).
+        let lines = halfblocks(&picture, 40, 4);
+        assert_eq!((lines.len(), lines[0].spans.len()), (4, 8));
+        // An odd number of pixel rows: the last character's bottom half is
+        // left empty.
+        let tall = Picture {
+            width: 1,
+            height: 3,
+            rgba: vec![red; 3],
         };
-        assert!(matches!(
-            dynamic_image(&gray16),
-            DynamicImage::ImageLuma16(_)
-        ));
+        // 1×3 pixels in one column: three pixel rows, so two lines.
+        assert_eq!(halfblocks(&tall, 1, 10).len(), 2);
+        assert_eq!(halfblocks(&tall, 3, 3).len(), 3);
+        let last = halfblocks(&tall, 1, 2);
+        assert_eq!(cell(&last[1], 0).1, None);
+        // Nothing to draw, or nowhere to draw it.
+        assert!(halfblocks(&tall, 0, 5).is_empty());
+        let empty = Picture {
+            width: 0,
+            height: 0,
+            rgba: Vec::new(),
+        };
+        assert!(halfblocks(&empty, 5, 5).is_empty());
     }
 }

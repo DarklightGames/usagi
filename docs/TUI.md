@@ -8,7 +8,7 @@ game.
 
 ```sh
 cargo run --release -p usagi-tui -- "<game folder>"
-usagi-tui [PATH] [--graphics auto|kitty|sixel|iterm2|halfblocks]
+usagi-tui [PATH]
 ```
 
 `PATH` is the game's folder, a mod's, or any folder inside one: the nearest
@@ -46,7 +46,8 @@ saying (or couldn't), or what's being searched for.
   class.
 - **Details:** for the package itself, its summary and its name, import and
   export tables (Enter on an import or export goes to it). For an object,
-  its properties, and for a texture or sound, a preview.
+  its properties, and for a texture or sound, a preview. Enter on a group
+  expands or folds it, as there's nothing in its details.
 
 ### 2 Classes
 
@@ -79,18 +80,10 @@ flags, category and comment; and its tags as they're stored.
 ### Previews
 
 - **Textures** (`Engine.Texture` itself): the largest mipmap, with its
-  format, size and mipmap count. Drawn with the terminal's graphics protocol
-  if it's recognised from its environment (Kitty for kitty and Ghostty;
-  iTerm2's for iTerm2 and WezTerm; Sixel for foot, mlterm and Contour), and
-  with half-block characters otherwise: in Konsole, whose Kitty graphics
-  don't do the Unicode placeholders that images are drawn with, and inside
-  tmux. `--graphics` chooses one. A terminal keeps an image until it's told
-  to remove it, so when the image shown changes or goes away, the old one
-  is deleted (Kitty's) and the screen drawn again whole (Sixel's and
-  iTerm2's); and on quitting.
-  The terminal isn't asked which it has: a terminal that doesn't answer
-  leaves the reader of its answer waiting on standard input, where it takes
-  the first key pressed.
+  format, size and mipmap count, drawn with half-block characters (`▀`, two
+  pixels to a character, in true colour) as big as fits, keeping its shape.
+  Each pixel drawn is the average of the texture's pixels it covers, over a
+  dark grey where they're transparent.
 - **Sounds** (`Engine.Sound` itself): format, channels, rate and length.
   Space plays it, and stops it, with the first player found: `pw-play`,
   `paplay`, `aplay` or `ffplay` on Linux, `afplay` on macOS, PowerShell's
@@ -105,10 +98,11 @@ flags, category and comment; and its tags as they're stored.
 | Tab, Shift-Tab | The next and previous pane. |
 | ↑ ↓ `j` `k`, PgUp PgDn, Home End `g` `G` | Move. |
 | ← → `h` `l` | Fold and unfold; → on a folded node unfolds it, on an unfolded one moves into it, ← moves to the parent. |
-| Enter | Open a package; move to the details; follow an object reference to what it refers to; go to an import or export. |
+| Enter | Open a package; expand or fold a group; move to the details; follow an object reference to what it refers to; go to an import or export. |
 | Backspace | Go back to where you were before following a reference. |
 | `/` | Find in the focused pane, as you type: a whole name first, then one that starts with it, then one that has it anywhere. Enter or Esc ends it, Backspace removes a letter. What the search unfolds to show a match folds again when it moves on, unless you fold or unfold something meanwhile. |
 | `n` | The next match. |
+| `f` | Filter the focused list or tree, as you type: only the rows whose name or class (or a class's package) contains it are shown, with what's inside them and the rows they're inside, which are held open. Each pane has its own filter, shown in its title; the object tree's stays on when another package is opened. `f` again edits it; Enter keeps it, Esc clears it, Backspace removes a letter. |
 | `[` `]` | The details' tabs. |
 | `t` | Properties as T3D, or as a table. |
 | `a` | Show editable, set or all properties. |

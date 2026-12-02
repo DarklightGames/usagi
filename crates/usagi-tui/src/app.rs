@@ -7,7 +7,6 @@ use ratatui::layout::{Constraint, Flex, Layout, Rect};
 use ratatui::style::Stylize;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph, Tabs};
-use ratatui_image::picker::Picker;
 
 use crate::classes::ClassesTab;
 use crate::data::Data;
@@ -34,10 +33,11 @@ pub struct App {
     pub tab: Tab,
     pub packages: PackagesTab,
     pub classes: ClassesTab,
-    picker: Picker,
     player: Player,
     /// What's being typed after `/`, while it's being typed.
     search: Option<String>,
+    /// The filter being typed after `f`, while it's being typed.
+    filtering: Option<String>,
     /// The last thing searched for, for `n`.
     last_search: String,
     /// Whether it wasn't found.
@@ -60,6 +60,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     ("Backspace", "back to where you were"),
     ("/ n", "find in the list or tree; next match"),
+    ("f", "filter the list or tree (Esc clears it)"),
     ("[ ]", "the details' tabs"),
     ("t", "properties as T3D, or as a table"),
     ("a", "show editable, set, or all properties"),
@@ -68,38 +69,16 @@ const HELP: &[(&str, &str)] = &[
 ];
 
 impl App {
-    /// What image the next draw shows, if any (see [`Details::image`]).
-    pub fn image(&self) -> Option<(usize, usize)> {
-        match self.tab {
-            Tab::Packages => self.packages.details.image(),
-            Tab::Classes => self.classes.details.image(),
-        }
-    }
-
-    /// Makes the image that's showing, if any, be sent to the terminal
-    /// again the next time it's drawn.
-    pub fn forget_images(&mut self) {
-        self.packages.details.forget_image();
-        self.classes.details.forget_image();
-    }
-
-    /// Draws images with `picker` from now on: the ones already drawn are
-    /// drawn again, for its cell size.
-    pub fn set_picker(&mut self, picker: Picker) {
-        self.picker = picker;
-        self.forget_images();
-    }
-
-    pub fn new(data: Data, picker: Picker) -> App {
+    pub fn new(data: Data) -> App {
         let packages = PackagesTab::new(&data);
         App {
             data,
             tab: Tab::Packages,
             packages,
             classes: ClassesTab::default(),
-            picker,
             player: Player::default(),
             search: None,
+            filtering: None,
             last_search: String::new(),
             not_found: false,
             help: false,
@@ -176,6 +155,28 @@ impl App {
             self.help = false;
             return;
         }
+        if let Some(filter) = &mut self.filtering {
+            match key.code {
+                KeyCode::Enter => self.filtering = None,
+                KeyCode::Esc => {
+                    filter.clear();
+                    self.filtering = None;
+                    self.set_filter("");
+                }
+                KeyCode::Backspace => {
+                    filter.pop();
+                    let filter = filter.clone();
+                    self.set_filter(&filter);
+                }
+                KeyCode::Char(c) => {
+                    filter.push(c);
+                    let filter = filter.clone();
+                    self.set_filter(&filter);
+                }
+                _ => {}
+            }
+            return;
+        }
         if let Some(search) = &mut self.search {
             match key.code {
                 KeyCode::Enter | KeyCode::Esc => {
@@ -213,6 +214,16 @@ impl App {
                 }
             }
             KeyCode::Char('/') => self.search = Some(String::new()),
+            KeyCode::Char('f') => {
+                let current = match self.tab {
+                    Tab::Packages => self.packages.filter(),
+                    Tab::Classes => self.classes.filter(),
+                };
+                match current {
+                    Some(current) => self.filtering = Some(current.to_string()),
+                    None => self.message = Some("only a list or tree can be filtered".to_string()),
+                }
+            }
             KeyCode::Char('n') => self.find(false),
             KeyCode::Backspace => self.back(),
             _ => {
@@ -227,6 +238,14 @@ impl App {
                     Err(why) => self.message = Some(why),
                 }
             }
+        }
+    }
+
+    /// Filters the focused pane of the tab that's showing.
+    fn set_filter(&mut self, filter: &str) {
+        match self.tab {
+            Tab::Packages => self.packages.set_filter(&self.data, filter),
+            Tab::Classes => self.classes.set_filter(&self.data, filter),
         }
     }
 
@@ -251,8 +270,8 @@ impl App {
         .areas(frame.area());
         self.draw_header(frame, header);
         match self.tab {
-            Tab::Packages => self.packages.draw(frame, body, &self.picker),
-            Tab::Classes => self.classes.draw(frame, body, &self.picker),
+            Tab::Packages => self.packages.draw(frame, body),
+            Tab::Classes => self.classes.draw(frame, body),
         }
         self.draw_status(frame, status);
         if self.help {
@@ -287,7 +306,14 @@ impl App {
     }
 
     fn draw_status(&self, frame: &mut Frame, area: Rect) {
-        let line = if let Some(search) = &self.search {
+        let line = if let Some(filter) = &self.filtering {
+            Line::from(vec![
+                Span::raw("filter: "),
+                Span::raw(filter.clone()),
+                Span::raw("▏"),
+                Span::styled("  Enter keeps it, Esc clears it", DIM),
+            ])
+        } else if let Some(search) = &self.search {
             let mut spans = vec![Span::raw("/"), Span::raw(search.clone()), Span::raw("▏")];
             if self.not_found {
                 spans.push(Span::raw("  not found").red());

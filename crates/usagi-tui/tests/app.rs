@@ -13,7 +13,6 @@ use common::index;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
-use ratatui_image::picker::Picker;
 use tempfile::TempDir;
 use usagi_pkg::PropertyKind;
 use usagi_runtime::{CPF_EDIT, Game};
@@ -78,7 +77,7 @@ impl Run {
         let data = Data::new(Game::find(&root).unwrap());
         Run {
             _dir: dir,
-            app: App::new(data, Picker::halfblocks()),
+            app: App::new(data),
             terminal: Terminal::new(TestBackend::new(140, 30)).unwrap(),
         }
     }
@@ -248,9 +247,82 @@ fn help_and_quitting() {
     assert!(run.shows(" Keys "));
     run.press(KeyCode::Char('x'));
     assert!(!run.shows(" Keys "));
-    // A new picker, as after the font size changes, keeps what's shown.
-    run.app.set_picker(Picker::halfblocks());
-    assert!(run.shows("usagi ─ MyGame"));
     run.press(KeyCode::Char('q'));
     assert!(run.app.quit);
+}
+
+#[test]
+fn filtering_each_pane_on_its_own() {
+    let mut run = Run::new();
+    // The package list.
+    run.press(KeyCode::Char('f')).keys("eng");
+    assert!(run.shows("filter: eng▏"));
+    run.press(KeyCode::Enter);
+    let screen = run.screen();
+    assert!(screen.contains("Packages [filter: eng]"), "{}", screen);
+    assert!(screen.contains("Engine.u"));
+    assert!(!screen.contains("Core.u"));
+    // The object tree, by name or by class.
+    run.press(KeyCode::Down).press(KeyCode::Enter);
+    run.press(KeyCode::Char('f'))
+        .keys("material")
+        .press(KeyCode::Enter);
+    let screen = run.screen();
+    assert!(
+        screen.contains("Engine (8 objects) [filter: material]"),
+        "{}",
+        screen
+    );
+    assert!(screen.contains("Brick  Material"));
+    assert!(!screen.contains("Lamp"));
+    // The list's filter is still on.
+    assert!(screen.contains("Packages [filter: eng]"));
+    // Backspace takes a letter off; Esc clears the filter of this pane only.
+    run.press(KeyCode::Char('f'));
+    for _ in 0.."material".len() {
+        run.press(KeyCode::Backspace);
+    }
+    run.keys("lamp");
+    assert!(run.shows("Lamp  Light"));
+    run.press(KeyCode::Esc);
+    let screen = run.screen();
+    assert!(screen.contains("Actor  Class"), "{}", screen);
+    assert!(!screen.contains("[filter: lamp]"));
+    assert!(screen.contains("Packages [filter: eng]"));
+    // The details can't be filtered.
+    run.press(KeyCode::Tab).press(KeyCode::Char('f'));
+    assert!(run.shows("only a list or tree can be filtered"));
+}
+
+#[test]
+fn filtering_classes() {
+    let mut run = Run::new();
+    run.press(KeyCode::Char('2'))
+        .press(KeyCode::Char('f'))
+        .keys("light")
+        .press(KeyCode::Enter);
+    let screen = run.screen();
+    assert!(screen.contains("[filter: light]"), "{}", screen);
+    assert!(screen.contains("Light  Engine"));
+    assert!(!screen.contains("Material  Engine"));
+}
+
+#[test]
+fn enter_on_a_group_expands_it() {
+    let mut run = Run::new();
+    run.press(KeyCode::Down)
+        .press(KeyCode::Down)
+        .press(KeyCode::Enter)
+        .find("Walls");
+    assert!(!run.shows("Brick  Material"));
+    run.press(KeyCode::Enter);
+    assert!(run.shows("Brick  Material"));
+    // Still in the tree: Enter again folds it.
+    run.press(KeyCode::Enter);
+    assert!(!run.shows("Brick  Material"));
+    // Enter on anything else moves to the details.
+    run.find("Lamp")
+        .press(KeyCode::Enter)
+        .press(KeyCode::Char('t'));
+    assert!(run.shows("Begin Object Class=Light Name=Lamp"));
 }

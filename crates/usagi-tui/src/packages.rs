@@ -7,13 +7,12 @@ use std::sync::Arc;
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui_image::picker::Picker;
 use usagi_runtime::usagi_pkg::{ObjectRef, Package, Scope, package_name};
 
-use crate::data::{Data, find_export};
+use crate::data::{Data, class_path, find_export};
 use crate::details::{Action, Details};
 use crate::tree::Tree;
-use crate::ui::{draw_tree, pane};
+use crate::ui::{draw_tree, pane, titled};
 
 /// Which pane has the focus.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,7 +111,10 @@ impl PackagesTab {
             .packages()
             .get(&package_name(path))
             .ok_or_else(|| format!("{} can't be read", path.display()))?;
+        // The filter stays on for the next package.
+        let filter = self.tree.filter().to_string();
         self.tree = object_tree(&package);
+        self.tree.set_filter(&filter);
         self.package = Some((package, file));
         self.shown = None;
         self.show(data);
@@ -213,6 +215,8 @@ impl PackagesTab {
                     match key.code {
                         KeyCode::Right | KeyCode::Char('l') => self.tree.right(),
                         KeyCode::Left | KeyCode::Char('h') => self.tree.left(),
+                        // A group has nothing to show but what's in it.
+                        KeyCode::Enter if self.selected_is_group() => self.tree.toggle(),
                         KeyCode::Enter => self.focus = Pane::Details,
                         _ => {}
                     }
@@ -224,24 +228,26 @@ impl PackagesTab {
         Ok(Action::None)
     }
 
-    pub fn draw(&mut self, frame: &mut Frame, area: Rect, picker: &Picker) {
+    pub fn draw(&mut self, frame: &mut Frame, area: Rect) {
         let [list, tree, details] = Layout::horizontal([
             Constraint::Percentage(20),
             Constraint::Percentage(30),
             Constraint::Percentage(50),
         ])
         .areas(area);
-        let block = pane(" Packages ", self.focus == Pane::List);
+        let block = pane(
+            titled("Packages", self.list.filter()),
+            self.focus == Pane::List,
+        );
         let inner = block.inner(list);
         frame.render_widget(block, list);
         draw_tree(frame, inner, &mut self.list, self.focus == Pane::List);
 
         let title = match &self.package {
-            Some((package, _)) => {
-                format!(" {} ({} objects) ", package.name, package.exports().len())
-            }
-            None => " Objects ".to_string(),
+            Some((package, _)) => format!("{} ({} objects)", package.name, package.exports().len()),
+            None => "Objects".to_string(),
         };
+        let title = titled(&title, self.tree.filter());
         let block = pane(title, self.focus == Pane::Tree);
         let inner = block.inner(tree);
         frame.render_widget(block, tree);
@@ -250,7 +256,7 @@ impl PackagesTab {
         let block = pane(" Details ", self.focus == Pane::Details);
         let inner = block.inner(details);
         frame.render_widget(block, details);
-        self.details.draw(frame, inner, picker);
+        self.details.draw(frame, inner);
     }
 
     pub fn next_pane(&mut self, back: bool) {
@@ -263,6 +269,36 @@ impl PackagesTab {
 
     /// Finds the next row of the focused list or tree whose label contains
     /// `query`.
+    /// Whether the selected object is a group (`Core.Package`).
+    fn selected_is_group(&self) -> bool {
+        let (Some((package, _)), Some(node)) = (&self.package, self.tree.selected()) else {
+            return false;
+        };
+        match self.tree.node(node).data {
+            Item::Export(e) => class_path(package, e).eq_ignore_ascii_case("Core.Package"),
+            Item::Package => false,
+        }
+    }
+
+    /// The focused pane's filter; `None` if it can't be filtered.
+    pub fn filter(&self) -> Option<&str> {
+        match self.focus {
+            Pane::List => Some(self.list.filter()),
+            Pane::Tree => Some(self.tree.filter()),
+            Pane::Details => None,
+        }
+    }
+
+    /// Filters the focused pane, if it can be.
+    pub fn set_filter(&mut self, data: &Data, filter: &str) {
+        match self.focus {
+            Pane::List => self.list.set_filter(filter),
+            Pane::Tree => self.tree.set_filter(filter),
+            Pane::Details => return,
+        }
+        self.show(data);
+    }
+
     pub fn find(&mut self, data: &Data, query: &str, here: bool) -> bool {
         let found = match self.focus {
             Pane::List => self.list.find(query, here),
