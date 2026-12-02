@@ -1,0 +1,189 @@
+//! The Classes tab: every class in the game's script packages, by its
+//! superclass, and the selected class's details.
+
+use crossterm::event::{KeyCode, KeyEvent};
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui_image::picker::Picker;
+use usagi_runtime::ClassIndex;
+
+use crate::data::Data;
+use crate::details::{Action, Details};
+use crate::tree::Tree;
+use crate::ui::{draw_tree, pane};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pane {
+    Tree,
+    Details,
+}
+
+pub struct ClassesTab {
+    /// Each node's class, by its index in the [`ClassIndex`]. Empty until
+    /// the tab is first shown.
+    pub tree: Tree<usize>,
+    pub details: Details,
+    pub focus: Pane,
+    built: bool,
+    /// How many classes couldn't be read.
+    errors: usize,
+    shown: Option<usize>,
+}
+
+impl Default for ClassesTab {
+    fn default() -> Self {
+        ClassesTab {
+            tree: Tree::default(),
+            details: Details::Empty("Choose a class.".to_string()),
+            focus: Pane::Tree,
+            built: false,
+            errors: 0,
+            shown: None,
+        }
+    }
+}
+
+impl ClassesTab {
+    /// Builds the tree from the game's classes, the first time.
+    pub fn build(&mut self, data: &Data) {
+        if self.built {
+            return;
+        }
+        self.built = true;
+        let index = data.index();
+        self.tree = class_tree(index);
+        self.errors = index.errors().len();
+        self.show(data);
+    }
+
+    pub fn show(&mut self, data: &Data) {
+        let node = self.tree.selected();
+        if node == self.shown {
+            return;
+        }
+        self.shown = node;
+        let Some(node) = node else { return };
+        let path = &data.index().classes()[self.tree.node(node).data].path;
+        self.details = match data.classes.find_class(path) {
+            Some(scope) => Details::object(data, scope),
+            None => Details::Empty(format!("{} can't be found", path)),
+        };
+    }
+
+    /// Selects the class at `path` (`Engine.Actor`).
+    pub fn open(&mut self, data: &Data, path: &str) -> Result<(), String> {
+        self.build(data);
+        let class = data
+            .index()
+            .find(path)
+            .ok_or_else(|| format!("{} isn't a class in the game's script packages", path))?;
+        if let Some(node) = (0..self.tree.len()).find(|&n| self.tree.node(n).data == class) {
+            self.tree.select(node);
+        }
+        self.focus = Pane::Tree;
+        self.show(data);
+        Ok(())
+    }
+
+    pub fn location(&self, data: &Data) -> Option<String> {
+        let node = self.tree.selected()?;
+        Some(
+            data.index().classes()[self.tree.node(node).data]
+                .path
+                .clone(),
+        )
+    }
+
+    pub fn key(&mut self, data: &Data, key: KeyEvent) -> Action {
+        match self.focus {
+            Pane::Tree => {
+                if let Some(delta) = crate::details::movement(key) {
+                    self.tree.move_by(delta);
+                } else {
+                    match key.code {
+                        KeyCode::Right | KeyCode::Char('l') => self.tree.right(),
+                        KeyCode::Left | KeyCode::Char('h') => self.tree.left(),
+                        KeyCode::Enter => self.focus = Pane::Details,
+                        _ => {}
+                    }
+                }
+                self.show(data);
+                Action::None
+            }
+            Pane::Details => self.details.key(key),
+        }
+    }
+
+    pub fn draw(&mut self, frame: &mut Frame, area: Rect, picker: &Picker) {
+        let [tree, details] =
+            Layout::horizontal([Constraint::Percentage(40), Constraint::Percentage(60)])
+                .areas(area);
+        let mut title = format!(" Classes ({}) ", self.tree.len());
+        if self.errors > 0 {
+            title = format!(
+                " Classes ({}, {} unreadable) ",
+                self.tree.len(),
+                self.errors
+            );
+        }
+        let block = pane(title, self.focus == Pane::Tree);
+        let inner = block.inner(tree);
+        frame.render_widget(block, tree);
+        draw_tree(frame, inner, &mut self.tree, self.focus == Pane::Tree);
+
+        let block = pane(" Details ", self.focus == Pane::Details);
+        let inner = block.inner(details);
+        frame.render_widget(block, details);
+        self.details.draw(frame, inner, picker);
+    }
+
+    pub fn next_pane(&mut self) {
+        self.focus = match self.focus {
+            Pane::Tree => Pane::Details,
+            Pane::Details => Pane::Tree,
+        };
+    }
+
+    pub fn find(&mut self, data: &Data, query: &str, here: bool) -> bool {
+        let found = match self.focus {
+            Pane::Tree => self.tree.find(query, here),
+            Pane::Details => self.details.find(query, here),
+        };
+        self.show(data);
+        found
+    }
+}
+
+/// The classes, each under its superclass, in order of name; the tops of
+/// the trees expanded.
+pub fn class_tree(index: &ClassIndex) -> Tree<usize> {
+    let mut tree = Tree::default();
+    let mut stack: Vec<(usize, Option<usize>)> =
+        index.roots().into_iter().rev().map(|c| (c, None)).collect();
+    let mut roots = Vec::new();
+    let mut added = vec![false; index.classes().len()];
+    while let Some((class, parent)) = stack.pop() {
+        if std::mem::replace(&mut added[class], true) {
+            continue;
+        }
+        let path = &index.classes()[class].path;
+        let (package, name) = path.split_once('.').unwrap_or(("", path));
+        let node = tree.add(parent, name.to_string(), package.to_string(), class);
+        if parent.is_none() {
+            roots.push(node);
+        }
+        stack.extend(
+            index
+                .subclasses(class)
+                .iter()
+                .rev()
+                .map(|&c| (c, Some(node))),
+        );
+    }
+    tree.sort_by_key(|node| node.label.to_lowercase());
+    for root in roots {
+        tree.set_expanded(root, true);
+    }
+    tree.refresh();
+    tree
+}

@@ -13,6 +13,7 @@ static analysis on it, building mods with UCC, and reading package files:
 | `crates/usagi-pkg` | The package reader (`usagi_pkg`). See [Packages](#packages). |
 | `crates/usagi-runtime` | Classes and objects on top of the package reader (`usagi_runtime`): layouts, values, classes' defaults worked out through their chains, values as text and from text, localization (`.int`) files as DumpInt writes them (`localization`, `dump_int`), classes read from packages (`CompiledClasses`), their metadata (`ClassInfo`) and which extends which (`ClassIndex`). See [Runtime](#runtime) and [Defaults](#defaults). |
 | `crates/usagi-io` | Exporting package data to file formats (`usagi_io`): asset models, adapters from `usagi-pkg`'s types, and writers. See [Exporting](#exporting). |
+| `crates/usagi-tui` | `usagi-tui`, a terminal UI (ratatui) for browsing a game's packages and classes: the runtime's first client. See [The TUI](#the-tui). |
 | `crates/usagi-cli` | The `usagi` binary: `parse`, `lint` (and `lint rule`), `format` (in `src/format.rs`), `build` (in `src/build/`), `pkg` (in `src/pkg/`; `pkg obj` in `obj.rs`, `pkg defaults` in `defaults.rs`, `pkg dumpint` in `dumpint.rs`, `pkg export` in `export.rs`, and `pkg diff` in `diff.rs`; a game's `Paths` are found by `usagi_runtime::Game`) and configuration files. Its tests are in `tests/cli.rs`. |
 
 Paths below are relative to `crates/usagi-core`.
@@ -194,6 +195,31 @@ and on nothing else of ours; `usagi-core` depends on it.
 | `src/ini.rs` | UE2 `.ini` files (`Ini`), and how a mod's `Default.ini` changes the game's (`apply`, `sync_arrays`). |
 | `src/game.rs` | `Game`: a game's or mod's folders and its `Paths`, from its `System/Default.ini`; `find_ci`, finding a file in any case as Windows does. |
 | `tests/` | Integration tests. Those that need packages build them with `usagi-pkg`'s `tests/common` builder, included by path. |
+
+## The TUI
+
+`crates/usagi-tui` is a terminal UI built with ratatui, used to try the
+runtime's API out as it's built. **Keep [`docs/TUI.md`](docs/TUI.md) up to
+date:** it documents its panes, what they show and its keys. It has no
+logic another tool would want: when it needs some, add it to the runtime
+(or `usagi-io`) and use it from there. It isn't published or released.
+
+| Path | Contents |
+|---|---|
+| `src/main.rs` | Arguments, the terminal and the event loop. |
+| `src/app.rs` | `App`: the tabs, the keys that work everywhere (tabs, panes, `/` search, Backspace back, help), and the header and status line. |
+| `src/packages.rs`, `src/classes.rs` | The two tabs. |
+| `src/details.rs` | The details pane: a package's summary and tables, an object's or class's properties, T3D and preview. |
+| `src/model.rs` | What the details show, as plain data (property rows grouped by category, tables), from the runtime. |
+| `src/tree.rs` | A tree that folds and searches, for the package list, objects and classes. |
+| `src/preview.rs` | Textures' images and sounds' details, and playing sounds with an external player. |
+| `src/graphics.rs` | Choosing how to draw images, from the terminal's environment. |
+| `tests/app.rs` | The app driven by keys on a game built with `usagi-pkg`'s test builder, drawn to a `TestBackend`. |
+
+Check changes on a real game, read-only: run it in a detached tmux session
+(`tmux new-session -d -x 150 -y 40 "usagi-tui <game>"`), drive it with
+`tmux send-keys` and read the screen with `tmux capture-pane -p` (`-e` for
+colours). Don't play sounds while testing that way.
 
 ## Defaults
 

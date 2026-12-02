@@ -275,7 +275,10 @@ runtime doesn't model yet still pass through unchanged.
 - **`usagi-tui`**, a terminal UI built with ratatui, is the runtime's first
   client: its own crate and binary, so that ratatui stays out of the CLI. It
   opens a game directory and is read-only: a package browser, objects'
-  properties, a class browser and asset previews.
+  properties, a class browser and asset previews. *Built:* see
+  [TUI.md](TUI.md). For it, finding a game's folders and `Paths`
+  (`Game`) and reading `.ini` files (`ini`) moved into the runtime from the
+  CLI.
 
 The published crates are `usagi-pkg`, `usagi-runtime` (in place of
 `usagi-object`), `usagi-core`, `usagi-io` and
