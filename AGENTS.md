@@ -13,7 +13,7 @@ static analysis on it, building mods with UCC, and reading package files:
 | `crates/usagi-pkg` | The package reader (`usagi_pkg`). See [Packages](#packages). |
 | `crates/usagi-runtime` | Classes and objects on top of the package reader (`usagi_runtime`): layouts, values, classes' defaults worked out through their chains, values as text and from text, localization (`.int`) files as DumpInt writes them (`localization`, `dump_int`), classes read from packages (`CompiledClasses`), their metadata (`ClassInfo`) and which extends which (`ClassIndex`). See [Runtime](#runtime) and [Defaults](#defaults). |
 | `crates/usagi-io` | Exporting package data to file formats (`usagi_io`): asset models, adapters from `usagi-pkg`'s types, and writers. See [Exporting](#exporting). |
-| `crates/usagi-cli` | The `usagi` binary: `parse`, `lint` (and `lint rule`), `format` (in `src/format.rs`), `build` (in `src/build/`), `pkg` (in `src/pkg/`; `pkg obj` in `obj.rs`, `pkg defaults` in `defaults.rs`, `pkg dumpint` in `dumpint.rs`, `pkg export` in `export.rs`, `pkg diff` in `diff.rs`, and finding a game's `Paths` in `game.rs`) and configuration files. Its tests are in `tests/cli.rs`. |
+| `crates/usagi-cli` | The `usagi` binary: `parse`, `lint` (and `lint rule`), `format` (in `src/format.rs`), `build` (in `src/build/`), `pkg` (in `src/pkg/`; `pkg obj` in `obj.rs`, `pkg defaults` in `defaults.rs`, `pkg dumpint` in `dumpint.rs`, `pkg export` in `export.rs`, and `pkg diff` in `diff.rs`; a game's `Paths` are found by `usagi_runtime::Game`) and configuration files. Its tests are in `tests/cli.rs`. |
 
 Paths below are relative to `crates/usagi-core`.
 
@@ -91,9 +91,9 @@ in the same change as the CLI, and add a test to
 ### `usagi build`
 
 `src/build/` holds the build command: `mod.rs` (the steps, in order, for a
-mod or for the game itself without one, and the `build.locked` checks),
-`ini.rs` (UE2 `.ini` files and how a mod's `Default.ini` changes the game's),
-`ucc.rs` (running UCC, and its DumpInt with `--ucc-dumpint`),
+mod or for the game itself without one, and the `build.locked` checks; UE2
+`.ini` files, and how a mod's `Default.ini` changes the game's, are
+`usagi_runtime::ini`), `ucc.rs` (running UCC, and its DumpInt with `--ucc-dumpint`),
 `localization.rs` (exporting localization in-process, with
 `usagi_runtime::dump_int`), `diagnostic.rs` (rewriting UCC's errors as
 `path:line: error: message`, with paths on this machine), `progress.rs` (what the build prints: plain lines,
@@ -191,6 +191,8 @@ and on nothing else of ours; `usagi-core` depends on it.
 | `src/text.rs`, `src/import.rs` | Values as text and from text. |
 | `src/localization.rs` | `.int` files and an object's localized properties. |
 | `src/dumpint.rs` | A package's localization file, as DumpInt exports it (`dump_int`): which objects, and their values. |
+| `src/ini.rs` | UE2 `.ini` files (`Ini`), and how a mod's `Default.ini` changes the game's (`apply`, `sync_arrays`). |
+| `src/game.rs` | `Game`: a game's or mod's folders and its `Paths`, from its `System/Default.ini`; `find_ci`, finding a file in any case as Windows does. |
 | `tests/` | Integration tests. Those that need packages build them with `usagi-pkg`'s `tests/common` builder, included by path. |
 
 ## Defaults

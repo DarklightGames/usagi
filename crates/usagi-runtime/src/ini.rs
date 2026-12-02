@@ -272,6 +272,21 @@ mod tests {
     }
 
     #[test]
+    fn lines_without_a_key_are_skipped() {
+        let file = ini("[A]\n=nothing\n+ = x\nK=1\n");
+        assert_eq!(file.entries("A").len(), 1);
+    }
+
+    #[test]
+    fn writes_files() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("Test.ini");
+        let file = ini("[A]\nK=1\n");
+        file.write(&path).unwrap();
+        assert_eq!(Ini::read(&path).unwrap().values("A", "K", Op::Set), ["1"]);
+    }
+
+    #[test]
     fn round_trips_bytes() {
         let bytes = b"[A]\r\nName=Caf\xe9\r\n\r\nX=1".to_vec();
         assert_eq!(Ini::from_bytes(&bytes).to_bytes(), bytes);
@@ -279,7 +294,8 @@ mod tests {
 
     #[test]
     fn apply_adds_and_removes_case_insensitively() {
-        let entries = ini("[S]\n+K=b\n+K=A\n-K=c\n+K=d\n").entries("S");
+        // A plain `K=` line changes nothing.
+        let entries = ini("[S]\n+K=b\n+K=A\n-K=c\nK=e\n+K=d\n").entries("S");
         assert_eq!(
             apply(&strings(&["a", "C"]), &entries),
             strings(&["a", "b", "d"])
@@ -294,8 +310,22 @@ mod tests {
             String::from_utf8(file.to_bytes()).unwrap(),
             "[A]\nX=1\nK=n1\nK=n2\nY=2\n\n[B]\n"
         );
+        // A new key goes after the section's last line that isn't blank.
+        let mut blank = ini("[A]\nX=1\n\n\n[B]\n");
+        blank.set_list("A", "K", &strings(&["k"]));
+        assert_eq!(
+            String::from_utf8(blank.to_bytes()).unwrap(),
+            "[A]\nX=1\nK=k\n\n\n[B]\n"
+        );
         file.set_list("B", "K", &strings(&["z"]));
         file.set_list("C", "K", &strings(&["c"]));
+        // A new section after a blank line needs no other.
+        let mut ends_blank = ini("[A]\nX=1\n\n");
+        ends_blank.set_list("B", "K", &strings(&["b"]));
+        assert_eq!(
+            String::from_utf8(ends_blank.to_bytes()).unwrap(),
+            "[A]\nX=1\n\n[B]\nK=b\n"
+        );
         assert_eq!(
             String::from_utf8(file.to_bytes()).unwrap(),
             "[A]\nX=1\nK=n1\nK=n2\nY=2\n\n[B]\nK=z\n\n[C]\nK=c\n"
@@ -310,6 +340,8 @@ mod tests {
         let mut target =
             ini("[Editor.EditorEngine]\nGridSize=4\nEditPackages=Core\nEditPackages=Old\n");
         let updated = sync_arrays(&base, &mod_default, &mut target);
+        // Once it's right, nothing more changes.
+        assert!(sync_arrays(&base, &mod_default, &mut target.clone()).is_empty());
         assert_eq!(
             updated,
             vec![(

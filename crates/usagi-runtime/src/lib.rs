@@ -14,7 +14,9 @@ mod class;
 mod compiled;
 mod defaults;
 mod dumpint;
+pub mod game;
 pub mod import;
+pub mod ini;
 pub mod localization;
 pub mod text;
 mod types;
@@ -28,6 +30,7 @@ pub use class::{
 pub use compiled::CompiledClasses;
 pub use defaults::{ClassLibrary, ClassSource, Defaults, MAX_CHAIN, NoLibrary};
 pub use dumpint::{IntDump, dump_int};
+pub use game::Game;
 pub use types::{
     CPF_CACHE, CPF_CONFIG, CPF_EDIT, CPF_EDIT_CONST, CPF_EXPORT_OBJECT, CPF_GLOBAL_CONFIG,
     CPF_LOCALIZED, CPF_NATIVE, CPF_NO_EXPORT, CPF_TRANSIENT, Enum, Layout, Property, Type,

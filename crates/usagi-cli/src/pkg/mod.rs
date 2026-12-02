@@ -4,7 +4,7 @@ pub mod defaults;
 pub mod diff;
 pub mod dumpint;
 pub mod export;
-pub mod game;
+pub use usagi_runtime::game;
 pub mod obj;
 
 use std::borrow::Cow;

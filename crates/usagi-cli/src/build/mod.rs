@@ -22,7 +22,7 @@
 //! lock (see `lock`) before it changes anything.
 
 mod diagnostic;
-pub mod ini;
+pub use usagi_runtime::ini;
 mod localization;
 mod lock;
 mod manifest;
@@ -158,28 +158,7 @@ impl Locks {
     }
 }
 
-/// Finds the entry called `name` in `dir`, ignoring case, the way Windows
-/// (and so UCC) would, with its name as it is in `dir`: one in exactly
-/// `name`'s case if there is one. (On a file system that ignores case,
-/// `dir.join(name)` exists whatever the entry's case.)
-pub(crate) fn find_ci(dir: &Path, name: &str) -> Option<PathBuf> {
-    let exact = dir.join(name);
-    let Ok(entries) = fs::read_dir(dir) else {
-        return exact.exists().then_some(exact);
-    };
-    let mut found = None;
-    for entry in entries.flatten() {
-        let entry_name = entry.file_name();
-        match entry_name.to_str() {
-            Some(n) if n == name => return Some(exact),
-            Some(n) if found.is_none() && n.eq_ignore_ascii_case(name) => {
-                found = Some(entry.path())
-            }
-            _ => {}
-        }
-    }
-    found.or_else(|| exact.exists().then_some(exact))
-}
+pub(crate) use usagi_runtime::game::find_ci;
 
 /// Moves a file, copying it if it can't be renamed (e.g. across devices).
 fn move_file(from: &Path, to: &Path) -> io::Result<()> {
@@ -898,23 +877,6 @@ fn check_sources(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn find_ci_gives_the_name_on_disk() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let root = dir.path();
-        fs::write(root.join("loc.INT"), "").unwrap();
-        assert_eq!(find_ci(root, "Loc.int"), Some(root.join("loc.INT")));
-        assert_eq!(find_ci(root, "Other.int"), None);
-        assert_eq!(find_ci(&root.join("Nowhere"), "Loc.int"), None);
-        // An entry in exactly its case, where there's one (a file system
-        // that keeps case apart can have both).
-        fs::write(root.join("Loc.int"), "").unwrap();
-        if fs::read_dir(root).unwrap().count() == 2 {
-            assert_eq!(find_ci(root, "Loc.int"), Some(root.join("Loc.int")));
-            assert_eq!(find_ci(root, "loc.INT"), Some(root.join("loc.INT")));
-        }
-    }
 
     #[test]
     fn crc_covers_names_and_contents() {
