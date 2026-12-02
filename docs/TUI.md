@@ -80,9 +80,14 @@ flags, category and comment; and its tags as they're stored.
 
 - **Textures** (`Engine.Texture` itself): the largest mipmap, with its
   format, size and mipmap count. Drawn with the terminal's graphics protocol
-  if it's recognised from its environment (Kitty for kitty, Ghostty, Konsole
-  and WezTerm; iTerm2; Sixel for foot, mlterm and Contour), and with
-  half-block characters otherwise, or inside tmux. `--graphics` chooses one.
+  if it's recognised from its environment (Kitty for kitty and Ghostty;
+  iTerm2's for iTerm2 and WezTerm; Sixel for foot, mlterm and Contour), and
+  with half-block characters otherwise: in Konsole, whose Kitty graphics
+  don't do the Unicode placeholders that images are drawn with, and inside
+  tmux. `--graphics` chooses one. A terminal keeps an image until it's told
+  to remove it, so when the image shown changes or goes away, the old one
+  is deleted (Kitty's) and the screen drawn again whole (Sixel's and
+  iTerm2's); and on quitting.
   The terminal isn't asked which it has: a terminal that doesn't answer
   leaves the reader of its answer waiting on standard input, where it takes
   the first key pressed.

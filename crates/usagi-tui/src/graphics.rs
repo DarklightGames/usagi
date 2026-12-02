@@ -31,15 +31,18 @@ pub fn detect(env: impl Fn(&str) -> Option<String>) -> ProtocolType {
     let program = env("TERM_PROGRAM").unwrap_or_default().to_lowercase();
     if set("TMUX") || term.starts_with("tmux") || term.starts_with("screen") {
         ProtocolType::Halfblocks
+    } else if set("KONSOLE_VERSION") {
+        // Konsole's Kitty graphics don't do Unicode placeholders, which
+        // ratatui-image draws with, and its Sixel is unreliable (as
+        // ratatui-image's own detection finds).
+        ProtocolType::Halfblocks
     } else if set("KITTY_WINDOW_ID")
         || term.contains("kitty")
         || term.contains("ghostty")
         || program == "ghostty"
-        || set("KONSOLE_VERSION")
-        || set("WEZTERM_EXECUTABLE")
     {
         ProtocolType::Kitty
-    } else if program == "iterm.app" {
+    } else if program == "iterm.app" || set("WEZTERM_EXECUTABLE") {
         ProtocolType::Iterm2
     } else if ["foot", "mlterm", "contour"]
         .iter()
@@ -49,6 +52,14 @@ pub fn detect(env: impl Fn(&str) -> Option<String>) -> ProtocolType {
     } else {
         ProtocolType::Halfblocks
     }
+}
+
+/// Deletes every Kitty graphics image and placement the terminal has, and
+/// frees their data (`a=d,d=A`). A terminal without Kitty graphics ignores
+/// it.
+pub fn delete_images(out: &mut impl std::io::Write) -> std::io::Result<()> {
+    out.write_all(b"\x1b_Ga=d,d=A,q=2\x1b\\")?;
+    out.flush()
 }
 
 /// The size of a character cell in pixels, from the terminal's size in
@@ -107,7 +118,11 @@ mod tests {
         assert_eq!(detect_with(&[("TERM", "xterm-kitty")]), ProtocolType::Kitty);
         assert_eq!(
             detect_with(&[("KONSOLE_VERSION", "250800")]),
-            ProtocolType::Kitty
+            ProtocolType::Halfblocks
+        );
+        assert_eq!(
+            detect_with(&[("WEZTERM_EXECUTABLE", "/usr/bin/wezterm")]),
+            ProtocolType::Iterm2
         );
         assert_eq!(
             detect_with(&[("TERM_PROGRAM", "ghostty")]),
@@ -145,6 +160,13 @@ mod tests {
         assert_eq!(size(100, 50, 1000, 1000), Some((10, 20)));
         assert_eq!(size(100, 50, 0, 0), None);
         assert_eq!(size(0, 0, 1000, 1000), None);
+    }
+
+    #[test]
+    fn deleting_images() {
+        let mut out = Vec::new();
+        delete_images(&mut out).unwrap();
+        assert_eq!(out, b"\x1b_Ga=d,d=A,q=2\x1b\\");
     }
 
     #[test]

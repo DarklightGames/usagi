@@ -68,12 +68,26 @@ const HELP: &[(&str, &str)] = &[
 ];
 
 impl App {
+    /// What image the next draw shows, if any (see [`Details::image`]).
+    pub fn image(&self) -> Option<(usize, usize)> {
+        match self.tab {
+            Tab::Packages => self.packages.details.image(),
+            Tab::Classes => self.classes.details.image(),
+        }
+    }
+
+    /// Makes the image that's showing, if any, be sent to the terminal
+    /// again the next time it's drawn.
+    pub fn forget_images(&mut self) {
+        self.packages.details.forget_image();
+        self.classes.details.forget_image();
+    }
+
     /// Draws images with `picker` from now on: the ones already drawn are
     /// drawn again, for its cell size.
     pub fn set_picker(&mut self, picker: Picker) {
         self.picker = picker;
-        self.packages.details.forget_image();
-        self.classes.details.forget_image();
+        self.forget_images();
     }
 
     pub fn new(data: Data, picker: Picker) -> App {

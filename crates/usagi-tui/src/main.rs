@@ -52,7 +52,22 @@ fn run(
     app: &mut App,
     choice: Graphics,
 ) -> std::io::Result<()> {
+    let mut shown = None;
     while !app.quit {
+        // A terminal keeps an image until it's told to remove it, or the
+        // cells under it are written again; ratatui writes only the cells
+        // that change. So when the image changes or goes away, the old one is
+        // deleted (Kitty's) and the screen cleared and drawn again whole
+        // (Sixel's and iTerm2's), and the new one is sent again after that.
+        let image = app.image();
+        if image != shown {
+            if shown.is_some() {
+                graphics::delete_images(&mut std::io::stdout())?;
+                terminal.clear()?;
+                app.forget_images();
+            }
+            shown = image;
+        }
         terminal.draw(|frame| app.draw(frame))?;
         match event::read()? {
             Event::Key(key) if key.kind == KeyEventKind::Press => app.key(key),
@@ -61,6 +76,10 @@ fn run(
             Event::Resize(..) => app.set_picker(graphics::picker(choice)),
             _ => {}
         }
+    }
+    // Leave no image in the terminal behind.
+    if shown.is_some() {
+        graphics::delete_images(&mut std::io::stdout())?;
     }
     Ok(())
 }

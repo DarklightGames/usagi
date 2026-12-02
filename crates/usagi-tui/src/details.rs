@@ -164,6 +164,20 @@ impl Details {
         }
     }
 
+    /// What image the next draw shows, if any: the object whose texture it
+    /// is (its package's address and its export), to tell when it changes.
+    pub fn image(&self) -> Option<(usize, usize)> {
+        match self {
+            Details::Object(o) if o.previewing => match &o.preview {
+                Some(Ok(Preview::Texture(_))) => {
+                    Some((Arc::as_ptr(&o.scope.package) as usize, o.scope.export))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// Forgets the image drawn for its preview, so that it's made again for
     /// the picker it's next drawn with.
     pub fn forget_image(&mut self) {
