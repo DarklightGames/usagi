@@ -902,6 +902,36 @@ reads this way to the end of its data; all are internal version 4.
 All of Red Orchestra's 798 and Killing Floor's 188 read to the end of their
 data.
 
+### Models (`Engine.Model`)
+
+A brush's or a level's BSP. After the tagged properties, `UPrimitive`'s
+bounds (see skeletal meshes), then `UModel::Serialize`
+(`Engine/Src/UnModel.cpp`; the types in `Engine/Inc/UnObj.h` and
+`UnModel.h`). usagi reads models from version 110; before it, the light
+maps and render data are in older forms, which it doesn't read. Compact
+indices are marked *index*; `QWORD`s are 8 bytes.
+
+| Field | Type |
+|---|---|
+| `Vectors`, `Points` | vectors |
+| `Nodes` | `FBspNode`: `Plane` (`FPlane`: a vector and W), `ZoneMask` (`QWORD`), `NodeFlags` (byte), `iVertPool`, `iSurf`, `iChild[3]`, `iCollisionBound`, `iRenderBound` (*index*), `ExclusiveSphereBound` (sphere), before version 123 an `InclusiveSphereBound` (sphere), `iZone[2]`, `NumVertices` (bytes), `iLeaf[2]`, `iSection`, `iFirstVertex`, `iLightMap` (`INT`s) |
+| `Surfs` | `FBspSurf`: `Material` (object), `PolyFlags` (`DWORD`), `pBase`, `vNormal`, `vTextureU`, `vTextureV`, `iBrushPoly` (*index*), `Actor` (object), `Plane`, `LightMapScale` (float) |
+| `Verts` | `FVert`: `pVertex`, `iSide` (*index*) |
+| `NumSharedSides`, `NumZones` | `INT`s; `NumZones` at most 64 (`Zones` is an array of 64, which the engine would write past) |
+| `Zones` | `NumZones` of `FZoneProperties`: `ZoneActor` (object), `Connectivity`, `Visibility` (`QWORD`s), `LastRenderTime` (float) |
+| `Polys` | object |
+| `Bounds` | `FBox`es |
+| `LeafHulls` | `INT`s |
+| `Leaves` | `FLeaf`: `iZone`, `iPermeating`, `iVolumetric` (*index*), `VisibleZones` (`QWORD`) |
+| `Lights` | objects |
+| `RootOutside`, `Linked` | `UBOOL`s |
+| `Sections` | `FBspSection`: `Vertices` (`FBspVertexStream`: `FBspVertex`es of a position, U, V, U2, V2 and a normal, then an `INT` revision), `Material` (object), `NumNodes` (`INT`), `PolyFlags` (`DWORD`), `iLightMapTexture` (`INT`) |
+| `LightMaps` | `FLightMap`: `iTexture`, `iSurf`, `iZone`, `OffsetX`, `OffsetY`, `SizeX`, `SizeY` (*index*), `WorldToLightMap` (`FMatrix`: 16 floats), `LightMapBase`, `LightMapX`, `LightMapY` (vectors), `Bitmaps` (`FLightBitmap`: `LightActor` (object), `Bits` (bytes), `SizeX`, `SizeY`, `Stride`, `MinX`, `MinY`, `MaxX`, `MaxY` (`INT`s)), `Level` (object), `Revision` (`INT`) |
+| `LightMapTextures` | `FLightMapTexture`: `Level` (object), `LightMaps` (`INT`s), `CacheId` (`QWORD`), `Revision` (`INT`), from version 116 `StaticTexture` (two lazy byte arrays, the mipmaps, then `Format` (byte), `Width`, `Height`, `Revision` (`INT`s)) |
+
+All 396,951 models in Red Orchestra's folder (with Darkest Hour's maps)
+and 43,245 in Killing Floor's read to the end of their data.
+
 ## Compressed packages (`.uz2`)
 
 Packages for redirect downloads are compressed with `ucc compress` into

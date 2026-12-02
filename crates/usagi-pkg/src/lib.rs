@@ -21,7 +21,21 @@
 //! # Ok::<(), usagi_pkg::Error>(())
 //! ```
 
+/// Implements [`archive::Serialize`] for a struct by serializing its fields
+/// in order, as the engine's `operator<<` for it does.
+macro_rules! fields {
+    ($t:ty { $($field:ident),* }) => {
+        impl $crate::archive::Serialize for $t {
+            fn serialize(&mut self, ar: &mut dyn $crate::archive::Archive) -> $crate::Result<()> {
+                $(self.$field.serialize(ar)?;)*
+                Ok(())
+            }
+        }
+    };
+}
+
 pub mod archive;
+mod bsp;
 mod class;
 pub mod diff;
 mod edit;
@@ -41,6 +55,11 @@ mod tables;
 pub mod uz2;
 pub mod volatile;
 
+pub use bsp::{
+    BspNode, BspSection, BspSurf, BspVertex, Index, LIGHT_MAP_STATIC_TEXTURE_VERSION, Leaf,
+    LightBitmap, LightMap, LightMapTexture, MAX_ZONES, MODEL_MIN_VERSION, Model,
+    NODE_INCLUSIVE_SPHERE_VERSION, Plane, StaticLightMapTexture, Vert, ZoneProperties,
+};
 pub use class::{
     Class, Const, Dependency, Enum, Field, Function, PropertyDecl, PropertyKind, State, StateFrame,
     Struct, TextBuffer,

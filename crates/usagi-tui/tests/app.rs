@@ -17,9 +17,10 @@ use tempfile::TempDir;
 use usagi_pkg::archive::FString;
 use usagi_pkg::archive::{LazyArray, NameRef, Saver, Serialize};
 use usagi_pkg::{
-    AnimNotify, AnimSeq, BoneShape, ImpostorProps, JointPos, LodMesh, MeshAnimation, MeshBone,
-    MeshCollision, MotionChunk, NamedBone, ObjectRef, Poly, Polys, Primitive, PropertyKind, Quat,
-    SkeletalMesh, Sphere, StaticLodModel, TextBuffer, Vector,
+    AnimNotify, AnimSeq, BoneShape, BspNode, BspSurf, ImpostorProps, JointPos, LodMesh,
+    MeshAnimation, MeshBone, MeshCollision, Model, MotionChunk, NamedBone, ObjectRef, Poly, Polys,
+    Primitive, PropertyKind, Quat, SkeletalMesh, Sphere, StaticLodModel, TextBuffer, Vector,
+    ZoneProperties,
 };
 use usagi_runtime::{CPF_EDIT, Game};
 use usagi_tui::{App, Data, Tab};
@@ -135,6 +136,25 @@ fn game(root: &Path) {
         ],
     });
     b.set_data(polys, [vec![0], data].concat());
+    // A model: the brush whose polygons are `Polys0`.
+    let model_class = b.import("Engine", "Class", engine, "Model");
+    let model = b.export(model_class, 0, "Model0");
+    let model_data = Model {
+        nodes: vec![BspNode::default(); 3],
+        surfs: vec![BspSurf::default(); 2],
+        zones: vec![ZoneProperties::default(); 2],
+        polys: ob(polys),
+        root_outside: 1,
+        primitive: Primitive {
+            bounding_sphere: Sphere {
+                radius: Some(64.0),
+                ..Sphere::default()
+            },
+            ..Primitive::default()
+        },
+        ..Model::default()
+    };
+    b.set_data(model, [vec![0], b.saved(model_data)].concat());
     // A skeletal mesh and its animation.
     let mesh_class = b.import("Engine", "Class", engine, "SkeletalMesh");
     let animation_class = b.import("Engine", "Class", engine, "MeshAnimation");
@@ -317,7 +337,7 @@ fn browsing_a_package() {
         .press(KeyCode::Down)
         .press(KeyCode::Enter);
     let screen = run.screen();
-    assert!(screen.contains("Engine (15 objects)"), "{}", screen);
+    assert!(screen.contains("Engine (16 objects)"), "{}", screen);
     assert!(screen.contains("Package'Engine'"));
     assert!(screen.contains("Light  Class"));
     // An object: its class's defaults, and its own values.
@@ -456,7 +476,7 @@ fn filtering_each_pane_on_its_own() {
         .press(KeyCode::Enter);
     let screen = run.screen();
     assert!(
-        screen.contains("Engine (15 objects) [filter: material]"),
+        screen.contains("Engine (16 objects) [filter: material]"),
         "{}",
         screen
     );
@@ -740,4 +760,25 @@ fn a_skeletal_mesh_and_its_animation() {
     // [ goes back.
     run.press(KeyCode::Char('['));
     assert!(run.shows("Fire"));
+}
+
+#[test]
+fn a_model() {
+    let mut run = Run::new();
+    run.press(KeyCode::Down)
+        .press(KeyCode::Down)
+        .press(KeyCode::Enter)
+        .find("Model0");
+    let screen = run.screen();
+    assert!(screen.contains("Model'Engine.Model0'"), "{}", screen);
+    assert!(screen.contains("3 nodes, 2 surfaces, 2 zones"));
+    assert!(screen.contains("Summary │ Properties"));
+    let outside = screen.lines().find(|l| l.contains("RootOutside")).unwrap();
+    assert!(outside.contains("yes"), "{}", outside);
+    assert!(screen.contains("radius 64.0"));
+    // Enter on its polygons goes to them.
+    run.press(KeyCode::Tab).find("Polys");
+    assert!(run.shows("Enter: go to Polys'Engine.Polys0'"));
+    run.press(KeyCode::Enter);
+    assert!(run.shows("2 polygons, 7 vertices"));
 }

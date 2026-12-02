@@ -28,18 +28,6 @@ pub const MESH_COLLISION_STATIC_MESH_VERSION: u16 = 127;
 /// A `UBOOL`, as stored: 4 bytes.
 pub type Bool = u32;
 
-/// Implements [`Serialize`] for a struct by serializing its fields in order.
-macro_rules! fields {
-    ($t:ty { $($field:ident),* }) => {
-        impl Serialize for $t {
-            fn serialize(&mut self, ar: &mut dyn Archive) -> Result<()> {
-                $(self.$field.serialize(ar)?;)*
-                Ok(())
-            }
-        }
-    };
-}
-
 /// A `TArray`, serialized as the engine does.
 impl<T: Serialize> Serialize for Vec<T> {
     fn serialize(&mut self, ar: &mut dyn Archive) -> Result<()> {

@@ -1,6 +1,6 @@
-//! Skeletal meshes and their animations in the details pane, as tabs: a
-//! mesh's summary, skeleton and attachment tags; an animation's summary,
-//! sequences and bones; and either's properties.
+//! Native data shown as tabs in the details pane: a skeletal mesh's
+//! summary, skeleton and attachment tags; an animation's summary, sequences
+//! and bones; a model's (BSP's) summary; and their properties.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -11,7 +11,7 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::Line;
 use ratatui::widgets::{Paragraph, Tabs};
 use usagi_runtime::usagi_pkg::{
-    MeshAnimation, MeshBone, ObjectRef, Package, Quat, Scope, SkeletalMesh,
+    MeshAnimation, MeshBone, Model, ObjectRef, Package, Quat, Scope, SkeletalMesh,
 };
 
 use crate::data::Data;
@@ -525,4 +525,70 @@ fn sequence_rows(package: &Package, animation: &MeshAnimation, open: &HashSet<St
         }
     }
     rows
+}
+
+/// A model's (a brush's or a level's BSP) details: Summary and Properties.
+pub fn model(data: &Data, scope: &Scope, filter: Filter) -> Result<Tabbed, String> {
+    let model: Model = read(scope)?;
+    let package = Arc::clone(&scope.package);
+    let about = format!(
+        "{}, {}, {}",
+        count(model.nodes.len(), "node", "nodes"),
+        count(model.surfs.len(), "surface", "surfaces"),
+        count(model.zones.len(), "zone", "zones"),
+    );
+    let summary: Build = Box::new(move |_| {
+        let number = |label: &str, n: usize| Row::new(0, label, n.to_string());
+        let yes = |b: u32| if b != 0 { "yes" } else { "no" }.to_string();
+        let primitive = &model.primitive;
+        let bounds = &primitive.bounding_box;
+        let sphere = &primitive.bounding_sphere;
+        vec![
+            number("Nodes", model.nodes.len()),
+            number("Surfaces", model.surfs.len()),
+            number("Vertices", model.verts.len()),
+            number("Points", model.points.len()),
+            number("Vectors", model.vectors.len()),
+            number("SharedSides", model.num_shared_sides.max(0) as usize),
+            number("Zones", model.zones.len()),
+            number("Leaves", model.leaves.len()),
+            number("LeafHulls", model.leaf_hulls.len()),
+            number("Bounds", model.bounds.len()),
+            number("Lights", model.lights.len()),
+            number("Sections", model.sections.len()),
+            number("LightMaps", model.light_maps.len()),
+            number("LightMapTextures", model.light_map_textures.len()),
+            Row::new(
+                0,
+                "BoundingBox",
+                format!("{} – {}", position(bounds.min), position(bounds.max)),
+            ),
+            Row::new(
+                0,
+                "BoundingSphere",
+                match sphere.radius {
+                    Some(radius) => format!("{} radius {:.1}", position(sphere.center), radius),
+                    None => position(sphere.center),
+                },
+            ),
+            Row::new(0, "RootOutside", yes(model.root_outside)),
+            Row::new(0, "Linked", yes(model.linked)),
+            reference(&package, 0, "Polys", model.polys),
+        ]
+    });
+    Ok(Tabbed {
+        title: scope.package.reference(ObjectRef::Export(scope.export)),
+        about,
+        tabs: vec![
+            (
+                "Summary",
+                Tab::List(FoldList::new(summary, []).with_name_width(20)),
+            ),
+            (
+                "Properties",
+                Tab::Properties(Box::new(Details::properties(data, scope.clone(), filter))),
+            ),
+        ],
+        tab: 0,
+    })
 }

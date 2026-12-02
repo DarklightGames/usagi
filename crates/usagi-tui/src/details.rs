@@ -119,6 +119,8 @@ impl Details {
             Some(meshes::skeletal_mesh(data, &scope, filter))
         } else if class.eq_ignore_ascii_case("Engine.MeshAnimation") {
             Some(meshes::mesh_animation(data, &scope, filter))
+        } else if class.eq_ignore_ascii_case("Engine.Model") {
+            Some(meshes::model(data, &scope, filter))
         } else {
             None
         };

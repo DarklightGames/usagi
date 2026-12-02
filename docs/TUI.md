@@ -132,6 +132,12 @@ A skeletal mesh (`Engine.SkeletalMesh`) and an animation
 as a mesh's skeleton is shown.
 - Either's **Properties**: its properties, as any object's.
 
+A model (`Engine.Model`, a brush's or a level's BSP) shows a **Summary**:
+how many nodes, surfaces, vertices, points, vectors, shared sides, zones,
+leaves, leaf hulls, bounds, lights, render sections, light maps and light
+map textures it has, its bounding box and sphere, `RootOutside` and
+`Linked`, and its `Polys` (Enter goes to them); then its **Properties**.
+
 The lists fold, follow references and find as a `Polys` object's do.
 
 ### Previews
