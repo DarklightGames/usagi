@@ -76,7 +76,8 @@ row. The rows inside a property have no `own`/`default` of their own:
 they're the property's, apart from a static array's elements, which each
 have their own. The footer gives the selected row's type.
 
-`a` cycles through which properties are shown: **editable** (as UnrealEd's
+`a` cycles through which properties are shown (and the choice stays for
+the next object or class selected, in each tab): **editable** (as UnrealEd's
 property window: `var()` properties, without the class's hidden
 categories), **set** (its own tags only) and **all**. `t` shows the object
 as T3D instead (`Begin Object` with what differs from its class, or a

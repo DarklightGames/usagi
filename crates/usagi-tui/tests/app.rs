@@ -449,3 +449,22 @@ fn opening_arrays_in_the_properties() {
     run.press(KeyCode::Enter);
     assert!(!run.shows("[2]"));
 }
+
+#[test]
+fn the_property_filter_stays_from_one_object_to_the_next() {
+    let mut run = Run::new();
+    run.press(KeyCode::Down)
+        .press(KeyCode::Down)
+        .press(KeyCode::Enter)
+        .find("Lamp")
+        .press(KeyCode::Tab)
+        .press(KeyCode::Char('a'));
+    assert!(run.shows("showing set properties"));
+    // Another object, and a group in between.
+    run.press(KeyCode::BackTab).find("Walls").find("Brick");
+    assert!(run.shows("Material'Engine.Walls.Brick'"));
+    assert!(run.shows("showing set properties"));
+    // Each tab keeps its own.
+    run.press(KeyCode::Char('2')).find("Light");
+    assert!(run.shows("showing editable properties"));
+}

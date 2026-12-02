@@ -11,6 +11,7 @@ use usagi_runtime::usagi_pkg::{ObjectRef, Package, Scope, package_name};
 
 use crate::data::{Data, class_path, find_export};
 use crate::details::{Action, Details};
+use crate::model::Filter;
 use crate::tree::Tree;
 use crate::ui::{draw_tree, pane, titled};
 
@@ -47,6 +48,9 @@ pub struct PackagesTab {
     pub focus: Pane,
     /// The node whose details are showing.
     shown: Option<usize>,
+    /// Which properties objects' details show, kept from one object to the
+    /// next.
+    property_filter: Filter,
 }
 
 /// What a kind of package is called, by its extension.
@@ -98,6 +102,7 @@ impl PackagesTab {
             ),
             focus: Pane::List,
             shown: None,
+            property_filter: Filter::default(),
         }
     }
 
@@ -131,6 +136,9 @@ impl PackagesTab {
             return;
         }
         self.shown = node;
+        if let Some(filter) = self.details.property_filter() {
+            self.property_filter = filter;
+        }
         self.details = match node.map(|n| self.tree.node(n).data) {
             Some(Item::Export(export)) => Details::object(
                 data,
@@ -138,6 +146,7 @@ impl PackagesTab {
                     package: Arc::clone(package),
                     export,
                 },
+                self.property_filter,
             ),
             _ => Details::package(
                 Arc::clone(package),

@@ -8,6 +8,7 @@ use usagi_runtime::ClassIndex;
 
 use crate::data::Data;
 use crate::details::{Action, Details};
+use crate::model::Filter;
 use crate::tree::Tree;
 use crate::ui::{draw_tree, pane, titled};
 
@@ -27,6 +28,9 @@ pub struct ClassesTab {
     /// How many classes couldn't be read.
     errors: usize,
     shown: Option<usize>,
+    /// Which properties classes' details show, kept from one class to the
+    /// next.
+    property_filter: Filter,
 }
 
 impl Default for ClassesTab {
@@ -38,6 +42,7 @@ impl Default for ClassesTab {
             built: false,
             errors: 0,
             shown: None,
+            property_filter: Filter::default(),
         }
     }
 }
@@ -61,10 +66,13 @@ impl ClassesTab {
             return;
         }
         self.shown = node;
+        if let Some(filter) = self.details.property_filter() {
+            self.property_filter = filter;
+        }
         let Some(node) = node else { return };
         let path = &data.index().classes()[self.tree.node(node).data].path;
         self.details = match data.classes.find_class(path) {
-            Some(scope) => Details::object(data, scope),
+            Some(scope) => Details::object(data, scope, self.property_filter),
             None => Details::Empty(format!("{} can't be found", path)),
         };
     }

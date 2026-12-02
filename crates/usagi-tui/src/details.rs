@@ -86,7 +86,17 @@ impl Details {
         }))
     }
 
-    pub fn object(data: &Data, scope: Scope) -> Details {
+    /// Which properties the table shows, if it's an object's or class's.
+    pub fn property_filter(&self) -> Option<Filter> {
+        match self {
+            Details::Object(o) => Some(o.filter),
+            _ => None,
+        }
+    }
+
+    /// An object's or class's details, showing the properties `filter`
+    /// chooses.
+    pub fn object(data: &Data, scope: Scope, filter: Filter) -> Details {
         if class_path(&scope.package, scope.export).eq_ignore_ascii_case("Core.TextBuffer") {
             return match TextDetails::new(&scope) {
                 Ok(text) => Details::Text(Box::new(text)),
@@ -112,7 +122,7 @@ impl Details {
             fallback,
             lines: Vec::new(),
             open: HashSet::new(),
-            filter: Filter::default(),
+            filter,
             t3d: false,
             state: TableState::default(),
             t3d_scroll: 0,
