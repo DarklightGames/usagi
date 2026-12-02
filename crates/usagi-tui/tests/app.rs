@@ -203,8 +203,9 @@ fn following_a_reference_and_back() {
         .press(KeyCode::Enter)
         .find("Lamp")
         .press(KeyCode::Tab)
-        .find("Skin")
-        .press(KeyCode::Enter);
+        .find("Skin");
+    assert!(run.shows("Enter: go to Material'Engine.Walls.Brick'"));
+    run.press(KeyCode::Enter);
     let screen = run.screen();
     assert!(
         screen.contains("Material'Engine.Walls.Brick'"),

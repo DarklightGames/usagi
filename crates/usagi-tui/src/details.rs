@@ -613,8 +613,8 @@ impl ObjectDetails {
         } else {
             lines.push(TextLine::from(about));
         }
-        if row.value.as_ref().and_then(model::reference).is_some() {
-            lines.push(TextLine::styled("Enter: go to it", DIM));
+        if let Some(usagi_runtime::Value::Object(Some(object))) = &row.value {
+            lines.push(TextLine::styled(format!("Enter: go to {}", object), DIM));
         }
         frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), area);
     }
