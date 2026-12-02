@@ -954,6 +954,53 @@ twice: spheres, boxes, spheres, cylinders; the engine keeps the second.
 All 6,418 in Red Orchestra's folder and 2,341 in Killing Floor's read to
 the end of their data; nearly all their shapes are convex hulls.
 
+### Static meshes (`Engine.StaticMesh`)
+
+`UStaticMesh::Serialize` (`Engine/Src/UnStaticMesh.cpp`; the types in
+`Engine/Inc/UnStaticMesh.h` and `UnkDOP.h`). usagi reads static meshes from
+version 126; before it, their collision and vertices are in older forms.
+After the tagged properties (a static mesh's are declared in C++, by
+`UStaticMesh::StaticConstructor`, so no package declares them: its
+`Materials`, an array of structs of `Material` and `EnableCollision`, are
+read by their tags alone) and `UPrimitive`'s bounds:
+
+| Field | Type |
+|---|---|
+| `Sections` | `FStaticMeshSection`: `IsStrip` (`UBOOL`), then `FirstIndex`, `MinVertexIndex`, `MaxVertexIndex`, `NumTriangles`, `NumPrimitives` (`WORD`s); an empty one's vertex indices are `INDEX_NONE`, as a `WORD` |
+| `BoundingBox` | `FBox` |
+| `VertexStream` | `FStaticMeshVertex`es (a position and a normal), then an `INT` revision |
+| `ColorStream`, `AlphaStream` | `FColor`s, then an `INT` revision |
+| `UVStreams` | `FStaticMeshUVStream`s: U, V floats, then `CoordinateIndex` and `Revision` (`INT`s) |
+| `IndexBuffer`, `WireframeIndexBuffer` | `FRawIndexBuffer`s |
+| `CollisionModel` | object |
+| `kDOPTree` | `Nodes` (`FkDOPNode`: three minimum and three maximum floats, `bIsLeaf` (`UBOOL`), then two `WORD`s: a leaf's triangle count and start, or another's children), `Triangles` (`FkDOPCollisionTriangle`: three vertex `WORD`s and a material `WORD`) |
+| `RawTriangles` | a lazy array of `FStaticMeshTriangle`: three vertices, `NumUVs` (`INT`, at most 8, as `UVs` is `[3][8]`), for each UV channel each vertex's U, V; three `FColor`s, `MaterialIndex` (`INT`), `SmoothingMask` (`DWORD`) |
+| `InternalVersion` | `INT` |
+| by licensee | licensee version `0x16`: a float, `SmoothingThreshold`; later ones: `MaxSmoothingAngles`, floats; earlier ones: nothing |
+| `KPhysicsProps` | object (from version 100) |
+| `AuthenticationKey` | `DWORD` (from version 120) |
+
+UT2004, Red Orchestra and Killing Floor are licensee 29.
+
+A placed static mesh's lighting, `UStaticMeshInstance` (from version 112),
+is its baked vertex colours (`FRawColorStream`) and `Lights`
+(`FStaticMeshLightInfo`: the light, `VisibilityBits` (bytes, a bit for each
+vertex it reaches) and `Applied` (`UBOOL`)).
+
+A convex volume, `UConvexVolume`, is `UPrimitive`'s bounds, `Faces`
+(`FConvexVolumeFace`: an `FPlane` and its vertices), `Edges`
+(`FConvexVolumeEdge`: two face and two vertex `INT`s) and a `BoundingBox`.
+
+A vertex-animated mesh, `UVertMesh`, is `ULodMesh`'s data (see skeletal
+meshes), then `VertexStream` (`FAnimMeshVertex`es and an `INT` revision),
+`AnimVerts` (packed `DWORD`s), `FrameKeys` (floats), `AnimSeqs` (see
+animations), `AnimNormals` (packed `DWORD`s), `FrameVerts` and `AnimFrames`
+(`INT`s), `BoundingBoxes` and `BoundingSpheres`.
+
+All of Red Orchestra's 19,618 static meshes, 2,516,481 instances and 2,225
+convex volumes, and Killing Floor's 4,971, 115,076 and 200 and its 3
+vertex-animated meshes, read to the end of their data.
+
 ## Compressed packages (`.uz2`)
 
 Packages for redirect downloads are compressed with `ucc compress` into

@@ -17,10 +17,12 @@ use tempfile::TempDir;
 use usagi_pkg::archive::FString;
 use usagi_pkg::archive::{LazyArray, NameRef, Saver, Serialize};
 use usagi_pkg::{
-    AnimNotify, AnimSeq, BoneShape, BspNode, BspSurf, ImpostorProps, JointPos, KAggregateGeom,
-    KBox, KConvex, KMeshProps, LodMesh, Matrix, MeshAnimation, MeshBone, MeshCollision, Model,
+    AnimNotify, AnimSeq, BoneShape, BspNode, BspSurf, ColorStream, ConvexVolume, ConvexVolumeEdge,
+    ConvexVolumeFace, ImpostorProps, JointPos, KAggregateGeom, KBox, KConvex, KDopNode, KDopTree,
+    KDopTriangle, KMeshProps, LodMesh, Matrix, MeshAnimation, MeshBone, MeshCollision, Model,
     MotionChunk, NamedBone, ObjectRef, Poly, Polys, Primitive, PropertyKind, Quat, SkeletalMesh,
-    Sphere, StaticLodModel, TextBuffer, Vector, ZoneProperties,
+    Sphere, StaticLodModel, StaticMesh, StaticMeshInstance, StaticMeshLightInfo, StaticMeshSection,
+    StaticMeshVertex, StaticMeshVertexStream, TextBuffer, Vector, VertMesh, ZoneProperties,
 };
 use usagi_runtime::{CPF_EDIT, Game};
 use usagi_tui::{App, Data, Tab};
@@ -166,6 +168,133 @@ fn game(root: &Path) {
         ..KMeshProps::default()
     };
     b.set_data(karma, [vec![0], b.saved(karma_data)].concat());
+    // A static mesh with two sections, and a `Materials` tag as the engine
+    // stores it: an array of structs, each with its material and whether
+    // it collides.
+    let static_mesh_class = b.import("Engine", "Class", engine, "StaticMesh");
+    let static_mesh = b.export(static_mesh_class, 0, "Crate");
+    let mut element = b.simple("Material", OBJECT, &index(brick));
+    element.extend(b.prop("EnableCollision", BOOL | 0x80, None, None, &[], 0));
+    element.push(0);
+    let mut materials = index(2);
+    materials.extend(element.clone());
+    materials.extend(element);
+    let mut tags = b.simple("Materials", ARRAY, &materials);
+    tags.push(0);
+    let section = |first: u16, triangles: u16| StaticMeshSection {
+        first_index: first,
+        min_vertex_index: 0,
+        max_vertex_index: 7,
+        num_triangles: triangles,
+        num_primitives: triangles,
+        is_strip: 0,
+    };
+    let static_mesh_data = StaticMesh {
+        primitive: Primitive {
+            bounding_sphere: Sphere {
+                radius: Some(16.0),
+                ..Sphere::default()
+            },
+            ..Primitive::default()
+        },
+        sections: vec![section(0, 10), section(30, 2)],
+        vertex_stream: StaticMeshVertexStream {
+            vertices: vec![StaticMeshVertex::default(); 8],
+            revision: 1,
+        },
+        kdop_tree: KDopTree {
+            nodes: vec![KDopNode::default(); 3],
+            triangles: vec![KDopTriangle::default(); 12],
+        },
+        max_smoothing_angles: Some(vec![45.0]),
+        k_physics_props: ob(karma),
+        ..StaticMesh::default()
+    };
+    // Its raw triangles' lazy array holds where it ends in the file, so
+    // it's written again once every export is in (see the end).
+    b.set_data(
+        static_mesh,
+        [tags.clone(), b.saved(static_mesh_data.clone())].concat(),
+    );
+    // An instance of it, lit by `Lamp`.
+    let instance_class = b.import("Engine", "Class", engine, "StaticMeshInstance");
+    let instance = b.export(instance_class, 0, "CrateInstance");
+    let instance_data = StaticMeshInstance {
+        color_stream: ColorStream {
+            colors: vec![usagi_pkg::Color::default(); 8],
+            revision: 1,
+        },
+        lights: vec![StaticMeshLightInfo {
+            light: ob(lamp),
+            visibility_bits: vec![0b0000_0111],
+            applied: 1,
+        }],
+    };
+    b.set_data(instance, [vec![0], b.saved(instance_data)].concat());
+    // A convex volume: one triangular face.
+    let volume_class = b.import("Engine", "Class", engine, "ConvexVolume");
+    let volume = b.export(volume_class, 0, "Wedge");
+    let volume_data = ConvexVolume {
+        primitive: Primitive {
+            bounding_sphere: Sphere {
+                radius: Some(1.0),
+                ..Sphere::default()
+            },
+            ..Primitive::default()
+        },
+        faces: vec![ConvexVolumeFace {
+            plane: usagi_pkg::Plane {
+                normal: Vector {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 1.0,
+                },
+                w: 0.0,
+            },
+            vertices: vec![
+                Vector {
+                    x: 8.0,
+                    y: 0.0,
+                    z: 0.0,
+                };
+                3
+            ],
+        }],
+        edges: vec![ConvexVolumeEdge::default(); 3],
+        ..ConvexVolume::default()
+    };
+    b.set_data(volume, [vec![0], b.saved(volume_data)].concat());
+    // A vertex-animated mesh with a sequence.
+    let vert_class = b.import("Engine", "Class", engine, "VertMesh");
+    let vert = b.export(vert_class, 0, "Flag");
+    let vert_data = VertMesh {
+        lod_mesh: LodMesh {
+            internal_version: 4,
+            impostor: Some((0, ImpostorProps::default())),
+            skin_tesselation_factor: Some(0.0),
+            primitive: Primitive {
+                bounding_sphere: Sphere {
+                    radius: Some(1.0),
+                    ..Sphere::default()
+                },
+                ..Primitive::default()
+            },
+            ..LodMesh::default()
+        },
+        frame_verts: 40,
+        anim_frames: 12,
+        sequences: vec![AnimSeq {
+            bookmark: Some(0.0),
+            name: NameRef(b.name("Wave")),
+            groups: Vec::new(),
+            start_frame: 0,
+            num_frames: 12,
+            notifies: Vec::new(),
+            rate: 24.0,
+        }],
+        ..VertMesh::default()
+    };
+    b.set_data(vert, [vec![0], b.saved(vert_data)].concat());
     // A model: the brush whose polygons are `Polys0`.
     let model_class = b.import("Engine", "Class", engine, "Model");
     let model = b.export(model_class, 0, "Model0");
@@ -296,6 +425,16 @@ fn game(root: &Path) {
     let mut again = mesh_data;
     again.serialize(&mut saver).unwrap();
     b.set_data(mesh, [vec![0], saver.into_bytes()].concat());
+    // The static mesh again, now that where its data goes is known.
+    let laid_out = usagi_pkg::Package::from_bytes(&b.bytes()).unwrap();
+    let offset = laid_out.exports()[static_mesh as usize - 1]
+        .serial_offset
+        .unwrap() as usize
+        + tags.len();
+    let mut saver = Saver::new(128, 29).at(offset);
+    let mut again = static_mesh_data;
+    again.serialize(&mut saver).unwrap();
+    b.set_data(static_mesh, [tags, saver.into_bytes()].concat());
     b.write(&system, "Engine.u");
 }
 
@@ -367,7 +506,7 @@ fn browsing_a_package() {
         .press(KeyCode::Down)
         .press(KeyCode::Enter);
     let screen = run.screen();
-    assert!(screen.contains("Engine (17 objects)"), "{}", screen);
+    assert!(screen.contains("Engine (21 objects)"), "{}", screen);
     assert!(screen.contains("Package'Engine'"));
     assert!(screen.contains("Light  Class"));
     // An object: its class's defaults, and its own values.
@@ -506,7 +645,7 @@ fn filtering_each_pane_on_its_own() {
         .press(KeyCode::Enter);
     let screen = run.screen();
     assert!(
-        screen.contains("Engine (17 objects) [filter: material]"),
+        screen.contains("Engine (21 objects) [filter: material]"),
         "{}",
         screen
     );
@@ -839,4 +978,92 @@ fn karma_properties() {
     );
     run.find("Convex").press(KeyCode::Right);
     assert!(run.shows("(1.0, 2.0, 3.0)"));
+}
+
+#[test]
+fn a_static_mesh() {
+    let mut run = Run::new();
+    run.press(KeyCode::Down)
+        .press(KeyCode::Down)
+        .press(KeyCode::Enter)
+        .find("Crate");
+    let screen = run.screen();
+    assert!(screen.contains("StaticMesh'Engine.Crate'"), "{}", screen);
+    assert!(
+        screen.contains("8 vertices, 12 triangles, 2 sections"),
+        "{}",
+        screen
+    );
+    assert!(screen.contains("Summary │ Sections │ Collision │ Properties"));
+    assert!(screen.contains("Smoothing angles 45"));
+    // Sections, with their materials from the `Materials` tag.
+    run.press(KeyCode::Tab).press(KeyCode::Char(']'));
+    let screen = run.screen();
+    assert!(
+        screen.contains("10 triangles  Material'Engine.Walls.Brick'"),
+        "{}",
+        screen
+    );
+    run.press(KeyCode::Right);
+    let screen = run.screen();
+    let collision = screen
+        .lines()
+        .find(|l| l.contains("EnableCollision"))
+        .unwrap();
+    assert!(collision.contains("yes"), "{}", collision);
+    assert!(screen.contains("0 – 7"));
+    // Collision, and Enter on its Karma properties.
+    run.press(KeyCode::Char(']'));
+    assert!(run.shows("3 nodes (0 leaves), 12 triangles"));
+    run.find("KPhysicsProps").press(KeyCode::Enter);
+    assert!(run.shows("KMeshProps'Engine.SoldierKarma'"));
+}
+
+#[test]
+fn a_static_mesh_instance() {
+    let mut run = Run::new();
+    run.press(KeyCode::Down)
+        .press(KeyCode::Down)
+        .press(KeyCode::Enter)
+        .find("CrateInstance");
+    let screen = run.screen();
+    assert!(screen.contains("8 colours, 1 light"), "{}", screen);
+    run.press(KeyCode::Tab).find("Lights").press(KeyCode::Right);
+    let screen = run.screen();
+    let light = screen
+        .lines()
+        .find(|l| l.contains("Light'Engine.Lamp'"))
+        .unwrap();
+    assert!(light.contains("3 vertices reached, applied"), "{}", light);
+}
+
+#[test]
+fn a_convex_volume() {
+    let mut run = Run::new();
+    run.press(KeyCode::Down)
+        .press(KeyCode::Down)
+        .press(KeyCode::Enter)
+        .find("Wedge");
+    let screen = run.screen();
+    assert!(screen.contains("1 face, 3 edges"), "{}", screen);
+    assert!(screen.contains("3 vertices, normal (0.000, 0.000, 1.000)"));
+    run.press(KeyCode::Tab).find("[0]").press(KeyCode::Right);
+    assert!(run.shows("(8.0, 0.0, 0.0)"));
+}
+
+#[test]
+fn a_vert_mesh() {
+    let mut run = Run::new();
+    run.press(KeyCode::Down)
+        .press(KeyCode::Down)
+        .press(KeyCode::Enter)
+        .find("Flag");
+    let screen = run.screen();
+    assert!(
+        screen.contains("40 vertices, 12 frames, 1 sequence"),
+        "{}",
+        screen
+    );
+    run.press(KeyCode::Tab).press(KeyCode::Char(']'));
+    assert!(run.shows("12 frames, 24 fps, 0.50 s"));
 }

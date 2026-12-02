@@ -1,7 +1,9 @@
 //! Native data shown as tabs in the details pane: a skeletal mesh's
 //! summary, skeleton and attachment tags; an animation's summary, sequences
 //! and bones; a model's (BSP's) summary; Karma properties' mass and
-//! shapes; and their properties.
+//! shapes; a static mesh's summary, sections and collision; a static mesh
+//! instance's lighting; a convex volume's faces; a vertex-animated mesh's
+//! summary and sequences; and their properties.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -12,7 +14,8 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::Line;
 use ratatui::widgets::{Paragraph, Tabs};
 use usagi_runtime::usagi_pkg::{
-    KMeshProps, MeshAnimation, MeshBone, Model, ObjectRef, Package, Quat, Scope, SkeletalMesh,
+    AnimSeq, ConvexVolume, KMeshProps, MeshAnimation, MeshBone, Model, ObjectRef, Package, Quat,
+    Scope, SkeletalMesh, StaticMesh, StaticMeshInstance, VertMesh,
 };
 
 use crate::data::Data;
@@ -433,7 +436,7 @@ pub fn mesh_animation(data: &Data, scope: &Scope, filter: Filter) -> Result<Tabb
     };
     let sequences: Build = {
         let (package, animation) = (Arc::clone(&package), Arc::clone(&animation));
-        Box::new(move |open| sequence_rows(&package, &animation, open))
+        Box::new(move |open| sequence_rows(&package, &animation.sequences, open))
     };
     let bones: Build = {
         let (package, animation) = (Arc::clone(&package), Arc::clone(&animation));
@@ -470,9 +473,9 @@ pub fn mesh_animation(data: &Data, scope: &Scope, filter: Filter) -> Result<Tabb
 
 /// The sequences, in stored order; an open one shows its fields and its
 /// notifies.
-fn sequence_rows(package: &Package, animation: &MeshAnimation, open: &HashSet<String>) -> Vec<Row> {
+fn sequence_rows(package: &Package, sequences: &[AnimSeq], open: &HashSet<String>) -> Vec<Row> {
     let mut rows = Vec::new();
-    for (i, sequence) in animation.sequences.iter().enumerate() {
+    for (i, sequence) in sequences.iter().enumerate() {
         let id = format!("s{}", i);
         let length = if sequence.rate > 0.0 {
             sequence.num_frames as f32 / sequence.rate
@@ -706,6 +709,407 @@ pub fn karma(data: &Data, scope: &Scope, filter: Filter) -> Result<Tabbed, Strin
         tabs: vec![
             ("Summary", Tab::List(FoldList::new(summary, []))),
             ("Shapes", Tab::List(FoldList::new(shape_rows, []))),
+            (
+                "Properties",
+                Tab::Properties(Box::new(Details::properties(data, scope.clone(), filter))),
+            ),
+        ],
+        tab: 0,
+    })
+}
+
+/// `yes` or `no`.
+fn yes(b: bool) -> String {
+    if b { "yes" } else { "no" }.to_string()
+}
+
+/// A bounding sphere as text: its centre, and its radius if it has one.
+fn sphere_text(sphere: &usagi_runtime::usagi_pkg::Sphere) -> String {
+    match sphere.radius {
+        Some(radius) => format!("{} radius {:.1}", position(sphere.center), radius),
+        None => position(sphere.center),
+    }
+}
+
+/// A static mesh's material, as its section shows it: the material's
+/// reference and path, and whether the section collides.
+#[derive(Debug, Clone, Default)]
+struct SectionMaterial {
+    reference: Option<(String, Option<String>)>,
+    collides: Option<bool>,
+}
+
+/// A static mesh's materials, by section, from its `Materials` tag: an
+/// array of structs, each with a `Material` and `EnableCollision`. The
+/// engine declares these properties in C++ (`UStaticMesh::StaticConstructor`),
+/// so they're in no package; their tags are read as they're stored.
+fn static_mesh_materials(scope: &Scope) -> Vec<SectionMaterial> {
+    use usagi_runtime::usagi_pkg::Value;
+    let package = &scope.package;
+    let Ok(tags) = package.properties(scope.export) else {
+        return Vec::new();
+    };
+    let Some(materials) = tags
+        .flatten()
+        .find(|t| t.name.eq_ignore_ascii_case("Materials"))
+    else {
+        return Vec::new();
+    };
+    let Value::StructArray(elements) = materials.value else {
+        return Vec::new();
+    };
+    elements
+        .iter()
+        .map(|members| {
+            let member = |name: &str| members.iter().find(|m| m.name.eq_ignore_ascii_case(name));
+            SectionMaterial {
+                reference: member("Material").and_then(|m| match m.value {
+                    Value::Object(object) => {
+                        Some((package.reference(object), package.full_path(object)))
+                    }
+                    _ => None,
+                }),
+                collides: member("EnableCollision").and_then(|m| match m.value {
+                    Value::Bool(b) => Some(b),
+                    _ => None,
+                }),
+            }
+        })
+        .collect()
+}
+
+/// A static mesh's details: Summary, Sections, Collision and Properties.
+pub fn static_mesh(data: &Data, scope: &Scope, filter: Filter) -> Result<Tabbed, String> {
+    let mesh: StaticMesh = read(scope)?;
+    let package = Arc::clone(&scope.package);
+    let mesh = Arc::new(mesh);
+    let materials = Arc::new(static_mesh_materials(scope));
+    let triangles: usize = mesh
+        .sections
+        .iter()
+        .map(|s| usize::from(s.num_triangles))
+        .sum();
+    let about = format!(
+        "{}, {}, {}",
+        count(mesh.vertex_stream.vertices.len(), "vertex", "vertices"),
+        count(triangles, "triangle", "triangles"),
+        count(mesh.sections.len(), "section", "sections"),
+    );
+    let summary: Build = {
+        let mesh = Arc::clone(&mesh);
+        Box::new(move |_| {
+            let bounds = &mesh.bounding_box;
+            let mut rows = vec![
+                Row::new(0, "Vertices", mesh.vertex_stream.vertices.len().to_string()),
+                Row::new(0, "Triangles", triangles.to_string()),
+                Row::new(0, "Sections", mesh.sections.len().to_string()),
+                Row::new(0, "UV channels", mesh.uv_streams.len().to_string()),
+                Row::new(
+                    0,
+                    "Vertex colours",
+                    yes(!mesh.color_stream.colors.is_empty()),
+                ),
+                Row::new(0, "Vertex alpha", yes(!mesh.alpha_stream.colors.is_empty())),
+                Row::new(
+                    0,
+                    "Raw triangles",
+                    mesh.raw_triangles.items.len().to_string(),
+                ),
+                Row::new(
+                    0,
+                    "BoundingBox",
+                    format!("{} – {}", position(bounds.min), position(bounds.max)),
+                ),
+                Row::new(
+                    0,
+                    "BoundingSphere",
+                    sphere_text(&mesh.primitive.bounding_sphere),
+                ),
+            ];
+            if let Some(threshold) = mesh.smoothing_threshold {
+                rows.push(Row::new(0, "Smoothing", format!("threshold {}", threshold)));
+            }
+            if let Some(angles) = &mesh.max_smoothing_angles {
+                let angles: Vec<String> = angles.iter().map(|a| a.to_string()).collect();
+                rows.push(Row::new(
+                    0,
+                    "Smoothing angles",
+                    if angles.is_empty() {
+                        "none".to_string()
+                    } else {
+                        angles.join(", ")
+                    },
+                ));
+            }
+            rows.push(Row::new(0, "Version", mesh.internal_version.to_string()));
+            rows
+        })
+    };
+    let sections: Build = {
+        let mesh = Arc::clone(&mesh);
+        Box::new(move |open| {
+            let mut rows = Vec::new();
+            for (i, section) in mesh.sections.iter().enumerate() {
+                let id = format!("s{}", i);
+                let material = materials.get(i).cloned().unwrap_or_default();
+                let (text, path) = material
+                    .reference
+                    .unwrap_or_else(|| ("None".to_string(), None));
+                rows.push(
+                    Row::new(
+                        0,
+                        format!("[{}]", i),
+                        format!(
+                            "{}  {}",
+                            count(usize::from(section.num_triangles), "triangle", "triangles"),
+                            text
+                        ),
+                    )
+                    .folding(id.clone()),
+                );
+                if !open.contains(&id) {
+                    continue;
+                }
+                rows.push(Row::new(1, "Material", text).refers(path));
+                rows.push(Row::new(1, "Triangles", section.num_triangles.to_string()));
+                rows.push(Row::new(
+                    1,
+                    "Primitives",
+                    section.num_primitives.to_string(),
+                ));
+                rows.push(Row::new(1, "FirstIndex", section.first_index.to_string()));
+                // An empty section's are `INDEX_NONE`, as a `WORD`.
+                let range = if section.min_vertex_index == u16::MAX {
+                    "none".to_string()
+                } else {
+                    format!(
+                        "{} – {}",
+                        section.min_vertex_index, section.max_vertex_index
+                    )
+                };
+                rows.push(Row::new(1, "Vertices", range));
+                rows.push(Row::new(1, "Strip", yes(section.is_strip != 0)));
+                if let Some(collides) = material.collides {
+                    rows.push(Row::new(1, "EnableCollision", yes(collides)));
+                }
+            }
+            if rows.is_empty() {
+                rows.push(Row::new(0, "(none)", ""));
+            }
+            rows
+        })
+    };
+    let collision: Build = {
+        let (package, mesh) = (Arc::clone(&package), Arc::clone(&mesh));
+        Box::new(move |_| {
+            let leaves = mesh
+                .kdop_tree
+                .nodes
+                .iter()
+                .filter(|n| n.is_leaf != 0)
+                .count();
+            vec![
+                reference(&package, 0, "CollisionModel", mesh.collision_model),
+                Row::new(
+                    0,
+                    "kDOP tree",
+                    format!(
+                        "{} ({} leaves), {}",
+                        count(mesh.kdop_tree.nodes.len(), "node", "nodes"),
+                        leaves,
+                        count(mesh.kdop_tree.triangles.len(), "triangle", "triangles")
+                    ),
+                ),
+                reference(&package, 0, "KPhysicsProps", mesh.k_physics_props),
+            ]
+        })
+    };
+    Ok(Tabbed {
+        title: package.reference(ObjectRef::Export(scope.export)),
+        about,
+        tabs: vec![
+            ("Summary", Tab::List(FoldList::new(summary, []))),
+            (
+                "Sections",
+                Tab::List(FoldList::new(sections, []).with_name_width(22)),
+            ),
+            ("Collision", Tab::List(FoldList::new(collision, []))),
+            (
+                "Properties",
+                Tab::Properties(Box::new(Details::properties(data, scope.clone(), filter))),
+            ),
+        ],
+        tab: 0,
+    })
+}
+
+/// A static mesh instance's details: Summary (its baked colours and the
+/// lights on it) and Properties.
+pub fn static_mesh_instance(data: &Data, scope: &Scope, filter: Filter) -> Result<Tabbed, String> {
+    let instance: StaticMeshInstance = read(scope)?;
+    let package = Arc::clone(&scope.package);
+    let about = format!(
+        "{}, {}",
+        count(instance.color_stream.colors.len(), "colour", "colours"),
+        count(instance.lights.len(), "light", "lights"),
+    );
+    let summary: Build = Box::new(move |open| {
+        let mut rows = vec![
+            Row::new(0, "Colours", instance.color_stream.colors.len().to_string()),
+            Row::new(0, "Revision", instance.color_stream.revision.to_string()),
+        ];
+        let mut lights = Row::new(0, "Lights", instance.lights.len().to_string());
+        if !instance.lights.is_empty() {
+            lights = lights.folding("lights");
+        }
+        rows.push(lights);
+        if open.contains("lights") {
+            for light in &instance.lights {
+                // A vertex the light reaches is a set bit.
+                let reached: u32 = light.visibility_bits.iter().map(|b| b.count_ones()).sum();
+                let mut row = reference(&package, 1, "", light.light);
+                row.name = row.value.clone();
+                row.value = format!(
+                    "{} reached{}",
+                    count(reached as usize, "vertex", "vertices"),
+                    if light.applied != 0 { ", applied" } else { "" }
+                );
+                rows.push(row);
+            }
+        }
+        rows
+    });
+    Ok(Tabbed {
+        title: scope.package.reference(ObjectRef::Export(scope.export)),
+        about,
+        tabs: vec![
+            (
+                "Summary",
+                Tab::List(FoldList::new(summary, []).with_name_width(40)),
+            ),
+            (
+                "Properties",
+                Tab::Properties(Box::new(Details::properties(data, scope.clone(), filter))),
+            ),
+        ],
+        tab: 0,
+    })
+}
+
+/// A convex volume's details: Summary (its faces) and Properties.
+pub fn convex_volume(data: &Data, scope: &Scope, filter: Filter) -> Result<Tabbed, String> {
+    let volume: ConvexVolume = read(scope)?;
+    let vertices: usize = volume.faces.iter().map(|f| f.vertices.len()).sum();
+    let about = format!(
+        "{}, {}",
+        count(volume.faces.len(), "face", "faces"),
+        count(volume.edges.len(), "edge", "edges"),
+    );
+    let summary: Build = Box::new(move |open| {
+        let bounds = &volume.bounding_box;
+        let mut rows = vec![
+            Row::new(0, "Edges", volume.edges.len().to_string()),
+            Row::new(0, "Vertices", vertices.to_string()),
+            Row::new(
+                0,
+                "BoundingBox",
+                format!("{} – {}", position(bounds.min), position(bounds.max)),
+            ),
+            Row::new(0, "Faces", volume.faces.len().to_string()),
+        ];
+        for (i, face) in volume.faces.iter().enumerate() {
+            let id = format!("f{}", i);
+            rows.push(
+                Row::new(
+                    1,
+                    format!("[{}]", i),
+                    format!(
+                        "{}, normal {}",
+                        count(face.vertices.len(), "vertex", "vertices"),
+                        direction(face.plane.normal)
+                    ),
+                )
+                .folding(id.clone()),
+            );
+            if open.contains(&id) {
+                for (k, vertex) in face.vertices.iter().enumerate() {
+                    rows.push(Row::new(2, format!("[{}]", k), position(*vertex)));
+                }
+            }
+        }
+        rows
+    });
+    Ok(Tabbed {
+        title: scope.package.reference(ObjectRef::Export(scope.export)),
+        about,
+        tabs: vec![
+            ("Summary", Tab::List(FoldList::new(summary, []))),
+            (
+                "Properties",
+                Tab::Properties(Box::new(Details::properties(data, scope.clone(), filter))),
+            ),
+        ],
+        tab: 0,
+    })
+}
+
+/// A vertex-animated mesh's details: Summary, Sequences and Properties.
+pub fn vert_mesh(data: &Data, scope: &Scope, filter: Filter) -> Result<Tabbed, String> {
+    let mesh: VertMesh = read(scope)?;
+    let package = Arc::clone(&scope.package);
+    let mesh = Arc::new(mesh);
+    let about = format!(
+        "{}, {}, {}",
+        count(mesh.frame_verts.max(0) as usize, "vertex", "vertices"),
+        count(mesh.anim_frames.max(0) as usize, "frame", "frames"),
+        count(mesh.sequences.len(), "sequence", "sequences"),
+    );
+    let summary: Build = {
+        let (package, mesh) = (Arc::clone(&package), Arc::clone(&mesh));
+        Box::new(move |open| {
+            let lod = &mesh.lod_mesh;
+            let bounds = &lod.primitive.bounding_box;
+            let mut rows = vec![
+                Row::new(0, "Vertices", mesh.frame_verts.to_string()),
+                Row::new(0, "Frames", mesh.anim_frames.to_string()),
+                Row::new(0, "Faces", lod.faces.len().to_string()),
+                Row::new(0, "Wedges", lod.wedges.len().to_string()),
+                Row::new(0, "Sequences", mesh.sequences.len().to_string()),
+                Row::new(0, "Materials", lod.materials.len().to_string()).folding("materials"),
+            ];
+            if open.contains("materials") {
+                for (i, material) in lod.materials.iter().enumerate() {
+                    rows.push(reference(&package, 1, &format!("[{}]", i), *material));
+                }
+            }
+            rows.push(Row::new(
+                0,
+                "Bounds",
+                format!("{} – {}", position(bounds.min), position(bounds.max)),
+            ));
+            rows.push(Row::new(
+                0,
+                "Sphere",
+                sphere_text(&lod.primitive.bounding_sphere),
+            ));
+            rows.push(Row::new(0, "Scale", direction(lod.scale)));
+            rows.push(Row::new(0, "Origin", position(lod.origin)));
+            rows
+        })
+    };
+    let sequences: Build = {
+        let (package, mesh) = (Arc::clone(&package), Arc::clone(&mesh));
+        Box::new(move |open| sequence_rows(&package, &mesh.sequences, open))
+    };
+    Ok(Tabbed {
+        title: package.reference(ObjectRef::Export(scope.export)),
+        about,
+        tabs: vec![
+            ("Summary", Tab::List(FoldList::new(summary, []))),
+            (
+                "Sequences",
+                Tab::List(FoldList::new(sequences, []).with_name_width(28)),
+            ),
             (
                 "Properties",
                 Tab::Properties(Box::new(Details::properties(data, scope.clone(), filter))),

@@ -123,6 +123,14 @@ impl Details {
             Some(meshes::model(data, &scope, filter))
         } else if class.eq_ignore_ascii_case("Engine.KMeshProps") {
             Some(meshes::karma(data, &scope, filter))
+        } else if class.eq_ignore_ascii_case("Engine.StaticMesh") {
+            Some(meshes::static_mesh(data, &scope, filter))
+        } else if class.eq_ignore_ascii_case("Engine.StaticMeshInstance") {
+            Some(meshes::static_mesh_instance(data, &scope, filter))
+        } else if class.eq_ignore_ascii_case("Engine.ConvexVolume") {
+            Some(meshes::convex_volume(data, &scope, filter))
+        } else if class.eq_ignore_ascii_case("Engine.VertMesh") {
+            Some(meshes::vert_mesh(data, &scope, filter))
         } else {
             None
         };

@@ -51,6 +51,7 @@ mod pattern;
 mod properties;
 mod reader;
 pub mod script;
+mod static_mesh;
 mod summary;
 mod tables;
 pub mod uz2;
@@ -93,6 +94,13 @@ pub use packages::{Decl, Lookup, Packages, Scope, SearchPath, Type};
 pub use pattern::ObjectPattern;
 pub use properties::{
     Properties, Property, PropertyType, Reading, TAGGED_STRUCTS_LICENSEE_VERSION, Value,
+};
+pub use static_mesh::{
+    AnimMeshVertexStream, ColorStream, ConvexVolume, ConvexVolumeEdge, ConvexVolumeFace, KDopNode,
+    KDopTree, KDopTriangle, SMOOTHING_THRESHOLD_LICENSEE, STATIC_MESH_INSTANCE_MIN_VERSION,
+    STATIC_MESH_MAX_UVS, STATIC_MESH_MIN_VERSION, StaticMesh, StaticMeshInstance,
+    StaticMeshLightInfo, StaticMeshSection, StaticMeshTriangle, StaticMeshVertex,
+    StaticMeshVertexStream, UvStream, VertMesh,
 };
 pub use summary::{
     Generation, Guid, Heritage, PACKAGE_FILE_TAG, Summary, TRIPWIRE_PACKAGE_FILE_TAG,

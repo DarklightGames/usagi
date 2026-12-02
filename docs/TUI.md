@@ -138,6 +138,25 @@ leaves, leaf hulls, bounds, lights, render sections, light maps and light
 map textures it has, its bounding box and sphere, `RootOutside` and
 `Linked`, and its `Polys` (Enter goes to them); then its **Properties**.
 
+A static mesh (`Engine.StaticMesh`) shows a **Summary**: its vertices,
+triangles, sections, UV channels, whether it has vertex colours and alpha,
+its raw triangles, bounding box and sphere, smoothing and version;
+**Sections**: each one's triangles and material (from its `Materials`,
+whose properties the engine declares in C++, so they're read from its tags
+as stored), opening to the material (Enter goes to it), first index,
+vertex range, whether it's a strip and whether it collides;
+**Collision**: its collision model and Karma properties (Enter goes to
+them) and its kDOP tree's size; and **Properties**.
+
+A static mesh instance (`Engine.StaticMeshInstance`, a placed static
+mesh's baked lighting) shows how many vertex colours it has and the
+lights on it, each opening to how many vertices it reaches and whether
+it's applied; a convex volume (`Engine.ConvexVolume`), its edges,
+vertices, bounding box and faces, each opening to its vertices; and a
+vertex-animated mesh (`Engine.VertMesh`), its vertices, frames, faces,
+wedges, sequences, materials and bounds, and its **Sequences**, as an
+animation's.
+
 Karma properties (`Engine.KMeshProps`, a mesh's physics) show a
 **Summary**: the inertia tensor's three rows, the centre of mass's offset,
 and how many spheres, boxes, cylinders and convex hulls there are;
