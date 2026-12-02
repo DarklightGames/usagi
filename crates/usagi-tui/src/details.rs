@@ -1,6 +1,7 @@
 //! The details pane: what's selected, in full. A package's summary and
 //! tables, or an object's or a class's properties and preview.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use crossterm::event::{KeyCode, KeyEvent};
@@ -55,6 +56,8 @@ pub struct ObjectDetails {
     /// What's known instead, if they can't.
     fallback: Vec<String>,
     lines: Vec<Line>,
+    /// The rows that are open, by path.
+    open: HashSet<model::Path>,
     filter: Filter,
     t3d: bool,
     state: TableState,
@@ -108,6 +111,7 @@ impl Details {
             properties,
             fallback,
             lines: Vec::new(),
+            open: HashSet::new(),
             filter: Filter::default(),
             t3d: false,
             state: TableState::default(),
@@ -188,9 +192,9 @@ impl Details {
             Details::Text(_) => "↑↓ PgUp PgDn scroll  ←→ sideways  / find",
             Details::Package(_) => "[ ] tab  Enter go to",
             Details::Object(o) if o.preview.is_some() => {
-                "[ ] tab  t T3D  a filter  Enter follow  Space play"
+                "[ ] tab  ←→ fold  t T3D  a filter  Enter follow  Space play"
             }
-            Details::Object(_) => "t T3D  a filter  Enter follow",
+            Details::Object(_) => "←→ fold  t T3D  a filter  Enter follow",
         }
     }
 }
@@ -341,13 +345,70 @@ fn draw_table(frame: &mut Frame, area: Rect, table: &model::Table, state: &mut T
 }
 
 impl ObjectDetails {
+    /// Works the table's lines out again, keeping the same row selected if
+    /// it's still there.
     fn relist(&mut self) {
+        let selected = self.selected_row().map(|row| row.path.clone());
         self.lines = match &self.properties {
-            Ok(properties) => properties.lines(self.filter),
+            Ok(properties) => properties.lines(self.filter, &self.open),
             Err(_) => Vec::new(),
         };
-        let first_row = self.lines.iter().position(|l| matches!(l, Line::Row(_)));
-        self.state = TableState::default().with_selected(first_row);
+        let row = selected
+            .and_then(|path| {
+                self.lines
+                    .iter()
+                    .position(|l| matches!(l, Line::Row(row) if row.path == path))
+            })
+            .or_else(|| self.lines.iter().position(|l| matches!(l, Line::Row(_))));
+        let offset = self.state.offset();
+        self.state = TableState::default().with_selected(row);
+        *self.state.offset_mut() = offset;
+    }
+
+    /// Opens or folds the selected row, if it has parts.
+    fn set_open(&mut self, open: bool) {
+        let Some(row) = self.selected_row() else {
+            return;
+        };
+        if !row.parts {
+            return;
+        }
+        let path = row.path.clone();
+        if open {
+            self.open.insert(path);
+        } else {
+            self.open.remove(&path);
+        }
+        self.relist();
+    }
+
+    /// Right: opens the selected row, or if it's open, moves into it.
+    fn right(&mut self) {
+        match self.selected_row() {
+            Some(row) if row.open => move_in(&mut self.state, self.lines.len(), 1),
+            Some(_) => self.set_open(true),
+            None => {}
+        }
+    }
+
+    /// Left: folds the selected row, or if it's folded, moves to the row
+    /// it's in.
+    fn left(&mut self) {
+        let Some(row) = self.selected_row() else {
+            return;
+        };
+        if row.open {
+            self.set_open(false);
+            return;
+        }
+        let depth = row.depth;
+        let here = self.state.selected().unwrap_or(0);
+        let parent = (0..here)
+            .rev()
+            .find(|&i| matches!(&self.lines[i], Line::Row(r) if r.depth < depth));
+        if depth > 0 && parent.is_some() {
+            self.state.select(parent);
+        }
     }
 
     fn selected_row(&self) -> Option<&model::Row> {
@@ -379,13 +440,18 @@ impl ObjectDetails {
                 self.filter = self.filter.next();
                 self.relist();
             }
+            KeyCode::Right | KeyCode::Char('l') if !self.t3d && !self.previewing => self.right(),
+            KeyCode::Left | KeyCode::Char('h') if !self.t3d && !self.previewing => self.left(),
+            // Follows a reference; otherwise opens or folds.
             KeyCode::Enter => {
-                if let Some(path) = self
-                    .selected_row()
-                    .and_then(|row| model::reference(&row.value))
-                {
+                let Some(row) = self.selected_row() else {
+                    return Action::None;
+                };
+                if let Some(path) = row.value.as_ref().and_then(model::reference) {
                     return Action::Open(path.to_string());
                 }
+                let open = row.open;
+                self.set_open(!open);
             }
             KeyCode::Char(' ') => {
                 if let Some(Ok(Preview::Sound(sound))) = &self.preview {
@@ -476,16 +542,26 @@ impl ObjectDetails {
             .map(|line| match line {
                 Line::Category(c) => TableRow::new([Cell::from(c.as_str())]).style(HEADING),
                 Line::Row(row) => {
-                    let layer = Span::styled(
-                        row.layer.label(),
-                        if row.layer == model::Layer::Own {
-                            Style::default().add_modifier(Modifier::BOLD)
-                        } else {
-                            DIM
-                        },
-                    );
+                    let layer = match row.layer {
+                        Some(model::Layer::Own) => Span::styled(
+                            model::Layer::Own.label(),
+                            Style::default().add_modifier(Modifier::BOLD),
+                        ),
+                        Some(layer) => Span::styled(layer.label(), DIM),
+                        None => Span::raw(""),
+                    };
+                    let marker = match (row.parts, row.open) {
+                        (false, _) => "  ",
+                        (true, false) => "▸ ",
+                        (true, true) => "▾ ",
+                    };
                     TableRow::new([
-                        Cell::from(format!("  {}", row.name)),
+                        Cell::from(format!(
+                            "{}{}{}",
+                            "  ".repeat(row.depth + 1),
+                            marker,
+                            row.name
+                        )),
                         Cell::from(row.text.as_str()),
                         Cell::from(layer),
                     ])
@@ -508,24 +584,36 @@ impl ObjectDetails {
         );
     }
 
-    /// The selected property's type, declaring class and comment.
+    /// The selected row's type; for a property, the class that declares
+    /// it and its comment.
     fn draw_footer(&self, frame: &mut Frame, area: Rect) {
         let (Some(row), Ok(properties)) = (self.selected_row(), &self.properties) else {
             return;
         };
-        let property = &properties.values.layout().properties()[row.property];
-        let mut about = vec![Span::raw(type_name(&property.ty))];
-        if let Some(declared_by) = &property.declared_by {
-            about.push(Span::styled(format!("  declared by {}", declared_by), DIM));
+        let property = &properties.values.layout().properties()[row.path.0];
+        let ty = match (&row.ty, row.depth) {
+            (Some(ty), _) => type_name(ty),
+            // A static array.
+            (None, 0) => format!("{}[{}]", type_name(&property.ty), property.array_dim),
+            (None, _) => "static array".to_string(),
+        };
+        let mut about = vec![Span::raw(ty)];
+        let mut lines = Vec::new();
+        if row.depth == 0 {
+            if let Some(declared_by) = &property.declared_by {
+                about.push(Span::styled(format!("  declared by {}", declared_by), DIM));
+            }
+            if property.flags & usagi_runtime::CPF_EDIT_CONST != 0 {
+                about.push(Span::styled("  editconst", DIM));
+            }
+            lines.push(TextLine::from(about));
+            if let Some(comment) = &property.comment {
+                lines.push(TextLine::styled(comment.clone(), DIM));
+            }
+        } else {
+            lines.push(TextLine::from(about));
         }
-        if property.flags & usagi_runtime::CPF_EDIT_CONST != 0 {
-            about.push(Span::styled("  editconst", DIM));
-        }
-        let mut lines = vec![TextLine::from(about)];
-        if let Some(comment) = &property.comment {
-            lines.push(TextLine::styled(comment.clone(), DIM));
-        }
-        if model::reference(&row.value).is_some() {
+        if row.value.as_ref().and_then(model::reference).is_some() {
             lines.push(TextLine::styled("Enter: go to it", DIM));
         }
         frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), area);

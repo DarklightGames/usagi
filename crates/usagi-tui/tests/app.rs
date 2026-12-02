@@ -44,7 +44,20 @@ fn game(root: &Path) {
     let lamp = b.export(light, 0, "Lamp");
     let text_class = b.core_class("TextBuffer");
     let script = b.export(text_class, actor, "ScriptText");
-    let health = b.property(actor, "Health", PropertyKind::Int, 1, CPF_EDIT, 0);
+    // `var() array<int> Ids;` and `var() int Slots[3];`.
+    let ids_inner = b.property(actor, "IdsInner", PropertyKind::Int, 1, 0, 0);
+    let slots = b.property(actor, "Slots", PropertyKind::Int, 3, CPF_EDIT, 0);
+    let ids = b.property(
+        actor,
+        "Ids",
+        PropertyKind::Array {
+            inner: ob(ids_inner),
+        },
+        1,
+        CPF_EDIT,
+        slots,
+    );
+    let health = b.property(actor, "Health", PropertyKind::Int, 1, CPF_EDIT, ids);
     let skin = b.property(
         actor,
         "Skin",
@@ -57,7 +70,9 @@ fn game(root: &Path) {
     );
     b.set_class(actor, object, skin, Vec::new());
     b.set_class(material, object, 0, Vec::new());
-    let defaults = b.simple("Health", INT, &ints(&[5]));
+    let mut defaults = b.simple("Health", INT, &ints(&[5]));
+    defaults.extend(b.simple("Ids", ARRAY, &[index(2), ints(&[11, 22])].concat()));
+    defaults.extend(b.prop("Slots", INT, None, Some(1), &ints(&[7]), 4));
     b.set_class(light, actor, 0, defaults);
     b.set_data(brick, vec![0]);
     let mut tags = b.simple("Skin", OBJECT, &index(brick));
@@ -146,7 +161,7 @@ fn browsing_a_package() {
         .press(KeyCode::Down)
         .press(KeyCode::Enter);
     let screen = run.screen();
-    assert!(screen.contains("Engine (9 objects)"), "{}", screen);
+    assert!(screen.contains("Engine (12 objects)"), "{}", screen);
     assert!(screen.contains("Package'Engine'"));
     assert!(screen.contains("Light  Class"));
     // An object: its class's defaults, and its own values.
@@ -284,7 +299,7 @@ fn filtering_each_pane_on_its_own() {
         .press(KeyCode::Enter);
     let screen = run.screen();
     assert!(
-        screen.contains("Engine (9 objects) [filter: material]"),
+        screen.contains("Engine (12 objects) [filter: material]"),
         "{}",
         screen
     );
@@ -383,4 +398,53 @@ fn reading_source_text() {
     assert!(run.shows("39 // line 39"));
     run.press(KeyCode::Char('n'));
     assert!(run.shows("Health"));
+}
+
+#[test]
+fn opening_arrays_in_the_properties() {
+    let mut run = Run::new();
+    run.press(KeyCode::Char('2'))
+        .find("Light")
+        .press(KeyCode::Tab);
+    let screen = run.screen();
+    let ids = screen.lines().find(|l| l.contains("Ids")).unwrap();
+    assert!(
+        ids.contains("▸ Ids") && ids.contains("(2 elements)") && ids.contains("own"),
+        "{}",
+        ids
+    );
+    let slots = screen.lines().find(|l| l.contains("Slots")).unwrap();
+    assert!(
+        slots.contains("▸ Slots") && slots.contains("(3 elements)"),
+        "{}",
+        slots
+    );
+    // → opens; the footer gives the element's type.
+    run.find("Ids").press(KeyCode::Right);
+    let screen = run.screen();
+    assert!(screen.contains("▾ Ids"), "{}", screen);
+    let first = screen.lines().find(|l| l.contains("[0]")).unwrap();
+    assert!(first.contains("11"), "{}", first);
+    assert!(screen.contains("array<int>"));
+    // → again moves into it; ← from there goes back to it, and ← folds it.
+    run.press(KeyCode::Right);
+    assert!(
+        run.screen()
+            .lines()
+            .any(|l| l.contains("[0]") && l.contains("11"))
+    );
+    run.press(KeyCode::Left).press(KeyCode::Left);
+    assert!(run.shows("▸ Ids"));
+    assert!(!run.shows("[1]"));
+    // Enter opens and folds what isn't a reference: a static array's
+    // elements, each with where its value comes from.
+    run.find("Slots").press(KeyCode::Enter);
+    let screen = run.screen();
+    let second = screen.lines().find(|l| l.contains("[1]")).unwrap();
+    assert!(second.contains('7') && second.contains("own"), "{}", second);
+    let third = screen.lines().find(|l| l.contains("[2]")).unwrap();
+    assert!(third.contains("inherited"), "{}", third);
+    assert!(screen.contains("int[3]"));
+    run.press(KeyCode::Enter);
+    assert!(!run.shows("[2]"));
 }

@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use usagi_runtime::text::{self, Flags};
 use usagi_runtime::usagi_pkg::{ObjectRef, Package, Scope};
-use usagi_runtime::{ClassSource, Value, Values};
+use usagi_runtime::{ClassSource, Type, Value, Values};
 
 use crate::data::{Data, class_path};
 
@@ -62,16 +62,33 @@ impl Filter {
     }
 }
 
-/// An element of a property, as a row of the table.
+/// Where a row is: its property, and the steps down into its value (an
+/// element of a static or dynamic array, or a member of a struct, by
+/// index). The same row has the same path however the table is drawn, so
+/// which rows are open is kept by path.
+pub type Path = (usize, Vec<usize>);
+
+/// A row of the table: a property, or an element or member inside one.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
-    pub property: usize,
-    pub index: usize,
-    /// Its name, with its index for an element of a static array.
+    pub path: Path,
+    /// How deep inside its property it is: 0 for the property itself.
+    pub depth: usize,
+    /// Its name: a property's or a struct member's, or `[i]` for an element.
     pub name: String,
+    /// Its value as text; for an array, how many elements it has.
     pub text: String,
-    pub layer: Layer,
-    pub value: Value,
+    /// Where its value comes from; `None` inside a property, where it's the
+    /// property's.
+    pub layer: Option<Layer>,
+    /// Its type: `None` for a static array, whose elements have the
+    /// property's type.
+    pub ty: Option<Type>,
+    /// Its value; `None` for a static array.
+    pub value: Option<Value>,
+    /// Whether it has parts to show, and whether they're shown.
+    pub parts: bool,
+    pub open: bool,
 }
 
 /// A line of the table: a category's heading, or a row.
@@ -101,62 +118,208 @@ pub struct Properties {
 }
 
 impl Properties {
-    /// The table's lines: rows grouped by category, categories and rows
-    /// in order of name, as UnrealEd sorts them; properties with no
-    /// category last.
-    pub fn lines(&self, filter: Filter) -> Vec<Line> {
+    /// The table's lines: properties grouped by category, categories and
+    /// properties in order of name, as UnrealEd sorts them; properties with
+    /// no category last. Inside each property, the parts of the rows that
+    /// are `open`, in order.
+    pub fn lines(&self, filter: Filter, open: &HashSet<Path>) -> Vec<Line> {
         let layout = self.values.layout();
-        let mut groups: BTreeMap<(bool, String), (String, Vec<Row>)> = BTreeMap::new();
+        let mut groups: BTreeMap<(bool, String), (String, Vec<Vec<Row>>)> = BTreeMap::new();
         for (i, property) in layout.properties().iter().enumerate() {
             let category = property.category.clone();
             let hidden = category
                 .as_ref()
                 .is_some_and(|c| self.hidden.iter().any(|h| h.eq_ignore_ascii_case(c)));
-            for index in 0..property.array_dim {
-                let layer = if self.own.contains(&(i, index)) {
+            let layer = |index: usize| {
+                if self.own.contains(&(i, index)) {
                     Layer::Own
                 } else {
                     self.base
-                };
-                let shown = match filter {
-                    Filter::Editable => property.is_editable() && !hidden,
-                    Filter::Set => layer == Layer::Own,
-                    Filter::All => true,
-                };
-                if !shown {
-                    continue;
                 }
-                let value = self.values.get(i, index).expect("in the layout").clone();
-                let name = if property.array_dim > 1 {
-                    format!("{}[{}]", property.text_name(), index)
-                } else {
-                    property.text_name().to_string()
-                };
-                let label = category.clone().unwrap_or_else(|| "(none)".to_string());
-                let key = (category.is_none(), label.to_lowercase());
-                groups
-                    .entry(key)
-                    .or_insert_with(|| (label, Vec::new()))
-                    .1
-                    .push(Row {
-                        property: i,
-                        index,
-                        name,
-                        text: text::export_value(&property.ty, &value, None, Flags::default()),
-                        layer,
-                        value,
-                    });
+            };
+            let own = (0..property.array_dim).any(|index| layer(index) == Layer::Own);
+            let shown = match filter {
+                Filter::Editable => property.is_editable() && !hidden,
+                Filter::Set => own,
+                Filter::All => true,
+            };
+            if !shown {
+                continue;
             }
+            let value = |index: usize| self.values.get(i, index).expect("in the layout");
+            let mut rows = Vec::new();
+            if property.array_dim == 1 {
+                push_value(
+                    &mut rows,
+                    open,
+                    (i, Vec::new()),
+                    0,
+                    property.text_name().to_string(),
+                    &property.ty,
+                    value(0),
+                    Some(layer(0)),
+                );
+            } else {
+                // A static array: a row of its own, each element under it.
+                let path = (i, Vec::new());
+                let is_open = open.contains(&path);
+                rows.push(Row {
+                    path: path.clone(),
+                    depth: 0,
+                    name: property.text_name().to_string(),
+                    text: count(property.array_dim),
+                    layer: Some(if own { Layer::Own } else { self.base }),
+                    ty: None,
+                    value: None,
+                    parts: true,
+                    open: is_open,
+                });
+                if is_open {
+                    for index in 0..property.array_dim {
+                        push_value(
+                            &mut rows,
+                            open,
+                            (i, vec![index]),
+                            1,
+                            format!("[{}]", index),
+                            &property.ty,
+                            value(index),
+                            Some(layer(index)),
+                        );
+                    }
+                }
+            }
+            let label = category.clone().unwrap_or_else(|| "(none)".to_string());
+            let key = (category.is_none(), label.to_lowercase());
+            groups
+                .entry(key)
+                .or_insert_with(|| (label, Vec::new()))
+                .1
+                .push(rows);
         }
         let mut lines = Vec::new();
-        for (_, (label, mut rows)) in groups {
-            rows.sort_by(|a, b| {
-                (a.name.to_lowercase(), a.index).cmp(&(b.name.to_lowercase(), b.index))
-            });
+        for (_, (label, mut properties)) in groups {
+            properties.sort_by_key(|rows| rows[0].name.to_lowercase());
             lines.push(Line::Category(label));
-            lines.extend(rows.into_iter().map(Line::Row));
+            lines.extend(properties.into_iter().flatten().map(Line::Row));
         }
         lines
+    }
+}
+
+/// How many elements an array has, as its row says.
+fn count(n: usize) -> String {
+    match n {
+        1 => "(1 element)".to_string(),
+        n => format!("({} elements)", n),
+    }
+}
+
+/// Adds the row for a value, and if it's open, the rows of its parts: a
+/// dynamic array's elements, or a struct's members (a static array member
+/// is a row whose elements are under it).
+#[allow(clippy::too_many_arguments)]
+fn push_value(
+    rows: &mut Vec<Row>,
+    open: &HashSet<Path>,
+    path: Path,
+    depth: usize,
+    name: String,
+    ty: &Type,
+    value: &Value,
+    layer: Option<Layer>,
+) {
+    let is_open = open.contains(&path);
+    let (text, parts) = match (ty, value) {
+        (Type::Array(_), Value::Array(elements)) => (count(elements.len()), !elements.is_empty()),
+        (Type::Struct(layout), Value::Struct(_)) => (
+            text::export_value(ty, value, None, Flags::default()),
+            !layout.properties().is_empty(),
+        ),
+        _ => (text::export_value(ty, value, None, Flags::default()), false),
+    };
+    rows.push(Row {
+        path: path.clone(),
+        depth,
+        name,
+        text,
+        layer,
+        ty: Some(ty.clone()),
+        value: Some(value.clone()),
+        parts,
+        open: parts && is_open,
+    });
+    if !(parts && is_open) {
+        return;
+    }
+    let step = |k: usize| {
+        let mut steps = path.1.clone();
+        steps.push(k);
+        (path.0, steps)
+    };
+    match (ty, value) {
+        (Type::Array(inner), Value::Array(elements)) => {
+            for (k, element) in elements.iter().enumerate() {
+                push_value(
+                    rows,
+                    open,
+                    step(k),
+                    depth + 1,
+                    format!("[{}]", k),
+                    inner,
+                    element,
+                    None,
+                );
+            }
+        }
+        (Type::Struct(layout), Value::Struct(slots)) => {
+            for (m, member) in layout.properties().iter().enumerate() {
+                let slot = |index| &slots[layout.slot(m, index).expect("in the layout")];
+                if member.array_dim == 1 {
+                    push_value(
+                        rows,
+                        open,
+                        step(m),
+                        depth + 1,
+                        member.text_name().to_string(),
+                        &member.ty,
+                        slot(0),
+                        None,
+                    );
+                    continue;
+                }
+                let path = step(m);
+                let member_open = open.contains(&path);
+                rows.push(Row {
+                    path: path.clone(),
+                    depth: depth + 1,
+                    name: member.text_name().to_string(),
+                    text: count(member.array_dim),
+                    layer: None,
+                    ty: None,
+                    value: None,
+                    parts: true,
+                    open: member_open,
+                });
+                if member_open {
+                    for index in 0..member.array_dim {
+                        let mut steps = path.1.clone();
+                        steps.push(index);
+                        push_value(
+                            rows,
+                            open,
+                            (path.0, steps),
+                            depth + 2,
+                            format!("[{}]", index),
+                            &member.ty,
+                            slot(index),
+                            None,
+                        );
+                    }
+                }
+            }
+        }
+        _ => unreachable!("only arrays and structs have parts"),
     }
 }
 
@@ -571,25 +734,48 @@ mod tests {
         }
     }
 
+    /// Lines as `name=text layer`, each row indented by its depth, and
+    /// `+`/`-` before a folded or open row.
     fn shown(lines: &[Line]) -> Vec<String> {
         lines
             .iter()
             .map(|line| match line {
                 Line::Category(c) => format!("[{}]", c),
-                Line::Row(r) => format!("{}={} {}", r.name, r.text, r.layer.label()),
+                Line::Row(r) => {
+                    let marker = match (r.parts, r.open) {
+                        (false, _) => "",
+                        (true, false) => "+",
+                        (true, true) => "-",
+                    };
+                    let layer = r
+                        .layer
+                        .map(|l| format!(" {}", l.label()))
+                        .unwrap_or_default();
+                    format!(
+                        "{}{}{}={}{}",
+                        "  ".repeat(r.depth),
+                        marker,
+                        r.name,
+                        r.text,
+                        layer
+                    )
+                }
             })
             .collect()
     }
 
+    fn closed() -> HashSet<Path> {
+        HashSet::new()
+    }
+
     #[test]
     fn editable_properties_by_category_and_name() {
-        let lines = sample().lines(Filter::Editable);
+        let lines = sample().lines(Filter::Editable, &closed());
         assert_eq!(
             shown(&lines),
             [
                 "[advanced]",
-                "Pair[0]=0 default",
-                "Pair[1]=0 default",
+                "+Pair=(2 elements) default",
                 "[Display]",
                 "Alpha=0 default",
                 "Zed=3 own",
@@ -598,17 +784,108 @@ mod tests {
     }
 
     #[test]
+    fn a_static_array_opens_to_its_elements() {
+        let mut properties = sample();
+        properties.own.insert((2, 1));
+        let open: HashSet<Path> = [(2, Vec::new())].into();
+        let lines = properties.lines(Filter::Editable, &open);
+        assert_eq!(
+            shown(&lines)[1..4],
+            ["-Pair=(2 elements) own", "  [0]=0 default", "  [1]=0 own"]
+        );
+        assert_eq!(count(1), "(1 element)");
+    }
+
+    #[test]
     fn set_and_all() {
         let properties = sample();
         assert_eq!(
-            shown(&properties.lines(Filter::Set)),
+            shown(&properties.lines(Filter::Set, &closed())),
             ["[Display]", "Zed=3 own", "[(none)]", "Internal=9 own"]
         );
-        let all = shown(&properties.lines(Filter::All));
+        let all = shown(&properties.lines(Filter::All, &closed()));
         assert!(all.contains(&"Secret=0 default".to_string()));
         assert_eq!(all.last().unwrap(), "Internal=9 own");
         assert_eq!(Filter::Editable.next().next().next(), Filter::Editable);
         assert_eq!(Filter::All.label(), "all");
+    }
+
+    /// `Points`, an array of `Point { int X; int Pair[2]; }`, and `Where`,
+    /// a lone `Point`, and `Empty`, an array with nothing in it.
+    fn nested() -> Properties {
+        let point = Arc::new(Layout::new(
+            "Point",
+            vec![
+                Property::new("X", 1, 0, Type::Int),
+                Property::new("Pair", 2, 0, Type::Int),
+            ],
+        ));
+        let editable = |name: &str, ty: Type| Property::new(name, 1, CPF_EDIT, ty);
+        let layout = Arc::new(Layout::new(
+            "Thing",
+            vec![
+                editable(
+                    "Points",
+                    Type::Array(Box::new(Type::Struct(Arc::clone(&point)))),
+                ),
+                editable("Where", Type::Struct(Arc::clone(&point))),
+                editable("Empty", Type::Array(Box::new(Type::Int))),
+            ],
+        ));
+        let point_value = |x: i32, a: i32, b: i32| {
+            Value::Struct(vec![Value::Int(x), Value::Int(a), Value::Int(b)])
+        };
+        let mut values = Values::zero(layout);
+        values.set(
+            0,
+            0,
+            Value::Array(vec![point_value(1, 2, 3), point_value(4, 5, 6)]),
+        );
+        values.set(1, 0, point_value(7, 8, 9));
+        Properties {
+            title: String::new(),
+            about: Vec::new(),
+            values,
+            own: [(0, 0)].into(),
+            base: Layer::Default,
+            hidden: Vec::new(),
+            t3d: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn arrays_of_structs_open_level_by_level() {
+        let properties = nested();
+        // Folded: an array's count, a struct's text; an empty array has
+        // nothing to open.
+        assert_eq!(
+            shown(&properties.lines(Filter::Editable, &closed())),
+            [
+                "[(none)]",
+                "Empty=(0 elements) default",
+                "+Points=(2 elements) own",
+                "+Where=(X=7,Pair[0]=8,Pair[1]=9) default",
+            ]
+        );
+        // Open: the array, its first element, and that element's static
+        // array member; and the lone struct.
+        let open: HashSet<Path> = [(0, vec![]), (0, vec![0]), (0, vec![0, 1]), (1, vec![])].into();
+        let lines = shown(&properties.lines(Filter::Editable, &open));
+        assert_eq!(
+            lines[2..],
+            [
+                "-Points=(2 elements) own",
+                "  -[0]=(X=1,Pair[0]=2,Pair[1]=3)",
+                "    X=1",
+                "    -Pair=(2 elements)",
+                "      [0]=2",
+                "      [1]=3",
+                "  +[1]=(X=4,Pair[0]=5,Pair[1]=6)",
+                "-Where=(X=7,Pair[0]=8,Pair[1]=9) default",
+                "  X=7",
+                "  +Pair=(2 elements)",
+            ]
+        );
     }
 
     #[test]

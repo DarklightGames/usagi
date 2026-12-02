@@ -66,6 +66,16 @@ class's default) or `inherited` (a class's superclass's). Under the table,
 the selected property's type, the class that declares it, `editconst`, and
 its comment.
 
+A property with parts opens, as a tree: a dynamic or static array to its
+elements (`[0]`, `[1]`, ...), and a struct to its members, as deep as they
+go (an array of structs whose members are arrays, ...). Folded, an array
+says how many elements it has and a struct shows its T3D text. → opens a
+row, or moves into one that's open; ← folds it, or moves to the row it's
+in; Enter follows an object reference, and otherwise opens or folds the
+row. The rows inside a property have no `own`/`default` of their own:
+they're the property's, apart from a static array's elements, which each
+have their own. The footer gives the selected row's type.
+
 `a` cycles through which properties are shown: **editable** (as UnrealEd's
 property window: `var()` properties, without the class's hidden
 categories), **set** (its own tags only) and **all**. `t` shows the object
@@ -108,8 +118,8 @@ highlighted.
 | `1` `2` | The Packages and Classes tabs. |
 | Tab, Shift-Tab | The next and previous pane. |
 | ↑ ↓ `j` `k`, PgUp PgDn, Home End `g` `G` | Move. |
-| ← → `h` `l` | In text, scroll sideways. Elsewhere, fold and unfold; → on a folded node unfolds it, on an unfolded one moves into it, ← moves to the parent. |
-| Enter | Open a package; expand or fold a group; move to the details; follow an object reference to what it refers to; go to an import or export. |
+| ← → `h` `l` | In text, scroll sideways. In properties, open and fold arrays and structs. Elsewhere, fold and unfold; → on a folded node unfolds it, on an unfolded one moves into it, ← moves to the parent. |
+| Enter | Open a package; expand or fold a group; move to the details; follow an object reference to what it refers to, or else open or fold a property's array or struct; go to an import or export. |
 | Backspace | Go back to where you were before following a reference. |
 | `/` | Find in the focused pane, as you type: a whole name first, then one that starts with it, then one that has it anywhere. Enter or Esc ends it, Backspace removes a letter. What the search unfolds to show a match folds again when it moves on, unless you fold or unfold something meanwhile. |
 | `n` | The next match. |
