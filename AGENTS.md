@@ -212,6 +212,7 @@ logic another tool would want: when it needs some, add it to the runtime
 | `src/details.rs` | The details pane: a package's summary and tables, an object's or class's properties, T3D and preview. |
 | `src/model.rs` | What the details show, as plain data (property rows grouped by category, tables), from the runtime. |
 | `src/tree.rs` | A tree that folds, filters and searches, for the package list, objects and classes. |
+| `src/text.rs` | A `TextBuffer`'s text (a class's source), with line numbers, scrolled and searched. |
 | `src/preview.rs` | Textures' pixels, drawn with half-blocks, and sounds' details, played with an external player. |
 | `tests/app.rs` | The app driven by keys on a game built with `usagi-pkg`'s test builder, drawn to a `TestBackend`. |
 

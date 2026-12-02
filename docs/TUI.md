@@ -77,6 +77,17 @@ package (`Core.Package` for a group, `IntProperty`, `Function`, ...), shows
 what's known of it instead: a group's object count; a property's type,
 flags, category and comment; and its tags as they're stored.
 
+### Text
+
+A `TextBuffer` (a class's source code, `ScriptText`, under the class in the
+object tree) shows its text with line numbers. It's read as the engine
+reads an `FString` (`operator<<` in `Core/Src/UnMisc.cpp`): single bytes
+as Latin-1 (`FromAnsi` widens each byte to a character), or UTF-16, up to
+the first NUL. Lines end at line feeds, without the carriage returns before
+them; tabs go to the next multiple of 4 columns. ↑↓, PgUp PgDn (a pane at a
+time) and Home End scroll it, ←→ sideways, and `/` finds a line, which is
+highlighted.
+
 ### Previews
 
 - **Textures** (`Engine.Texture` itself): the largest mipmap, with its
@@ -97,7 +108,7 @@ flags, category and comment; and its tags as they're stored.
 | `1` `2` | The Packages and Classes tabs. |
 | Tab, Shift-Tab | The next and previous pane. |
 | ↑ ↓ `j` `k`, PgUp PgDn, Home End `g` `G` | Move. |
-| ← → `h` `l` | Fold and unfold; → on a folded node unfolds it, on an unfolded one moves into it, ← moves to the parent. |
+| ← → `h` `l` | In text, scroll sideways. Elsewhere, fold and unfold; → on a folded node unfolds it, on an unfolded one moves into it, ← moves to the parent. |
 | Enter | Open a package; expand or fold a group; move to the details; follow an object reference to what it refers to; go to an import or export. |
 | Backspace | Go back to where you were before following a reference. |
 | `/` | Find in the focused pane, as you type: a whole name first, then one that starts with it, then one that has it anywhere. Enter or Esc ends it, Backspace removes a letter. What the search unfolds to show a match folds again when it moves on, unless you fold or unfold something meanwhile. |

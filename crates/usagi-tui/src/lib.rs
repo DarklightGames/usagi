@@ -11,6 +11,7 @@ mod details;
 mod model;
 mod packages;
 mod preview;
+mod text;
 mod tree;
 mod ui;
 

@@ -14,7 +14,8 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use tempfile::TempDir;
-use usagi_pkg::PropertyKind;
+use usagi_pkg::archive::FString;
+use usagi_pkg::{PropertyKind, TextBuffer};
 use usagi_runtime::{CPF_EDIT, Game};
 use usagi_tui::{App, Data, Tab};
 
@@ -41,6 +42,8 @@ fn game(root: &Path) {
     let walls = b.export(package_class, 0, "Walls");
     let brick = b.export(material, walls, "Brick");
     let lamp = b.export(light, 0, "Lamp");
+    let text_class = b.core_class("TextBuffer");
+    let script = b.export(text_class, actor, "ScriptText");
     let health = b.property(actor, "Health", PropertyKind::Int, 1, CPF_EDIT, 0);
     let skin = b.property(
         actor,
@@ -60,6 +63,18 @@ fn game(root: &Path) {
     let mut tags = b.simple("Skin", OBJECT, &index(brick));
     tags.push(0);
     b.set_data(lamp, tags);
+    // Actor's source: 40 lines, with CRLF, a tab and a Latin-1 `é`.
+    let mut source = b"class Actor;\r\n\tvar int Health; // caf\xe9\r\n".to_vec();
+    for n in 3..=40 {
+        source.extend(format!("// line {}\r\n", n).bytes());
+    }
+    source.push(0);
+    let text = b.saved(TextBuffer {
+        pos: 0,
+        top: 0,
+        text: FString::Latin1(source),
+    });
+    b.set_data(script, [vec![0], text].concat());
     b.write(&system, "Engine.u");
 }
 
@@ -131,7 +146,7 @@ fn browsing_a_package() {
         .press(KeyCode::Down)
         .press(KeyCode::Enter);
     let screen = run.screen();
-    assert!(screen.contains("Engine (8 objects)"), "{}", screen);
+    assert!(screen.contains("Engine (9 objects)"), "{}", screen);
     assert!(screen.contains("Package'Engine'"));
     assert!(screen.contains("Light  Class"));
     // An object: its class's defaults, and its own values.
@@ -269,7 +284,7 @@ fn filtering_each_pane_on_its_own() {
         .press(KeyCode::Enter);
     let screen = run.screen();
     assert!(
-        screen.contains("Engine (8 objects) [filter: material]"),
+        screen.contains("Engine (9 objects) [filter: material]"),
         "{}",
         screen
     );
@@ -325,4 +340,47 @@ fn enter_on_a_group_expands_it() {
         .press(KeyCode::Enter)
         .press(KeyCode::Char('t'));
     assert!(run.shows("Begin Object Class=Light Name=Lamp"));
+}
+
+#[test]
+fn reading_source_text() {
+    let mut run = Run::new();
+    run.press(KeyCode::Down)
+        .press(KeyCode::Down)
+        .press(KeyCode::Enter)
+        .find("ScriptText");
+    let screen = run.screen();
+    assert!(
+        screen.contains("TextBuffer'Engine.Actor.ScriptText'"),
+        "{}",
+        screen
+    );
+    assert!(screen.contains("40 lines"));
+    // Line numbers; tabs expanded; Latin-1 read as the engine reads it.
+    assert!(screen.contains(" 1 class Actor;"));
+    assert!(
+        screen.contains(" 2     var int Health; // café"),
+        "{}",
+        screen
+    );
+    assert!(!screen.contains("40 // line 40"));
+    // A page down shows the end, and no further.
+    run.press(KeyCode::Tab)
+        .press(KeyCode::PageDown)
+        .press(KeyCode::PageDown);
+    let screen = run.screen();
+    assert!(screen.contains("40 // line 40"), "{}", screen);
+    assert!(!screen.contains(" 1 class Actor;"));
+    run.press(KeyCode::Home);
+    assert!(run.shows(" 1 class Actor;"));
+    // Sideways, and back.
+    run.press(KeyCode::Right);
+    assert!(run.shows(" 1 tor;"));
+    run.press(KeyCode::Left);
+    assert!(run.shows(" 1 class Actor;"));
+    // Finding a line scrolls to it.
+    run.find("line 39");
+    assert!(run.shows("39 // line 39"));
+    run.press(KeyCode::Char('n'));
+    assert!(run.shows("Health"));
 }
