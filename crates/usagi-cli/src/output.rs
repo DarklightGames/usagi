@@ -144,7 +144,13 @@ fn render(renderer: &Renderer, report: &FileReport, path: &str, problem: &Proble
         .line_start(problem.line)
         .origin(path)
         .annotation(level.span(start..end));
-    let help = safe_fix(problem).map(|title| format!("{} (fixable with --fix)", title));
+    let help = problem
+        .fix
+        .as_ref()
+        .map(|(title, applicability)| match applicability {
+            Applicability::Safe => format!("{} (fixable with --fix)", title),
+            Applicability::Unsafe => format!("{} (fixable with --fix --unsafe-fixes)", title),
+        });
     let mut message = message.snippet(snippet);
     if let Some(help) = &help {
         message = message.footer(Level::Help.title(help));

@@ -9,19 +9,24 @@
 
 use crate::ast::{
     FunctionArgumentModifier, FunctionModifierType, FunctionTypeType, Identifier, PodType,
+    VarModifier,
 };
 use crate::defaults::{ClassRef, Library, SourceClasses};
-use crate::fix::{Edit, Fix, line_aware_deletion};
+use crate::fix::{Applicability, Edit, Fix, line_aware_deletion};
 use crate::lint::Lint;
 use crate::parser::ProgramError;
 use crate::project::Declaration;
+use crate::project::Name;
 use crate::project::{ClassId, Lookup, Parent, Project};
 use crate::suppression::Suppressions;
-use crate::symbols::{Namespace, Operand, ReferenceKind, ScopeKind, SymbolId, SymbolKind, TypeRef};
-use crate::typing;
+use crate::symbols::{
+    Access, MemberOf, MemberUse, Namespace, Operand, ReferenceKind, ScopeId, ScopeKind, SymbolId,
+    SymbolKind, TypeRef,
+};
+use crate::typing::{self, Typed};
 use crate::{LineIndex, source};
-use std::collections::HashSet;
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, OnceLock};
 use usagi_object::import::Applied;
 use usagi_object::text::{Flags, export_value};
 use usagi_object::{CPF_CONFIG, Defaults, NoLibrary, Type, Value, Values, identical};
@@ -31,6 +36,12 @@ use usagi_object::{CPF_CONFIG, Defaults, NoLibrary, Type, Value, Values, identic
 pub struct Context<'p> {
     project: &'p Project,
     defaults: Defaults<SourceClasses<'p>>,
+    /// The uses of functions in the project's code, worked out when R020
+    /// first needs them.
+    function_uses: OnceLock<FunctionUses>,
+    /// The uses of variables in the project, worked out when R021 or R022
+    /// first needs them.
+    variable_uses: OnceLock<VariableUses>,
 }
 
 impl<'p> Context<'p> {
@@ -40,6 +51,8 @@ impl<'p> Context<'p> {
         Context {
             project,
             defaults: Defaults::new(SourceClasses::new(project, library)),
+            function_uses: OnceLock::new(),
+            variable_uses: OnceLock::new(),
         }
     }
 
@@ -50,6 +63,18 @@ impl<'p> Context<'p> {
     /// Classes' defaults, worked out from their source.
     pub fn defaults(&self) -> &Defaults<SourceClasses<'p>> {
         &self.defaults
+    }
+
+    /// The uses of variables in the project.
+    fn variable_uses(&self) -> &VariableUses {
+        self.variable_uses
+            .get_or_init(|| VariableUses::of(self.project))
+    }
+
+    /// The uses of functions in the project's code.
+    fn function_uses(&self) -> &FunctionUses {
+        self.function_uses
+            .get_or_init(|| FunctionUses::of(self.project))
     }
 }
 
@@ -100,6 +125,8 @@ fn checks(context: &Context, class: ClassId, source: Option<&str>) -> Vec<Progra
     unassigned_object_locals(project, class, &mut errors);
     unused_out_arguments(project, class, &mut errors);
     redundant_default_properties(context, class, source, &mut errors);
+    unused_functions(context, class, source, &mut errors);
+    unused_variables(context, class, &mut errors);
     errors
 }
 
@@ -740,5 +767,612 @@ fn unused_out_arguments(project: &Project, class: ClassId, errors: &mut Vec<Prog
                 fix: None,
             });
         }
+    }
+}
+
+/// The functions used in the project's code, each by the family it's of
+/// (see [`family`]), and the names of those it couldn't tell, each with the
+/// families of the functions they're used in.
+#[derive(Default)]
+struct FunctionUses {
+    functions: HashMap<Declaration, Callers>,
+    names: HashMap<Name, Callers>,
+    /// The heads of the families with more than one function, which can't
+    /// be removed alone: another may call it as `Super.F()`.
+    families: HashSet<Declaration>,
+    /// The families named where a function has to exist to compile: in a
+    /// replication block, or a state's `ignores`.
+    named: HashSet<Declaration>,
+    /// The names in `ignores` lists that may be any function's.
+    named_names: HashSet<Name>,
+}
+
+/// The families of the functions a function or name is used in (`None` for
+/// a use in no function: state code, `defaultproperties`), up to two: as
+/// many as it takes to tell whether any is other than a given one.
+#[derive(Default)]
+struct Callers(Vec<Option<Declaration>>);
+
+impl Callers {
+    fn add(&mut self, caller: Option<Declaration>) {
+        if self.0.len() < 2 && !self.0.contains(&caller) {
+            self.0.push(caller);
+        }
+    }
+
+    /// Whether a use is in anything but the family `family`.
+    fn other_than(&self, family: Declaration) -> bool {
+        self.0.iter().any(|&caller| caller != Some(family))
+    }
+}
+
+/// What a use of a name uses.
+#[derive(Debug, PartialEq)]
+enum Used {
+    /// This declaration, of any kind.
+    Declared(Declaration),
+    /// Not a use of anything that's looked at.
+    Other,
+    /// What, isn't known: any function of that name may be.
+    Unknown,
+}
+
+impl FunctionUses {
+    /// The uses of functions in every class of `project`. Being named in
+    /// the replication block or a state's `ignores` isn't a use.
+    fn of(project: &Project) -> FunctionUses {
+        let mut uses = FunctionUses::default();
+        for class in project.classes() {
+            let table = project.table(class);
+            let mut add = |used: Used, name: &str, scope: Option<ScopeId>| {
+                let caller = scope.and_then(|scope| match table.scope(scope).kind {
+                    ScopeKind::Function(function) => Some(family(
+                        project,
+                        Declaration {
+                            class,
+                            symbol: function,
+                        },
+                    )),
+                    _ => None,
+                });
+                match used {
+                    Used::Declared(function)
+                        if matches!(project.symbol(function).kind, SymbolKind::Function { .. }) =>
+                    {
+                        uses.functions
+                            .entry(family(project, function))
+                            .or_default()
+                            .add(caller)
+                    }
+                    Used::Declared(_) | Used::Other => {}
+                    Used::Unknown => {
+                        if let Some(name) = project.interned(name) {
+                            uses.names.entry(name).or_default().add(caller);
+                        }
+                    }
+                }
+            };
+            for (symbol, _) in table
+                .iter()
+                .filter(|(_, s)| s.kind.namespace() == Namespace::Function)
+            {
+                let function = Declaration { class, symbol };
+                let head = family(project, function);
+                if head != function {
+                    uses.families.insert(head);
+                }
+            }
+            for reference in table.references() {
+                if reference.kind == ReferenceKind::Replication
+                    && matches!(
+                        table.symbol(reference.symbol).kind,
+                        SymbolKind::Function { .. }
+                    )
+                {
+                    let function = Declaration {
+                        class,
+                        symbol: reference.symbol,
+                    };
+                    uses.named.insert(family(project, function));
+                }
+                if matches!(
+                    reference.kind,
+                    ReferenceKind::Call | ReferenceKind::Read | ReferenceKind::DefaultProperty
+                ) && matches!(
+                    table.symbol(reference.symbol).kind,
+                    SymbolKind::Function { .. }
+                ) {
+                    let function = Declaration {
+                        class,
+                        symbol: reference.symbol,
+                    };
+                    add(
+                        Used::Declared(function),
+                        &reference.text,
+                        Some(reference.scope),
+                    );
+                }
+            }
+            for name in table.unresolved_uses() {
+                let used = inherited(project, class, name.scope, &name.namespaces, &name.name);
+                add(used, name.name.as_str(), Some(name.scope));
+            }
+            for member in table.member_uses() {
+                // A default value is a variable's.
+                let used = match member.of {
+                    MemberOf::Default(_) => Used::Other,
+                    _ => member_used(project, class, member),
+                };
+                add(used, member.name.as_str(), Some(member.scope));
+            }
+            for name in table.default_value_names() {
+                let (used, name) = default_value(project, class, name);
+                add(used, name, None);
+            }
+            for name in table.ignored_functions() {
+                match project.lookup(class, Namespace::Function, name) {
+                    Lookup::Found(function) => {
+                        uses.named.insert(family(project, function));
+                    }
+                    Lookup::NotFound => {}
+                    Lookup::Unknown => {
+                        uses.named_names.extend(project.interned(name));
+                    }
+                }
+            }
+        }
+        uses
+    }
+
+    /// Whether removing `function`, the head of its family, leaves code that
+    /// compiles: it's alone in its family, and nothing names it where a
+    /// function has to exist.
+    fn removable(&self, project: &Project, function: Declaration) -> bool {
+        let name = project
+            .interned(project.symbol(function).name.as_str())
+            .expect("a declared name is interned");
+        !self.families.contains(&function)
+            && !self.named.contains(&function)
+            && !self.named_names.contains(&name)
+    }
+
+    /// Whether `function`, of the family it's the head of, is used other
+    /// than in the family's own functions.
+    fn uses(&self, project: &Project, function: Declaration) -> bool {
+        let name = project
+            .interned(project.symbol(function).name.as_str())
+            .expect("a declared name is interned");
+        [self.functions.get(&function), self.names.get(&name)]
+            .into_iter()
+            .flatten()
+            .any(|callers| callers.other_than(function))
+    }
+}
+
+/// What a lookup found: a declaration, or nothing known.
+fn used(lookup: Lookup) -> Used {
+    match lookup {
+        Lookup::Found(declaration) => Used::Declared(declaration),
+        Lookup::NotFound | Lookup::Unknown => Used::Unknown,
+    }
+}
+
+/// The function a name given as a value in the `defaultproperties` of
+/// `class` (or a `Begin Object` block in it) may be, assigned to a delegate,
+/// and its name: `F`, the class's; `Class.F`, that class's; or `Object.F`,
+/// that of an object the block makes, whose class isn't known here.
+fn default_value<'n>(project: &Project, class: ClassId, name: &'n Identifier) -> (Used, &'n str) {
+    let (owner, function) = match name.as_str().rsplit_once('.') {
+        None => (Some(class), name.as_str()),
+        Some((qualifier, function)) => (project.class_from(class, qualifier), function),
+    };
+    let used = match owner {
+        Some(owner) => used(project.lookup(owner, Namespace::Function, function)),
+        None => Used::Unknown,
+    };
+    (used, function)
+}
+
+/// What a name used in `scope` of `class`, which the class's file doesn't
+/// declare, is: the first of `namespaces` that has it, in the class or the
+/// classes it extends (a function in state code, in the state first).
+fn inherited(
+    project: &Project,
+    class: ClassId,
+    scope: ScopeId,
+    namespaces: &[Namespace],
+    name: &Identifier,
+) -> Used {
+    let table = project.table(class);
+    let state = match table.scope(table.object_scope(scope)).kind {
+        ScopeKind::State(state) => Some(table.symbol(state).name.as_str()),
+        _ => None,
+    };
+    for &namespace in namespaces {
+        let lookup = match (namespace, state) {
+            (Namespace::Function, Some(state)) => {
+                project.lookup_function_in_state(class, state, name)
+            }
+            _ => project.lookup(class, namespace, name),
+        };
+        if lookup != Lookup::NotFound {
+            return used(lookup);
+        }
+    }
+    Used::Unknown
+}
+
+/// What a member of another object or class is: looked up in the class of
+/// the type of what it's a member of, when that's known.
+fn member_used(project: &Project, class: ClassId, member: &MemberUse) -> Used {
+    let namespaces: &[Namespace] = match (&member.of, member.kind) {
+        // A default value is a variable's.
+        (MemberOf::Default(_), _) => &[Namespace::Value],
+        (_, ReferenceKind::Call) => &[Namespace::Function, Namespace::Value],
+        _ => &[Namespace::Value, Namespace::Function],
+    };
+    let owner = match &member.of {
+        MemberOf::Object(base) => match typing::type_of(project, class, member.scope, base) {
+            Some(Typed {
+                type_: TypeRef::Named(name),
+                static_array: false,
+                class,
+            }) => project.class_from(class, &name),
+            _ => None,
+        },
+        MemberOf::Static(base) | MemberOf::Default(base) => {
+            match typing::type_of(project, class, member.scope, base) {
+                Some(Typed {
+                    type_: TypeRef::Named(name) | TypeRef::Class(name),
+                    static_array: false,
+                    class,
+                }) => project.class_from(class, &name),
+                _ => None,
+            }
+        }
+        MemberOf::Super(None) => match project.parent(class) {
+            Parent::Class(parent) => Some(*parent),
+            _ => None,
+        },
+        MemberOf::Super(Some(name)) => project.class_from(class, name),
+    };
+    let Some(owner) = owner else {
+        return Used::Unknown;
+    };
+    for &namespace in namespaces {
+        let lookup = project.lookup(owner, namespace, &member.name);
+        if lookup != Lookup::NotFound {
+            return used(lookup);
+        }
+    }
+    Used::Unknown
+}
+
+/// The function at the head of `function`'s family: the one it overrides,
+/// and the one that overrides, and so on up. A state's function overrides
+/// the one its state would have without it: in the state it `extends`, in
+/// the state of the same name in the class's parent, or the class's. A call
+/// of any of a family's functions may run any other, so a family is used or
+/// not as a whole.
+fn family(project: &Project, function: Declaration) -> Declaration {
+    let symbol = project.symbol(function);
+    let table = project.table(function.class);
+    let name = symbol.name.as_str();
+    let ScopeKind::State(state) = table.scope(symbol.scope).kind else {
+        let mut head = function;
+        while let Some(overridden) = project.overridden(head) {
+            head = overridden;
+        }
+        return head;
+    };
+    let state = table.symbol(state);
+    let in_extended = || {
+        let extended = state.kind.extends()?;
+        project
+            .lookup_function_in_state(function.class, extended.as_str(), name)
+            .found()
+    };
+    let in_parent = || match project.parent(function.class) {
+        Parent::Class(parent) => project
+            .lookup_function_in_state(*parent, state.name.as_str(), name)
+            .found(),
+        _ => None,
+    };
+    let in_class = || {
+        project
+            .lookup(function.class, Namespace::Function, name)
+            .found()
+    };
+    match in_extended().or_else(in_parent).or_else(in_class) {
+        Some(overridden) => family(project, overridden),
+        None => function,
+    }
+}
+
+/// The modifiers of a function that something outside the project's code
+/// may call: the console (`exec`) or the engine (`native` and the like).
+const CALLED_FROM_OUTSIDE: &[FunctionModifierType] = &[
+    FunctionModifierType::Exec,
+    FunctionModifierType::Native,
+    FunctionModifierType::Intrinsic,
+    FunctionModifierType::Iterator,
+    FunctionModifierType::Latent,
+];
+
+/// R020: a function nothing in the project uses, except the functions of
+/// its own family (see [`family`]). A use is looked up as the compiler would,
+/// through the type of what it's called on where that's known; where it
+/// isn't, a use of the name keeps every function of that name. Only plain
+/// functions, of a class whose whole chain is in the project and that isn't
+/// native: not events, delegates or operators, not `exec` or native
+/// functions, not private ones (R011's), and not one that overrides another,
+/// since the engine may call it by the name it overrides.
+///
+/// The fix, which is unsafe (an animation or native code may call the
+/// function by name), removes the declaration and the blank lines above it.
+/// It's offered when `source` is given and the code compiles without the
+/// function (see [`FunctionUses::removable`]).
+fn unused_functions(
+    context: &Context,
+    class: ClassId,
+    source: Option<&str>,
+    errors: &mut Vec<ProgramError>,
+) {
+    let lint = Lint::UnusedFunction;
+    let project = context.project;
+    let table = project.table(class);
+    if !project.is_complete(class) || table.class().is_some_and(|c| c.is_native) {
+        return;
+    }
+    for (id, symbol) in table.iter() {
+        let SymbolKind::Function {
+            types, modifiers, ..
+        } = &symbol.kind
+        else {
+            continue;
+        };
+        let function = Declaration { class, symbol: id };
+        if types != &[FunctionTypeType::Function]
+            || CALLED_FROM_OUTSIDE.iter().any(|m| modifiers.contains(m))
+            || symbol.access == Access::Private
+            || family(project, function) != function
+            || context.function_uses().uses(project, function)
+        {
+            continue;
+        }
+        let fix = source
+            .filter(|_| context.function_uses().removable(project, function))
+            .map(|source| {
+                let span = table
+                    .function_span(id)
+                    .expect("a function's declaration has a span");
+                Fix {
+                    title: format!("Remove the function `{}`", symbol.name.as_str()),
+                    edits: vec![Edit::delete(function_deletion(
+                        source,
+                        span.start..span.end,
+                    ))],
+                    applicability: Applicability::Unsafe,
+                }
+            });
+        let name = symbol.name.as_str();
+        // A state's function that overrides nothing is often meant to
+        // override a function the class doesn't have: misnamed, or another
+        // class's.
+        let message = match table.scope(symbol.scope).kind {
+            ScopeKind::State(state) => format!(
+                "`{}` is never used: it's declared in state `{}`, but `{}` has no function \
+                 of that name for it to override, and nothing calls it",
+                name,
+                table.symbol(state).name.as_str(),
+                project.name(class)
+            ),
+            _ => format!(
+                "`{}` is never used: nothing in the project calls it or refers to it",
+                name
+            ),
+        };
+        errors.push(ProgramError {
+            message,
+            span: symbol.span,
+            severity: lint.severity(),
+            lint: Some(lint),
+            fix,
+        });
+    }
+}
+
+/// What removing the declaration at `span` deletes: its lines, with a `//`
+/// comment after it, and the blank lines above them, if nothing else is on
+/// its lines; only the declaration, if something is.
+fn function_deletion(source: &str, span: std::ops::Range<usize>) -> std::ops::Range<usize> {
+    let blank = |s: &str| s.chars().all(|c| matches!(c, ' ' | '\t' | '\r'));
+    let line_start = |offset: usize| source[..offset].rfind('\n').map_or(0, |i| i + 1);
+    let after = &source[span.end..];
+    let rest = &after[..after.find('\n').unwrap_or(after.len())];
+    let mut start = line_start(span.start);
+    if !blank(&source[start..span.start]) || !(blank(rest) || rest.trim_start().starts_with("//")) {
+        return span;
+    }
+    let end = (span.end + rest.len() + 1).min(source.len());
+    while start > 0 {
+        let above = line_start(start - 1);
+        if !blank(&source[above..start - 1]) {
+            break;
+        }
+        start = above;
+    }
+    start..end
+}
+
+/// How the project uses its variables.
+#[derive(Default)]
+struct VariableUses {
+    /// The variables whose value is read in code.
+    read: HashSet<Declaration>,
+    /// The variables assigned in code, or stepped, without being read there.
+    written: HashSet<Declaration>,
+    /// The variables `defaultproperties` sets.
+    defaulted: HashSet<Declaration>,
+    /// The names of uses that may be of any variable of that name, because
+    /// what they're a member of isn't known.
+    read_names: HashSet<Name>,
+    written_names: HashSet<Name>,
+    defaulted_names: HashSet<Name>,
+}
+
+impl VariableUses {
+    /// The uses of variables in every class of `project`. Being named in the
+    /// replication block isn't a use, and neither is a string that happens
+    /// to hold a name: native code and `GetPropertyText` aren't looked for.
+    fn of(project: &Project) -> VariableUses {
+        let mut uses = VariableUses::default();
+        for class in project.classes() {
+            let table = project.table(class);
+            let mut add = |used: Used, name: &str, kind: ReferenceKind| {
+                let (declared, names) = match kind {
+                    ReferenceKind::Read | ReferenceKind::Call => {
+                        (&mut uses.read, &mut uses.read_names)
+                    }
+                    ReferenceKind::Write => (&mut uses.written, &mut uses.written_names),
+                    ReferenceKind::DefaultProperty => {
+                        (&mut uses.defaulted, &mut uses.defaulted_names)
+                    }
+                    ReferenceKind::Replication | ReferenceKind::Name => return,
+                };
+                match used {
+                    Used::Declared(variable)
+                        if matches!(project.symbol(variable).kind, SymbolKind::Variable { .. }) =>
+                    {
+                        declared.insert(variable);
+                    }
+                    Used::Unknown => names.extend(project.interned(name)),
+                    // A function, const or the like.
+                    _ => {}
+                }
+            };
+            for reference in table.references() {
+                if matches!(
+                    table.symbol(reference.symbol).kind,
+                    SymbolKind::Variable { .. }
+                ) {
+                    add(
+                        Used::Declared(Declaration {
+                            class,
+                            symbol: reference.symbol,
+                        }),
+                        &reference.text,
+                        reference.kind,
+                    );
+                }
+            }
+            for name in table.unresolved_uses() {
+                let used = inherited(project, class, name.scope, &name.namespaces, &name.name);
+                add(used, name.name.as_str(), name.kind);
+            }
+            for member in table.member_uses() {
+                add(
+                    member_used(project, class, member),
+                    member.name.as_str(),
+                    member.kind,
+                );
+            }
+            // A subclass's `defaultproperties` sets what a parent declares.
+            for name in table.unresolved_default_properties() {
+                let used = used(project.lookup(class, Namespace::Value, &name.name));
+                add(used, name.name.as_str(), ReferenceKind::DefaultProperty);
+            }
+            // A subobject's, those of its class.
+            for name in table.object_defaults() {
+                add(Used::Unknown, name.as_str(), ReferenceKind::DefaultProperty);
+            }
+        }
+        uses
+    }
+
+    fn is_read(&self, variable: Declaration, name: Name) -> bool {
+        self.read.contains(&variable) || self.read_names.contains(&name)
+    }
+}
+
+/// The modifiers of a variable that something outside the project's code
+/// may use: native code, the engine's loading of `.ini` and `.int` files and
+/// its input, and the components it creates for an `automated` variable. A
+/// `deprecated` variable is kept so that old packages still load.
+const USED_FROM_OUTSIDE: &[VarModifier] = &[
+    VarModifier::Native,
+    VarModifier::Config,
+    VarModifier::GlobalConfig,
+    VarModifier::Localized,
+    VarModifier::Input,
+    VarModifier::Automated,
+    VarModifier::Deprecated,
+];
+
+/// R021 and R022: a variable nothing in the project reads. R021 if nothing
+/// assigns it either, in code or in `defaultproperties`; R022 if something
+/// does, as setting one isn't using it.
+///
+/// Only variables of a class whose whole chain is in the project and that
+/// isn't native, and not native, `config`, `localized`, `input`, `automated`
+/// or `deprecated` ones, nor `private` ones (R011's). A use is looked up as
+/// R020's are: through the type of what it's a member of, where that's
+/// known; where it isn't, any variable of that name is kept. `var()`
+/// variables are reported like the others: a level may set them, but if no
+/// code reads them they do nothing.
+fn unused_variables(context: &Context, class: ClassId, errors: &mut Vec<ProgramError>) {
+    let project = context.project;
+    let table = project.table(class);
+    if !project.is_complete(class) || table.class().is_some_and(|c| c.is_native) {
+        return;
+    }
+    for (id, symbol) in table.iter() {
+        let SymbolKind::Variable { modifiers, .. } = &symbol.kind else {
+            continue;
+        };
+        if symbol.scope != ScopeId::CLASS
+            || symbol.access == Access::Private
+            || USED_FROM_OUTSIDE.iter().any(|m| modifiers.contains(m))
+        {
+            continue;
+        }
+        let variable = Declaration { class, symbol: id };
+        let name = project
+            .interned(symbol.name.as_str())
+            .expect("a declared name is interned");
+        let uses = context.variable_uses();
+        if uses.is_read(variable, name) {
+            continue;
+        }
+        let written = uses.written.contains(&variable) || uses.written_names.contains(&name);
+        let defaulted = uses.defaulted.contains(&variable) || uses.defaulted_names.contains(&name);
+        let (lint, message) = match (written, defaulted) {
+            (false, false) => (
+                Lint::UnusedVariable,
+                format!(
+                    "`{}` is never used: nothing in the project reads or sets it",
+                    symbol.name.as_str()
+                ),
+            ),
+            (written, defaulted) => (
+                Lint::VariableSetButNeverRead,
+                format!(
+                    "`{}` is set but never read: it's {}, and nothing reads it",
+                    symbol.name.as_str(),
+                    match (written, defaulted) {
+                        (true, true) => "assigned in code and set in `defaultproperties`",
+                        (true, false) => "only assigned in code",
+                        _ => "only set in `defaultproperties`",
+                    }
+                ),
+            ),
+        };
+        errors.push(ProgramError {
+            message,
+            span: symbol.span,
+            severity: lint.severity(),
+            lint: Some(lint),
+            fix: None,
+        });
     }
 }

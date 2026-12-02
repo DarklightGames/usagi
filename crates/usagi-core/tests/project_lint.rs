@@ -1,7 +1,7 @@
 // Tests for the lints that look at other classes.
 use std::path::PathBuf;
 use usagi_core::project_lint;
-use usagi_core::{ClassId, Lint, Origin, Project, parse_program};
+use usagi_core::{Applicability, ClassId, Lint, Origin, Project, parse_program};
 
 fn project(sources: &[&str]) -> Project {
     let files = sources
@@ -30,6 +30,7 @@ fn undeclared(sources: &[&str]) -> Vec<(usize, String)> {
     let class = p.classes().last().unwrap();
     project_lint::lint(&p, class, last)
         .into_iter()
+        .filter(|e| e.lint == Some(Lint::UndeclaredDefaultProperty))
         .map(|e| {
             assert_eq!(e.lint, Some(Lint::UndeclaredDefaultProperty));
             assert!(e.fix.is_none());
@@ -173,7 +174,10 @@ fn parsing_does_not_call_a_suppression_of_a_project_lint_unused() {
 fn a_class_with_nothing_to_report_costs_nothing() {
     let p = project(&[OBJECT]);
     let class: ClassId = p.class("Object").unwrap();
-    assert!(project_lint::lint(&p, class, OBJECT).is_empty());
+    // Only its unused variable, `Flags`.
+    let errors = project_lint::lint(&p, class, OBJECT);
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].lint, Some(Lint::UnusedVariable));
 }
 
 // S018 non-exhaustive-switch, and the typing it rests on.
@@ -661,6 +665,7 @@ fn an_actor_reference_can_be_suppressed() {
     let class = p.class("BarObject").unwrap();
     let lines: Vec<usize> = project_lint::lint(&p, class, bar)
         .iter()
+        .filter(|e| e.lint == Some(Lint::ActorReferenceInObject))
         .map(|e| e.span.line.unwrap())
         .collect();
     assert_eq!(lines, [3]);
@@ -1364,4 +1369,638 @@ fn a_parent_in_the_packages() {
     // Without the text of the file, no fix is offered.
     let errors = project_lint::check_in(&context, class);
     assert!(errors[0].fix.is_none());
+}
+
+// R020 unused-function.
+
+/// The names of the functions R020 reports in the class named `class`.
+fn unused(sources: &[&str], class: &str) -> Vec<String> {
+    let p = project(sources);
+    let class = p.class(class).unwrap();
+    let table = p.table(class);
+    project_lint::check(&p, class)
+        .into_iter()
+        .filter(|e| e.lint == Some(Lint::UnusedFunction))
+        .map(|e| {
+            assert_eq!(e.severity, Lint::UnusedFunction.severity());
+            assert!(e.fix.is_none());
+            let (_, symbol) = table
+                .iter()
+                .find(|(_, s)| s.span.start == e.span.start)
+                .expect("the span is a function's name");
+            symbol.name.as_str().to_string()
+        })
+        .collect()
+}
+
+const USED: &str = "class Used extends Object;\n\
+    delegate OnX();\n\
+    function Lonely() {}\n\
+    function Recursive(int N) { if (N > 0) Recursive(N - 1); }\n\
+    function CalledHere() {}\n\
+    function Caller() { CalledHere(); }\n\
+    function ByMember() {}\n\
+    function ByStatic() {}\n\
+    function BySuper() {}\n\
+    function ByChild() {}\n\
+    function AssignedInCode() {}\n\
+    function AssignedInDefaults() {}\n\
+    function Setup() { OnX = AssignedInCode; }\n\
+    function ReplicatedOnly() {}\n\
+    function IgnoredOnly() {}\n\
+    function Bodyless();\n\
+    private function Hidden() {}\n\
+    event Fired() {}\n\
+    exec function Console() {}\n\
+    native function Nat();\n\
+    latent function Wait();\n\
+    static final operator(16) int * (int A, Object B) { return A; }\n\
+    replication { reliable if (Role == ROLE_Authority) ReplicatedOnly; }\n\
+    state S\n\
+    {\n\
+    \x20   ignores IgnoredOnly;\n\
+    \x20   function Lonely() {}\n\
+    \x20   function OnlyInState() {}\n\
+    \x20   function CalledInState() {}\n\
+    Begin:\n\
+    \x20   CalledInState();\n\
+    }\n\
+    defaultproperties\n\
+    {\n\
+    \x20   OnX=AssignedInDefaults\n\
+    }\n";
+
+const USER: &str = "class User extends Object;\n\
+    var Used U;\n\
+    function F() { U.ByMember(); class'Used'.static.ByStatic(); U.Caller(); U.Setup(); }\n\
+    function G() { F(); }\n";
+
+const CHILD: &str = "class UsedChild extends Used;\n\
+    function Lonely() { Super.Lonely(); }\n\
+    function H() { Super.BySuper(); ByChild(); H(); }\n";
+
+#[test]
+fn functions_nothing_uses() {
+    assert_eq!(
+        unused(&[OBJECT, USED, USER, CHILD], "Used"),
+        [
+            "Lonely",
+            "Recursive",
+            "ReplicatedOnly",
+            "IgnoredOnly",
+            "Bodyless",
+            "OnlyInState"
+        ]
+    );
+    // `G` is never called; `F` is, by `G`. An override isn't reported, and a
+    // function that only calls itself is.
+    assert_eq!(unused(&[OBJECT, USED, USER, CHILD], "User"), ["G"]);
+    assert_eq!(unused(&[OBJECT, USED, USER, CHILD], "UsedChild"), ["H"]);
+    // Without the classes that use them, they're unused.
+    assert_eq!(
+        unused(&[OBJECT, USED], "Used"),
+        [
+            "Lonely",
+            "Recursive",
+            "Caller",
+            "ByMember",
+            "ByStatic",
+            "BySuper",
+            "ByChild",
+            "Setup",
+            "ReplicatedOnly",
+            "IgnoredOnly",
+            "Bodyless",
+            "OnlyInState"
+        ]
+    );
+}
+
+#[test]
+fn unused_functions_need_the_whole_chain_and_script() {
+    // The parent isn't in the project: `F` may override one of its events.
+    let orphan = "class Orphan extends Missing;\nfunction F() {}\n";
+    assert!(unused(&[OBJECT, orphan], "Orphan").is_empty());
+    // Native code may call a native class's functions by name.
+    let native = "class Nat extends Object native;\nfunction F() {}\n";
+    assert!(unused(&[OBJECT, native], "Nat").is_empty());
+    // A state's function may override an event the class inherits.
+    let state = "class St extends Object;\nevent Tick() {}\nstate S { function Tick() {} }\n";
+    assert!(unused(&[OBJECT, state], "St").is_empty());
+}
+
+#[test]
+fn unused_function_message_and_suppression() {
+    let source =
+        "class Q extends Object;\nfunction F() {}\n// usagi: ignore[R020]\nfunction G() {}\n";
+    let p = project(&[OBJECT, source]);
+    let class = p.class("Q").unwrap();
+    let errors = project_lint::lint(&p, class, source);
+    let errors: Vec<_> = errors
+        .iter()
+        .filter(|e| e.lint == Some(Lint::UnusedFunction))
+        .collect();
+    assert_eq!(errors.len(), 1);
+    assert_eq!(
+        errors[0].message,
+        "`F` is never used: nothing in the project calls it or refers to it"
+    );
+    assert_eq!(errors[0].span.line, Some(2));
+}
+
+/// Two classes with functions of the same names, which the uses in `code`
+/// (the body of a function of a third class) may tell apart. The functions
+/// of each that R020 reports, as `Class.Function`.
+fn unused_of_two(code: &str) -> Vec<String> {
+    let gun = "class Gun extends Object;\n\
+        struct SAim { var int Pitch; };\n\
+        var int Ammo;\n\
+        var SAim Aim;\n\
+        function Fire() {}\n\
+        static function Make() {}\n\
+        function Handler() {}\n\
+        state Firing { function Fire() {} }\n";
+    let bow = "class Bow extends Object;\n\
+        function Fire() {}\n\
+        static function Make() {}\n\
+        function Handler() {}\n\
+        function Ammo() {}\n\
+        function Pitch() {}\n\
+        function Unknown() {}\n";
+    let user = format!(
+        "class User extends Object;\n\
+        var Gun G;\n\
+        var class<Gun> GC;\n\
+        var array<Object> Things;\n\
+        delegate OnX();\n\
+        function Use() {{ {} }}\n",
+        code
+    );
+    let sources = [OBJECT, gun, bow, user.as_str()];
+    ["Gun", "Bow"]
+        .iter()
+        .flat_map(|class| {
+            unused(&sources, class)
+                .into_iter()
+                .map(move |f| format!("{}.{}", class, f))
+        })
+        .filter(|f| f != "Bow.Unknown")
+        .collect()
+}
+
+#[test]
+fn uses_are_looked_up_by_the_type_they_are_on() {
+    let none = || {
+        vec![
+            "Gun.Fire",
+            "Gun.Make",
+            "Gun.Handler",
+            "Bow.Fire",
+            "Bow.Make",
+            "Bow.Handler",
+            "Bow.Ammo",
+            "Bow.Pitch",
+        ]
+    };
+    let without = |used: &[&str]| -> Vec<String> {
+        none()
+            .into_iter()
+            .filter(|f| !used.contains(f))
+            .map(String::from)
+            .collect()
+    };
+    assert_eq!(unused_of_two(""), without(&[]));
+    // A call on an object of a known class is that class's function.
+    assert_eq!(unused_of_two("G.Fire();"), without(&["Gun.Fire"]));
+    assert_eq!(unused_of_two("Gun(G).Fire();"), without(&["Gun.Fire"]));
+    assert_eq!(
+        unused_of_two("class'Gun'.static.Make();"),
+        without(&["Gun.Make"])
+    );
+    assert_eq!(unused_of_two("GC.static.Make();"), without(&["Gun.Make"]));
+    assert_eq!(unused_of_two("G.static.Make();"), without(&["Gun.Make"]));
+    // A function as a value, assigned to a delegate.
+    assert_eq!(unused_of_two("OnX = G.Handler;"), without(&["Gun.Handler"]));
+    // A variable of the same name isn't the function, nor is a default value.
+    assert_eq!(unused_of_two("G.Ammo = 1;"), without(&[]));
+    assert_eq!(unused_of_two("G.default.Ammo = 1;"), without(&[]));
+    // What it's on has no known class: any function of the name may be it.
+    assert_eq!(
+        unused_of_two("Things[0].Fire();"),
+        without(&["Gun.Fire", "Bow.Fire"])
+    );
+    assert_eq!(unused_of_two("G.Aim.Pitch = 1;"), without(&["Bow.Pitch"]));
+    assert_eq!(
+        unused_of_two("Things[0].static.Make();"),
+        without(&["Gun.Make", "Bow.Make"])
+    );
+    assert_eq!(
+        unused_of_two("Mystery.static.Make();"),
+        without(&["Gun.Make", "Bow.Make"])
+    );
+    // A function the class doesn't have, so its name is all that's known.
+    assert_eq!(unused_of_two("G.Unknown();"), without(&[]));
+    assert_eq!(
+        unused(
+            &[
+                OBJECT,
+                "class Bow extends Object;\nfunction Unknown() {}\n",
+                "class Gun extends Object;\nvar Gun G;\nfunction F() { G.Unknown(); }\nfunction H() { F(); H(); }\n"
+            ],
+            "Bow"
+        ),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn inherited_names_and_super_are_looked_up_in_the_parents() {
+    let base = "class Base extends Object;\n\
+        var int Count;\n\
+        function Fire() {}\n\
+        function Reload() {}\n\
+        state Firing { function Shoot() {} }\n";
+    let other = "class Other extends Object;\n\
+        function Fire() {}\n\
+        function Reload() {}\n\
+        function Count() {}\n\
+        function Shoot() {}\n";
+    let child = "class Child extends Base;\n\
+        function F() { Fire(); Count = 1; }\n\
+        function G() { Super(Base).Reload(); F(); G(); }\n\
+        state Firing { function H() { Shoot(); H(); } Begin: G(); H(); }\n";
+    let sources = [OBJECT, base, other, child];
+    assert_eq!(unused(&sources, "Base"), Vec::<String>::new());
+    assert_eq!(
+        unused(&sources, "Other"),
+        ["Fire", "Reload", "Count", "Shoot"]
+    );
+    // `Super` in a class whose parent isn't in the project: it may be any
+    // `Fire`.
+    let orphan = "class Orphan extends Missing;\nfunction F() { Super.Fire(); }\n";
+    assert_eq!(
+        unused(&[OBJECT, other, orphan], "Other"),
+        ["Reload", "Count", "Shoot"]
+    );
+}
+
+#[test]
+fn delegates_assigned_in_default_properties() {
+    let other = "class Other extends Object;\n\
+        function OnPlain() {}\n\
+        function OnQualified() {}\n\
+        function OnSubobject() {}\n\
+        function OnMissing() {}\n";
+    let page = "class Page extends Object;\n\
+        delegate OnX();\n\
+        function OnPlain() {}\n\
+        function OnQualified() {}\n\
+        defaultproperties\n\
+        {\n\
+        \x20   Begin Object Class=Object Name=Button\n\
+        \x20       OnX=OnPlain\n\
+        \x20       OnX=Page.OnQualified\n\
+        \x20       OnX=Button.OnSubobject\n\
+        \x20       OnX=Other.Nothing\n\
+        \x20   End Object\n\
+        }\n";
+    let sources = [OBJECT, other, page];
+    assert_eq!(unused(&sources, "Page"), Vec::<String>::new());
+    // A subobject's function may be any of the name.
+    assert_eq!(
+        unused(&sources, "Other"),
+        ["OnPlain", "OnQualified", "OnMissing"]
+    );
+}
+
+#[test]
+fn state_functions_override_their_parent_states() {
+    let parent = "class P extends Object;\n\
+        function Tick() {}\n\
+        state S { function Enter() {} Begin: Enter(); }\n";
+    let child = "class C extends P;\n\
+        state S { function Enter() {} function Own() {} }\n\
+        state A { function Shared() {} Begin: Shared(); }\n\
+        state B extends A { function Shared() {} function Tick() {} }\n";
+    // `C`'s `S.Enter` overrides `P`'s, `B.Shared` overrides `A.Shared`, and
+    // `B.Tick` the class's: only `S.Own` is its own, and nothing calls it.
+    assert_eq!(unused(&[OBJECT, parent, child], "C"), ["Own"]);
+    assert_eq!(unused(&[OBJECT, parent, child], "P"), ["Tick"]);
+    // A class whose parent isn't in the project still uses what it calls.
+    let orphan = "class Orphan extends Missing;\n\
+        var P Other;\n\
+        state S { function F() {} Begin: F(); Other.Tick(); }\n";
+    assert_eq!(unused(&[OBJECT, parent, orphan], "P"), Vec::<String>::new());
+}
+
+/// The last source with R020's fixes applied, and the functions reported
+/// without a fix.
+fn remove_unused(sources: &[&str]) -> (String, Vec<String>) {
+    let p = project(sources);
+    let last = sources.last().unwrap();
+    let class = p.classes().last().unwrap();
+    let errors: Vec<_> = project_lint::lint(&p, class, last)
+        .into_iter()
+        .filter(|e| e.lint == Some(Lint::UnusedFunction))
+        .collect();
+    let fixes: Vec<_> = errors.iter().filter_map(|e| e.fix.clone()).collect();
+    for fix in &fixes {
+        assert_eq!(fix.applicability, Applicability::Unsafe);
+        assert!(fix.title.starts_with("Remove the function `"));
+    }
+    let unfixed = errors
+        .iter()
+        .filter(|e| e.fix.is_none())
+        .map(|e| last[e.span.start..e.span.end].to_string())
+        .collect();
+    (usagi_core::fix::apply(last, &fixes).0, unfixed)
+}
+
+#[test]
+fn removing_unused_functions() {
+    let source = "class Q extends Object;\n\
+        \n\
+        function Used() {}\n\
+        \n\
+        \x20 \t\n\
+        function F()\n\
+        {\n\
+        \x20   Used();\n\
+        }\n\
+        \n\
+        // About G\n\
+        \n\
+        \x20 simulated function G(); // A stub.\n\
+        var int X; function H() {}\n\
+        defaultproperties\n\
+        {\n\
+        }\n";
+    let fixed = "class Q extends Object;\n\
+        \n\
+        function Used() {}\n\
+        \n\
+        // About G\n\
+        var int X; \n\
+        defaultproperties\n\
+        {\n\
+        }\n";
+    assert_eq!(
+        remove_unused(&[OBJECT, source]),
+        (fixed.to_string(), vec![])
+    );
+    // Line endings are kept.
+    let crlf = |s: &str| s.replace('\n', "\r\n");
+    assert_eq!(
+        remove_unused(&[OBJECT, &crlf(source)]),
+        (crlf(fixed), vec![])
+    );
+    // The last line, with no line ending.
+    assert_eq!(
+        remove_unused(&[OBJECT, "class Q extends Object;\n\nfunction F() {}"]),
+        ("class Q extends Object;\n".to_string(), vec![])
+    );
+}
+
+#[test]
+fn unused_functions_that_code_needs_to_compile_have_no_fix() {
+    // Named in the replication block, or in a state's `ignores`.
+    let net = "class N extends Object;\n\
+        var int V;\n\
+        replication { reliable if (Role == ROLE_Authority) Rep, V; }\n\
+        function Rep() {}\n\
+        function Ignored() {}\n\
+        function Gone() {}\n";
+    // (An `ignores` of a function nobody declares doesn't compile anyway.)
+    let child = "class C extends N;\nstate S { ignores Ignored, Nothing; }\n";
+    let (fixed, unfixed) = remove_unused(&[OBJECT, child, net]);
+    assert_eq!(unfixed, ["Rep", "Ignored"]);
+    assert!(!fixed.contains("Gone"));
+    // A class whose parent isn't in the project may ignore any of the name.
+    let orphan = "class O extends Missing;\nstate S { ignores Gone; }\n";
+    assert_eq!(
+        remove_unused(&[OBJECT, child, orphan, net]).1,
+        ["Rep", "Ignored", "Gone"]
+    );
+    // Another function of its family may call it as `Super.Hook()`.
+    let base = "class B extends Object;\nfunction Hook() {}\n";
+    let derived = "class D extends B;\nfunction Hook() { Super.Hook(); }\n";
+    assert_eq!(remove_unused(&[OBJECT, derived, base]).1, ["Hook"]);
+    // Without the source, there's no fix.
+    let p = project(&[OBJECT, base]);
+    let class = p.class("B").unwrap();
+    assert!(
+        project_lint::check(&p, class)
+            .iter()
+            .all(|e| e.fix.is_none())
+    );
+}
+
+#[test]
+fn a_state_function_that_overrides_nothing_says_so() {
+    // As if meant to override the weapon's function, in the pawn's state.
+    let weapon = "class Weapon extends Object;\nfunction bool AllowSprint() { return true; }\n";
+    let pawn = "class Pawn extends Object;\n\
+        var Weapon W;\n\
+        function bool CanSprint() { return W.AllowSprint(); }\n\
+        state Mantling { function bool AllowSprint(); }\n\
+        function Tick() { CanSprint(); Tick(); }\n";
+    let p = project(&[OBJECT, weapon, pawn]);
+    let class = p.class("Pawn").unwrap();
+    let messages: Vec<_> = project_lint::check(&p, class)
+        .into_iter()
+        .filter(|e| e.lint == Some(Lint::UnusedFunction))
+        .map(|e| e.message)
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            "`AllowSprint` is never used: it's declared in state `Mantling`, but `Pawn` has no \
+             function of that name for it to override, and nothing calls it",
+            "`Tick` is never used: nothing in the project calls it or refers to it",
+        ]
+    );
+}
+
+// R021 unused-variable and R022 variable-set-but-never-read.
+
+/// The `(code, name)` of each R021 and R022 problem in the class named
+/// `class`, in order.
+fn unread(sources: &[&str], class: &str) -> Vec<(&'static str, String)> {
+    let p = project(sources);
+    let class = p.class(class).unwrap();
+    let table = p.table(class);
+    project_lint::check(&p, class)
+        .into_iter()
+        .filter(|e| {
+            matches!(
+                e.lint,
+                Some(Lint::UnusedVariable | Lint::VariableSetButNeverRead)
+            )
+        })
+        .map(|e| {
+            let lint = e.lint.unwrap();
+            assert_eq!(e.severity, lint.severity());
+            assert!(e.fix.is_none());
+            let (_, symbol) = table
+                .iter()
+                .find(|(_, s)| s.span.start == e.span.start)
+                .expect("the span is a variable's name");
+            (lint.code(), symbol.name.as_str().to_string())
+        })
+        .collect()
+}
+
+const VARS: &str = "class Vars extends Object;\n\
+    var int Unused;\n\
+    var int A, B;\n\
+    var int OnlyDefault;\n\
+    var int OnlyWritten;\n\
+    var int Both;\n\
+    var int Read;\n\
+    var int ReadByMember;\n\
+    var int ReadByDefault;\n\
+    var int ReadByChild;\n\
+    var int WrittenByMember;\n\
+    var int ReadUnknown;\n\
+    var int ReadInState;\n\
+    var int Replicated;\n\
+    var int InSubobject;\n\
+    var int SetByChild;\n\
+    var() int Edited;\n\
+    var private int Hidden;\n\
+    var native int Nat;\n\
+    var config int Conf;\n\
+    var globalconfig int Global;\n\
+    var localized string Loc;\n\
+    var input float Axis;\n\
+    var automated int Auto;\n\
+    var deprecated int Old;\n\
+    function F() { local int L; L = Read + B; OnlyWritten = 2; Both = 1; L = Default.A; }\n\
+    replication { reliable if (Role == ROLE_Authority) Replicated; }\n\
+    state S { Begin: ReadInState++; Sleep(ReadInState); }\n\
+    defaultproperties\n\
+    {\n\
+    \x20   OnlyDefault=1\n\
+    \x20   Both=2\n\
+    \x20   Begin Object Class=Foo Name=Sub\n\
+    \x20       InSubobject=1\n\
+    \x20   End Object\n\
+    }\n";
+
+const VARS_USER: &str = "class VarUser extends Vars;\n\
+    var Vars Other;\n\
+    var int OwnUnused;\n\
+    function G(Vars V, Object O) {\n\
+    \x20   local int L;\n\
+    \x20   L = V.ReadByMember;\n\
+    \x20   L = class'Vars'.default.ReadByDefault;\n\
+    \x20   L = ReadByChild;\n\
+    \x20   Other.WrittenByMember = 1;\n\
+    \x20   L = O.ReadUnknown;\n\
+    }\n\
+    defaultproperties\n\
+    {\n\
+    \x20   SetByChild=3\n\
+    }\n";
+
+#[test]
+fn variables_nothing_reads() {
+    let vars = [OBJECT, VARS, VARS_USER];
+    let expected = |list: &[(&'static str, &str)]| {
+        list.iter()
+            .map(|&(code, name)| (code, name.to_string()))
+            .collect::<Vec<_>>()
+    };
+    // Not reported: variables read in code (`B`, `Read`, `Default.A`, state
+    // code), through another object (`ReadByMember`, `ReadByDefault`,
+    // `ReadByChild`) or through one whose type isn't known (`ReadUnknown`),
+    // and those that native code, the `.ini` and `.int` files, input, the
+    // engine's components or old packages may use, and private ones (R011).
+    assert_eq!(
+        unread(&vars, "Vars"),
+        expected(&[
+            ("R021", "Unused"),
+            ("R022", "OnlyDefault"),
+            ("R022", "OnlyWritten"),
+            ("R022", "Both"),
+            ("R022", "WrittenByMember"),
+            // Being replicated isn't a use.
+            ("R021", "Replicated"),
+            // A subobject's block sets its class's variables, by name.
+            ("R022", "InSubobject"),
+            // A child's `defaultproperties` sets the parent's variable.
+            ("R022", "SetByChild"),
+            // `var()` isn't exempt.
+            ("R021", "Edited"),
+        ])
+    );
+    assert_eq!(unread(&vars, "VarUser"), expected(&[("R021", "OwnUnused")]));
+    // Without the class that reads them, they're unused.
+    assert_eq!(
+        unread(&[OBJECT, VARS], "Vars")
+            .into_iter()
+            .map(|(_, name)| name)
+            .collect::<Vec<_>>(),
+        [
+            "Unused",
+            "OnlyDefault",
+            "OnlyWritten",
+            "Both",
+            "ReadByMember",
+            "ReadByDefault",
+            "ReadByChild",
+            "WrittenByMember",
+            "ReadUnknown",
+            "Replicated",
+            "InSubobject",
+            "SetByChild",
+            "Edited"
+        ]
+    );
+}
+
+#[test]
+fn unread_variables_say_what_sets_them() {
+    let p = project(&[OBJECT, VARS]);
+    let class = p.class("Vars").unwrap();
+    let messages: Vec<String> = project_lint::check(&p, class)
+        .into_iter()
+        .map(|e| e.message)
+        .collect();
+    for expected in [
+        "`Unused` is never used: nothing in the project reads or sets it",
+        "`OnlyWritten` is set but never read: it's only assigned in code, and nothing reads it",
+        "`OnlyDefault` is set but never read: it's only set in `defaultproperties`, and nothing reads it",
+        "`Both` is set but never read: it's assigned in code and set in `defaultproperties`, and nothing reads it",
+    ] {
+        assert!(messages.iter().any(|m| m == expected), "{expected}");
+    }
+}
+
+#[test]
+fn variables_of_incomplete_and_native_classes_are_kept() {
+    // The parent isn't in the project: the class's variables may be read by
+    // code there.
+    assert_eq!(
+        unread(
+            &[OBJECT, "class Orphan extends Missing;\nvar int X;\n"],
+            "Orphan"
+        ),
+        []
+    );
+    // Native code may read a native class's variables.
+    assert_eq!(
+        unread(
+            &[OBJECT, "class Nat extends Object native;\nvar int X;\n"],
+            "Nat"
+        ),
+        []
+    );
+    // A suppression comment works as it does for the others.
+    let source = "class Q extends Object;\n// usagi: ignore[R021]\nvar int X;\nvar int Y;\n";
+    let p = project(&[OBJECT, source]);
+    let class = p.class("Q").unwrap();
+    let errors = project_lint::lint(&p, class, source);
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].message.contains("`Y`"));
 }

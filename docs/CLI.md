@@ -51,6 +51,7 @@ recovered from are also shown, under the code `parse`.
 | `--no-project` | Don't index the project's classes, which turns off the lints that need it (see below). |
 | `--fix` | Apply safe fixes to the files, then report the problems that are left. |
 | `--diff` | Print the changes `--fix` would make, as a unified diff, without changing any file. On a terminal (see `--color`), removed lines are red, added lines green, hunk headers cyan and file headers bold. |
+| `--unsafe-fixes` | With `--fix` or `--diff`, apply unsafe fixes too: those that may change what the code does, such as R020's removing a function nothing in the project uses. |
 | `--add-ignore[=STYLE]` | Suppress the reported lint problems by writing `// usagi: ignore[...]` comments (see below), then exit with 0. `STYLE` is `name` (the default) or `code`; it must be attached with `=`. Can't be combined with `--fix` or `--diff`. |
 | `--strict` | Treat recovered problems as errors, as `parse --strict` does. |
 | `--include GLOB,...` / `--exclude GLOB,...` | Choose files (see below), replacing the configured lists. |
@@ -92,7 +93,9 @@ The index is also built when a lint that looks at other classes is selected
 (`C017 undeclared-default-property`, `C018 actor-reference-in-object`,
 `C019 unassigned-object-local`, `C020 unassigned-bool-condition`,
 `S018 non-exhaustive-switch`, `S019 could-be-static`,
-`S020 unassigned-out-argument`). Those lints are **opt-in**, as is
+`S020 unassigned-out-argument`, `R019 redundant-default-property`,
+`R020 unused-function`, `R021 unused-variable`,
+`R022 variable-set-but-never-read`). Those lints are **opt-in**, as is
 `S022 unchecked-spawn`, which needs no project: only a
 selector that names one, by its code or its name, selects it, so `ALL`, `C` and
 `correctness` don't. Select one with `--select C017` or `--extend-select C017`,
@@ -120,7 +123,10 @@ suppressed problem isn't reported or fixed, whatever the selection.
 
 Problems that `--fix` can fix are marked `[*]` in the concise format, and
 have a "fixable with --fix" note in the full format. Only *safe* fixes, which
-never change what the code does, are applied; see
+never change what the code does, are applied, unless `--unsafe-fixes` is given
+too: then unsafe fixes are applied as well (the full format notes them as
+"fixable with --fix --unsafe-fixes", and the concise format doesn't mark them);
+see
 [STATIC_ANALYSIS.md](STATIC_ANALYSIS.md#fixes) for which lints have them. Only
 selected lints are fixed, so `usagi lint --fix --select R008` fixes nothing
 else.
@@ -131,7 +137,7 @@ the encoding they were read in, with their line endings unchanged. A fix whose
 text that encoding can't store (e.g. a character above U+00FF in a Latin-1
 file) is not applied.
 
-Fixes from lints that look at other classes (R019) are applied once, after
+Fixes from lints that look at other classes (R019, R020) are applied once, after
 those lints have run on every class, on top of the file's own fixes. When
 any is applied, `--fix` lints the files again to report what's left where it
 now is.

@@ -653,6 +653,12 @@ pub struct LintArgs {
     #[arg(long, conflicts_with = "fix")]
     pub diff: bool,
 
+    /// With `--fix` or `--diff`, apply unsafe fixes too: those that may
+    /// change what the code does, such as removing a function that nothing
+    /// in the project uses.
+    #[arg(long)]
+    pub unsafe_fixes: bool,
+
     /// Suppress the reported problems by adding `// usagi: ignore[...]`
     /// comments above the lines they start on, naming lints by `name`
     /// (the default) or `code`.

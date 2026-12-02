@@ -33,7 +33,7 @@ impl ClassId {
 /// A name with its case folded and interned: comparing and hashing it is
 /// comparing and hashing an integer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct Name(u32);
+pub(crate) struct Name(u32);
 
 /// Folds a name's case, as UnrealScript compares names (ASCII only).
 fn fold(name: &str) -> Cow<'_, str> {
@@ -251,6 +251,11 @@ impl Project {
             by_name,
             problems,
         }
+    }
+
+    /// `name`, interned, if the project declares something of that name.
+    pub(crate) fn interned(&self, name: &str) -> Option<Name> {
+        self.names.get(name)
     }
 
     /// The number of classes.

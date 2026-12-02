@@ -131,6 +131,9 @@ macro_rules! lints {
                         | Lint::UnassignedBoolCondition
                         | Lint::UnassignedOutArgument
                         | Lint::RedundantDefaultProperty
+                        | Lint::UnusedFunction
+                        | Lint::UnusedVariable
+                        | Lint::VariableSetButNeverRead
                 )
             }
 
@@ -283,6 +286,12 @@ lints! {
         "A function with an empty body, `{}`, which is the same as no body, `;`."),
     RedundantDefaultProperty = ("R019", "redundant-default-property", Redundancy, Warning, Sometimes,
         "A `defaultproperties` line that doesn't change the class's defaults: the value is what it inherits, or another line sets it again."),
+    UnusedFunction = ("R020", "unused-function", Redundancy, Warning, Sometimes,
+        "A function that nothing in the project calls or refers to."),
+    UnusedVariable = ("R021", "unused-variable", Redundancy, Warning, Never,
+        "A `var` that nothing in the project reads, assigns or gives a default."),
+    VariableSetButNeverRead = ("R022", "variable-set-but-never-read", Redundancy, Warning, Never,
+        "A `var` that the project only ever assigns, in code or in `defaultproperties`, and never reads."),
 
     // Naming
     ConstNameCase = ("N001", "const-name-case", Naming, Warning, Never,

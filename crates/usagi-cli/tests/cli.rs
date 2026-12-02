@@ -460,6 +460,123 @@ fn could_be_static_is_opt_in() {
 }
 
 #[test]
+fn unused_function_is_opt_in_and_sees_every_file() {
+    let dir = project(&[
+        ("Core/Classes/Object.uc", "class Object;\n"),
+        (
+            "Mod/Classes/Pawn.uc",
+            "class Pawn extends Object;\nfunction Used();\nfunction Unused();\n",
+        ),
+        (
+            "Mod/Classes/Gun.uc",
+            "class Gun extends Object;\nvar Pawn P;\nfunction Fire() { P.Used(); }\n",
+        ),
+    ]);
+    let run = |args: &[&str]| {
+        let output = usagi(dir.path())
+            .args(["lint", "--format", "concise"])
+            .args(args)
+            .output()
+            .unwrap();
+        String::from_utf8(output.stdout).unwrap()
+    };
+    assert_eq!(run(&["--select", "ALL"]), "");
+    let found = "Mod/Classes/Gun.uc:3:10: R020 `Fire` is never used: nothing in the project calls it or refers to it\n\
+                 Mod/Classes/Pawn.uc:3:10: R020 `Unused` is never used: nothing in the project calls it or refers to it\n";
+    assert_eq!(run(&["--select", "R020"]), found);
+    assert_eq!(run(&["--select", "unused-function"]), found);
+    // A call in a file that isn't linted still counts.
+    assert_eq!(
+        run(&["--select", "R020", "--exclude", "Mod/Classes/Gun.uc"]),
+        "Mod/Classes/Pawn.uc:3:10: R020 `Unused` is never used: nothing in the project calls it or refers to it\n"
+    );
+    assert_eq!(run(&["--select", "R020", "--no-project"]), "");
+}
+
+#[test]
+fn unused_variables_are_opt_in_and_see_every_file() {
+    let dir = project(&[
+        ("Core/Classes/Object.uc", "class Object;\n"),
+        (
+            "Mod/Classes/Pawn.uc",
+            "class Pawn extends Object;\nvar int Read;\nvar int Set;\nvar int Unused;\nfunction F() { Set = 1; }\n",
+        ),
+        (
+            "Mod/Classes/Gun.uc",
+            "class Gun extends Object;\nvar Pawn P;\nfunction Fire() { Log(P.Read); }\n",
+        ),
+    ]);
+    let run = |args: &[&str]| {
+        let output = usagi(dir.path())
+            .args(["lint", "--format", "concise"])
+            .args(args)
+            .output()
+            .unwrap();
+        String::from_utf8(output.stdout).unwrap()
+    };
+    assert_eq!(run(&["--select", "ALL"]), "");
+    assert_eq!(
+        run(&["--select", "R021"]),
+        "Mod/Classes/Pawn.uc:4:9: R021 `Unused` is never used: nothing in the project reads or sets it\n"
+    );
+    assert_eq!(
+        run(&["--select", "variable-set-but-never-read"]),
+        "Mod/Classes/Pawn.uc:3:9: R022 `Set` is set but never read: it's only assigned in code, and nothing reads it\n"
+    );
+    // A read in a file that isn't linted still counts.
+    assert_eq!(
+        run(&["--select", "R021,R022", "--exclude", "Mod/Classes/Gun.uc"]),
+        "Mod/Classes/Pawn.uc:3:9: R022 `Set` is set but never read: it's only assigned in code, and nothing reads it\n\
+         Mod/Classes/Pawn.uc:4:9: R021 `Unused` is never used: nothing in the project reads or sets it\n"
+    );
+    assert_eq!(run(&["--select", "R021,R022", "--no-project"]), "");
+}
+
+#[test]
+fn unused_functions_are_removed_by_unsafe_fixes() {
+    let pawn = "class Pawn extends Object;\n\nfunction Used();\n\n// Nothing calls it.\n\nfunction Unused()\n{\n    Used();\n}\n";
+    let dir = project(&[
+        ("Core/Classes/Object.uc", "class Object;\n"),
+        ("Mod/Classes/Pawn.uc", pawn),
+    ]);
+    let path = dir.path().join("Mod/Classes/Pawn.uc");
+    let run = |args: &[&str]| {
+        let output = usagi(dir.path())
+            .args(["lint", "--select", "R020"])
+            .args(args)
+            .output()
+            .unwrap();
+        (
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    // The full format says how to apply it; the concise format doesn't mark
+    // it fixable with `--fix`.
+    let (out, _) = run(&["--format", "full"]);
+    assert!(
+        out.contains("Remove the function `Unused` (fixable with --fix --unsafe-fixes)"),
+        "{}",
+        out
+    );
+    assert!(!run(&["--format", "concise"]).0.contains("[*]"));
+    // `--fix` alone applies only safe fixes.
+    let (_, err) = run(&["--fix"]);
+    assert!(err.contains("Fixed 0 problems"), "{}", err);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), pawn);
+    let (diff, err) = run(&["--diff", "--unsafe-fixes"]);
+    assert!(diff.contains("-function Unused()"), "{}", diff);
+    assert!(err.contains("Would fix 1 problem in 1 file"), "{}", err);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), pawn);
+    let (_, err) = run(&["--fix", "--unsafe-fixes"]);
+    assert!(err.contains("Fixed 1 problem in 1 file"), "{}", err);
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "class Pawn extends Object;\n\nfunction Used();\n\n// Nothing calls it.\n"
+    );
+}
+
+#[test]
 fn lint_reports_actor_references_in_objects() {
     let dir = project(&[
         ("Core/Classes/Object.uc", "class Object;\n"),
