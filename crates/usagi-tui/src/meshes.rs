@@ -15,7 +15,7 @@ use ratatui::text::Line;
 use ratatui::widgets::{Paragraph, Tabs};
 use usagi_runtime::usagi_pkg::{
     AnimSeq, ConvexVolume, KMeshProps, MeshAnimation, MeshBone, Model, ObjectRef, Package, Quat,
-    Scope, SkeletalMesh, StaticMesh, StaticMeshInstance, VertMesh,
+    Scope, SkeletalMesh, StaticMesh, StaticMeshInstance, TerrainSector, VertMesh,
 };
 
 use crate::data::Data;
@@ -39,6 +39,8 @@ pub struct Tabbed {
     about: String,
     tabs: Vec<(&'static str, Tab)>,
     tab: usize,
+    /// What kind of object it shows (its class), for remembering its tab.
+    pub kind: String,
 }
 
 impl Tabbed {
@@ -61,6 +63,16 @@ impl Tabbed {
             Tab::List(list) => list.find(query, here),
             Tab::Properties(details) => details.find(query, here),
         }
+    }
+
+    /// The tab showing.
+    pub fn tab(&self) -> usize {
+        self.tab
+    }
+
+    /// Shows a tab, or the last if there aren't that many.
+    pub fn set_tab(&mut self, tab: usize) {
+        self.tab = tab.min(self.tabs.len() - 1);
     }
 
     /// Which properties its properties tab shows.
@@ -195,6 +207,7 @@ pub fn skeletal_mesh(data: &Data, scope: &Scope, filter: Filter) -> Result<Tabbe
             ),
         ],
         tab: 0,
+        kind: String::new(),
     })
 }
 
@@ -468,6 +481,7 @@ pub fn mesh_animation(data: &Data, scope: &Scope, filter: Filter) -> Result<Tabb
             ),
         ],
         tab: 0,
+        kind: String::new(),
     })
 }
 
@@ -594,6 +608,7 @@ pub fn model(data: &Data, scope: &Scope, filter: Filter) -> Result<Tabbed, Strin
             ),
         ],
         tab: 0,
+        kind: String::new(),
     })
 }
 
@@ -715,6 +730,7 @@ pub fn karma(data: &Data, scope: &Scope, filter: Filter) -> Result<Tabbed, Strin
             ),
         ],
         tab: 0,
+        kind: String::new(),
     })
 }
 
@@ -940,6 +956,7 @@ pub fn static_mesh(data: &Data, scope: &Scope, filter: Filter) -> Result<Tabbed,
             ),
         ],
         tab: 0,
+        kind: String::new(),
     })
 }
 
@@ -993,6 +1010,7 @@ pub fn static_mesh_instance(data: &Data, scope: &Scope, filter: Filter) -> Resul
             ),
         ],
         tab: 0,
+        kind: String::new(),
     })
 }
 
@@ -1050,6 +1068,7 @@ pub fn convex_volume(data: &Data, scope: &Scope, filter: Filter) -> Result<Tabbe
             ),
         ],
         tab: 0,
+        kind: String::new(),
     })
 }
 
@@ -1116,5 +1135,65 @@ pub fn vert_mesh(data: &Data, scope: &Scope, filter: Filter) -> Result<Tabbed, S
             ),
         ],
         tab: 0,
+        kind: String::new(),
+    })
+}
+
+/// A terrain sector's details: a summary only (it's lighting and layout the
+/// editor works out, not something to edit).
+pub fn terrain_sector(scope: &Scope) -> Result<Tabbed, String> {
+    let sector: TerrainSector = read(scope)?;
+    let package = Arc::clone(&scope.package);
+    let about = format!(
+        "{} × {} quads, {}",
+        sector.quads_x,
+        sector.quads_y,
+        count(sector.light_infos.len(), "light", "lights")
+    );
+    let summary: Build = Box::new(move |open| {
+        let bounds = sector.bounds.bounding_box();
+        let mut rows = vec![
+            reference(&package, 0, "TerrainInfo", sector.info),
+            Row::new(
+                0,
+                "Quads",
+                format!("{} × {}", sector.quads_x, sector.quads_y),
+            ),
+            Row::new(
+                0,
+                "Offset",
+                format!("({}, {})", sector.offset_x, sector.offset_y),
+            ),
+            Row::new(
+                0,
+                "BoundingBox",
+                format!("{} – {}", position(bounds.min), position(bounds.max)),
+            ),
+        ];
+        let mut lights = Row::new(0, "Lights", sector.light_infos.len().to_string());
+        if !sector.light_infos.is_empty() {
+            lights = lights.folding("lights");
+        }
+        rows.push(lights);
+        if open.contains("lights") {
+            for light in &sector.light_infos {
+                let reached: u32 = light.visibility_bitmap.iter().map(|b| b.count_ones()).sum();
+                let mut row = reference(&package, 1, "", light.light);
+                row.name = row.value.clone();
+                row.value = format!("{} reached", count(reached as usize, "vertex", "vertices"));
+                rows.push(row);
+            }
+        }
+        rows
+    });
+    Ok(Tabbed {
+        title: scope.package.reference(ObjectRef::Export(scope.export)),
+        about,
+        tabs: vec![(
+            "Summary",
+            Tab::List(FoldList::new(summary, []).with_name_width(40)),
+        )],
+        tab: 0,
+        kind: String::new(),
     })
 }

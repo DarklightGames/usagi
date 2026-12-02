@@ -1,6 +1,8 @@
 //! The Classes tab: every class in the game's script packages, by its
 //! superclass, and the selected class's details.
 
+use std::collections::HashMap;
+
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -31,6 +33,8 @@ pub struct ClassesTab {
     /// Which properties classes' details show, kept from one class to the
     /// next.
     property_filter: Filter,
+    /// Which tab each kind of details was last showing.
+    tabs: HashMap<String, usize>,
 }
 
 impl Default for ClassesTab {
@@ -43,6 +47,7 @@ impl Default for ClassesTab {
             errors: 0,
             shown: None,
             property_filter: Filter::default(),
+            tabs: HashMap::new(),
         }
     }
 }
@@ -69,12 +74,20 @@ impl ClassesTab {
         if let Some(filter) = self.details.property_filter() {
             self.property_filter = filter;
         }
+        if let Some(kind) = self.details.tab_kind() {
+            self.tabs.insert(kind, self.details.tab());
+        }
         let Some(node) = node else { return };
         let path = &data.index().classes()[self.tree.node(node).data].path;
         self.details = match data.classes.find_class(path) {
             Some(scope) => Details::object(data, scope, self.property_filter),
             None => Details::Empty(format!("{} can't be found", path)),
         };
+        if let Some(kind) = self.details.tab_kind()
+            && let Some(&tab) = self.tabs.get(&kind)
+        {
+            self.details.set_tab(tab);
+        }
     }
 
     /// Selects the class at `path` (`Engine.Actor`).

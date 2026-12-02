@@ -64,7 +64,12 @@ window sorts them. Each row has the value as T3D writes it and where it
 comes from: `own` (the object's or class's own tag), `default` (an object's
 class's default) or `inherited` (a class's superclass's). Under the table,
 the selected property's type, the class that declares it, `editconst`, and
-its comment.
+its comment. A `Color`'s value starts with a block of that colour (`██`),
+so a column of them lines up.
+
+Whichever tab of the details was showing stays showing from one object to
+the next of the same kind (each mesh class, a package's tables, a
+texture's or sound's preview), separately in each of the screen's tabs.
 
 A property with parts opens, as a tree: a dynamic or static array to its
 elements (`[0]`, `[1]`, ...), and a struct to its members, as deep as they
@@ -157,6 +162,11 @@ vertex-animated mesh (`Engine.VertMesh`), its vertices, frames, faces,
 wedges, sequences, materials and bounds, and its **Sequences**, as an
 animation's.
 
+A terrain sector (`Engine.TerrainSector`, a patch of a terrain's quads)
+shows only a summary: its `TerrainInfo` (Enter goes to it), its quads, its
+offset into the terrain's, its bounding box and the lights on it, each
+opening to how many vertices it reaches.
+
 Karma properties (`Engine.KMeshProps`, a mesh's physics) show a
 **Summary**: the inertia tensor's three rows, the centre of mass's offset,
 and how many spheres, boxes, cylinders and convex hulls there are;
@@ -167,7 +177,7 @@ The lists fold, follow references and find as a `Polys` object's do.
 
 ### Previews
 
-- **Textures** (`Engine.Texture` itself): the largest mipmap, with its
+- **Textures** (`Engine.Texture` itself), shown first: the largest mipmap, with its
   format, size and mipmap count, drawn with half-block characters (`▀`, two
   pixels to a character, in true colour) as big as fits, keeping its shape.
   Each pixel drawn is the average of the texture's pixels it covers, over a

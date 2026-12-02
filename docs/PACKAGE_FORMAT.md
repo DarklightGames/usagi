@@ -1001,6 +1001,25 @@ All of Red Orchestra's 19,618 static meshes, 2,516,481 instances and 2,225
 convex volumes, and Killing Floor's 4,971, 115,076 and 200 and its 3
 vertex-animated meshes, read to the end of their data.
 
+### Terrain sectors (`Engine.TerrainSector`)
+
+`UTerrainSector::Serialize` (`Engine/Src/UnTerrain.cpp`; `UnTerrain.h`).
+After the tagged properties:
+
+| Field | Type |
+|---|---|
+| bounds | before version 94, when a sector was a primitive: an `FBox` and an `FSphere`, skipped |
+| `Info` | object (the `TerrainInfo`) |
+| `QuadsX`, `QuadsY`, `OffsetX`, `OffsetY` | `INT`s |
+| `BoundingBox` | from version 117, an `FBox`; before, its 8 corners (`FVector`s), which the engine makes a box around |
+| `LightInfos` | `FTerrainSectorLightInfo`: the light, then `VisibilityBitmap` (bytes) |
+| a vertex stream | before version 89: an object, skipped |
+| a colour stream | before version 117: an `FRawColorStream`, skipped |
+
+The rest (its index buffer, projectors and render passes) is serialized
+only when neither loading nor saving. All of Red Orchestra's 371,941
+sectors and Killing Floor's 3,492 read to the end of their data.
+
 ## Compressed packages (`.uz2`)
 
 Packages for redirect downloads are compressed with `ucc compress` into

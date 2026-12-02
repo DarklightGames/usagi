@@ -51,6 +51,8 @@ pub struct PackagesTab {
     /// Which properties objects' details show, kept from one object to the
     /// next.
     property_filter: Filter,
+    /// Which tab each kind of details was last showing.
+    tabs: HashMap<String, usize>,
 }
 
 /// What a kind of package is called, by its extension.
@@ -103,6 +105,7 @@ impl PackagesTab {
             focus: Pane::List,
             shown: None,
             property_filter: Filter::default(),
+            tabs: HashMap::new(),
         }
     }
 
@@ -139,6 +142,9 @@ impl PackagesTab {
         if let Some(filter) = self.details.property_filter() {
             self.property_filter = filter;
         }
+        if let Some(kind) = self.details.tab_kind() {
+            self.tabs.insert(kind, self.details.tab());
+        }
         self.details = match node.map(|n| self.tree.node(n).data) {
             Some(Item::Export(export)) => Details::object(
                 data,
@@ -153,6 +159,11 @@ impl PackagesTab {
                 &data.files[*file].display().to_string(),
             ),
         };
+        if let Some(kind) = self.details.tab_kind()
+            && let Some(&tab) = self.tabs.get(&kind)
+        {
+            self.details.set_tab(tab);
+        }
     }
 
     /// Shows the object at `path` (`Package.Group.Name`), or the package

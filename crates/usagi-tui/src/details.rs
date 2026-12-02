@@ -92,6 +92,40 @@ impl Details {
         }))
     }
 
+    /// What kind of view it is, for remembering which of its tabs is
+    /// showing from one object to the next; `None` if it has no tabs.
+    pub fn tab_kind(&self) -> Option<String> {
+        match self {
+            Details::Package(_) => Some("package".to_string()),
+            Details::Object(o) if o.preview.is_some() => Some(format!(
+                "object {}",
+                class_path(&o.scope.package, o.scope.export)
+            )),
+            Details::Tabbed(t) => Some(format!("tabbed {}", t.kind)),
+            _ => None,
+        }
+    }
+
+    /// The tab showing (0 if there are none).
+    pub fn tab(&self) -> usize {
+        match self {
+            Details::Package(p) => p.tab,
+            Details::Object(o) => usize::from(o.previewing),
+            Details::Tabbed(t) => t.tab(),
+            _ => 0,
+        }
+    }
+
+    /// Shows a tab, as far as there's one.
+    pub fn set_tab(&mut self, tab: usize) {
+        match self {
+            Details::Package(p) => p.tab = tab.min(PACKAGE_TABS.len() - 1),
+            Details::Object(o) if o.preview.is_some() => o.previewing = tab > 0,
+            Details::Tabbed(t) => t.set_tab(tab),
+            _ => {}
+        }
+    }
+
     /// Which properties the table shows, if it's an object's or class's.
     pub fn property_filter(&self) -> Option<Filter> {
         match self {
@@ -131,12 +165,17 @@ impl Details {
             Some(meshes::convex_volume(data, &scope, filter))
         } else if class.eq_ignore_ascii_case("Engine.VertMesh") {
             Some(meshes::vert_mesh(data, &scope, filter))
+        } else if class.eq_ignore_ascii_case("Engine.TerrainSector") {
+            Some(meshes::terrain_sector(&scope))
         } else {
             None
         };
         if let Some(tabbed) = tabbed {
             return match tabbed {
-                Ok(tabbed) => Details::Tabbed(Box::new(tabbed)),
+                Ok(mut tabbed) => {
+                    tabbed.kind = class;
+                    Details::Tabbed(Box::new(tabbed))
+                }
                 Err(why) => Details::Empty(format!(
                     "{} can't be read: {}",
                     scope.package.reference(ObjectRef::Export(scope.export)),
@@ -180,8 +219,10 @@ impl Details {
             t3d_scroll: 0,
             preview,
             drawn: None,
+            // A texture opens on its picture.
             previewing: false,
         };
+        details.previewing = matches!(details.preview, Some(Ok(Preview::Texture(_))));
         details.relist();
         Details::Object(Box::new(details))
     }
@@ -632,7 +673,7 @@ impl ObjectDetails {
                             marker,
                             row.name
                         )),
-                        Cell::from(row.text.as_str()),
+                        Cell::from(value_line(row)),
                         Cell::from(layer),
                     ])
                 }
@@ -726,6 +767,47 @@ impl ObjectDetails {
     }
 }
 
+/// A row's value: its text, after a block of its colour if it's a
+/// `Color`.
+fn value_line(row: &model::Row) -> TextLine<'_> {
+    match row
+        .value
+        .as_ref()
+        .zip(row.ty.as_ref())
+        .and_then(|(v, t)| color_of(t, v))
+    {
+        Some(color) => TextLine::from(vec![
+            Span::styled("██", Style::default().fg(color)),
+            Span::raw(" "),
+            Span::raw(row.text.as_str()),
+        ]),
+        None => TextLine::raw(row.text.as_str()),
+    }
+}
+
+/// A value's colour, if it's a `Color` struct (`R`, `G` and `B` bytes).
+pub fn color_of(ty: &Type, value: &usagi_runtime::Value) -> Option<ratatui::style::Color> {
+    use usagi_runtime::Value;
+    let (Type::Struct(layout), Value::Struct(slots)) = (ty, value) else {
+        return None;
+    };
+    if !layout.name().eq_ignore_ascii_case("Color") {
+        return None;
+    }
+    let byte = |name: &str| -> Option<u8> {
+        let slot = layout.slot(layout.find(name)?, 0)?;
+        match slots.get(slot)? {
+            Value::Byte(b) => Some(*b),
+            _ => None,
+        }
+    };
+    Some(ratatui::style::Color::Rgb(
+        byte("R")?,
+        byte("G")?,
+        byte("B")?,
+    ))
+}
+
 /// A type as UnrealScript names it.
 pub fn type_name(ty: &Type) -> String {
     match ty {
@@ -771,6 +853,61 @@ mod tests {
         assert_eq!(find_in(4, None, false, "", texts), None);
         assert_eq!(find_in(0, None, false, "x", texts), None);
         assert_eq!(find_in(4, None, false, "nothing", texts), None);
+    }
+
+    #[test]
+    fn colors_have_a_swatch() {
+        use usagi_runtime::{Property, Value};
+        let byte = |name: &str| Property::new(name, 1, 0, Type::Byte(None));
+        let layout = StdArc::new(RuntimeLayout::new(
+            "Color",
+            vec![byte("B"), byte("G"), byte("R"), byte("A")],
+        ));
+        let ty = Type::Struct(StdArc::clone(&layout));
+        let value = Value::Struct(vec![
+            Value::Byte(3),
+            Value::Byte(2),
+            Value::Byte(1),
+            Value::Byte(255),
+        ]);
+        assert_eq!(
+            color_of(&ty, &value),
+            Some(ratatui::style::Color::Rgb(1, 2, 3))
+        );
+        let row = model::Row {
+            path: (0, Vec::new()),
+            depth: 0,
+            name: "Tint".into(),
+            text: "(B=3,G=2,R=1,A=255)".into(),
+            layer: None,
+            ty: Some(ty.clone()),
+            value: Some(value),
+            parts: true,
+            open: false,
+        };
+        let line = value_line(&row);
+        assert_eq!(line.spans[0].content, "██");
+        assert_eq!(
+            line.spans[0].style.fg,
+            Some(ratatui::style::Color::Rgb(1, 2, 3))
+        );
+        assert_eq!(line.spans[2].content, "(B=3,G=2,R=1,A=255)");
+        // Anything else is its text alone: another struct, a member that
+        // isn't a byte, or no value.
+        let other = StdArc::new(RuntimeLayout::new("Vector", Vec::new()));
+        assert_eq!(
+            color_of(&Type::Struct(other), &Value::Struct(Vec::new())),
+            None
+        );
+        let odd = Value::Struct(vec![Value::Int(1); 4]);
+        assert_eq!(color_of(&ty, &odd), None);
+        assert_eq!(color_of(&Type::Int, &Value::Int(1)), None);
+        let plain = model::Row {
+            ty: None,
+            value: None,
+            ..row
+        };
+        assert_eq!(value_line(&plain).spans.len(), 1);
     }
 
     #[test]

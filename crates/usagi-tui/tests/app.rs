@@ -22,7 +22,8 @@ use usagi_pkg::{
     KDopTriangle, KMeshProps, LodMesh, Matrix, MeshAnimation, MeshBone, MeshCollision, Model,
     MotionChunk, NamedBone, ObjectRef, Poly, Polys, Primitive, PropertyKind, Quat, SkeletalMesh,
     Sphere, StaticLodModel, StaticMesh, StaticMeshInstance, StaticMeshLightInfo, StaticMeshSection,
-    StaticMeshVertex, StaticMeshVertexStream, TextBuffer, Vector, VertMesh, ZoneProperties,
+    StaticMeshVertex, StaticMeshVertexStream, TerrainSector, TerrainSectorLightInfo, TextBuffer,
+    Vector, VertMesh, ZoneProperties,
 };
 use usagi_runtime::{CPF_EDIT, Game};
 use usagi_tui::{App, Data, Tab};
@@ -295,6 +296,22 @@ fn game(root: &Path) {
         ..VertMesh::default()
     };
     b.set_data(vert, [vec![0], b.saved(vert_data)].concat());
+    // A terrain sector, lit by `Lamp`.
+    let sector_class = b.import("Engine", "Class", engine, "TerrainSector");
+    let sector = b.export(sector_class, 0, "TerrainSector3");
+    let sector_data = TerrainSector {
+        info: ObjectRef::Null,
+        quads_x: 16,
+        quads_y: 16,
+        offset_x: 32,
+        offset_y: 16,
+        light_infos: vec![TerrainSectorLightInfo {
+            light: ob(lamp),
+            visibility_bitmap: vec![0xFF, 0x0F],
+        }],
+        ..TerrainSector::default()
+    };
+    b.set_data(sector, [vec![0], b.saved(sector_data)].concat());
     // A model: the brush whose polygons are `Polys0`.
     let model_class = b.import("Engine", "Class", engine, "Model");
     let model = b.export(model_class, 0, "Model0");
@@ -506,7 +523,7 @@ fn browsing_a_package() {
         .press(KeyCode::Down)
         .press(KeyCode::Enter);
     let screen = run.screen();
-    assert!(screen.contains("Engine (21 objects)"), "{}", screen);
+    assert!(screen.contains("Engine (22 objects)"), "{}", screen);
     assert!(screen.contains("Package'Engine'"));
     assert!(screen.contains("Light  Class"));
     // An object: its class's defaults, and its own values.
@@ -645,7 +662,7 @@ fn filtering_each_pane_on_its_own() {
         .press(KeyCode::Enter);
     let screen = run.screen();
     assert!(
-        screen.contains("Engine (21 objects) [filter: material]"),
+        screen.contains("Engine (22 objects) [filter: material]"),
         "{}",
         screen
     );
@@ -1066,4 +1083,47 @@ fn a_vert_mesh() {
     );
     run.press(KeyCode::Tab).press(KeyCode::Char(']'));
     assert!(run.shows("12 frames, 24 fps, 0.50 s"));
+}
+
+#[test]
+fn a_terrain_sector() {
+    let mut run = Run::new();
+    run.press(KeyCode::Down)
+        .press(KeyCode::Down)
+        .press(KeyCode::Enter)
+        .find("TerrainSector3");
+    let screen = run.screen();
+    assert!(screen.contains("16 × 16 quads, 1 light"), "{}", screen);
+    assert!(screen.contains("(32, 16)"));
+    run.press(KeyCode::Tab).find("Lights").press(KeyCode::Right);
+    assert!(run.shows("12 vertices reached"));
+}
+
+#[test]
+fn tabs_stay_as_they_were_left() {
+    let mut run = Run::new();
+    run.press(KeyCode::Down)
+        .press(KeyCode::Down)
+        .press(KeyCode::Enter)
+        .find("Crate")
+        .press(KeyCode::Tab)
+        .press(KeyCode::Char(']'));
+    assert!(run.shows("10 triangles  Material'Engine.Walls.Brick'"));
+    // Another object, then the static mesh again: still its sections.
+    run.press(KeyCode::BackTab).find("Lamp").find("Crate");
+    assert!(run.shows("10 triangles  Material'Engine.Walls.Brick'"));
+    // A package's tab, from one package to the next.
+    run.find("Engine")
+        .press(KeyCode::Tab)
+        .press(KeyCode::Char(']'));
+    assert!(run.shows("name") && run.shows("flags"));
+    run.press(KeyCode::Tab)
+        .press(KeyCode::Up)
+        .press(KeyCode::Enter);
+    let screen = run.screen();
+    assert!(screen.contains("Package'Core'"), "{}", screen);
+    assert!(screen.contains("#      name"), "{}", screen);
+    // Each tab of the screen keeps its own: a class's tabs in Classes.
+    run.press(KeyCode::Char('2')).find("Light");
+    assert!(run.shows("showing editable properties"));
 }
