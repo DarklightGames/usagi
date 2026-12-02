@@ -15,7 +15,7 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use tempfile::TempDir;
 use usagi_pkg::archive::FString;
-use usagi_pkg::{PropertyKind, TextBuffer};
+use usagi_pkg::{ObjectRef, Poly, Polys, PropertyKind, TextBuffer, Vector};
 use usagi_runtime::{CPF_EDIT, Game};
 use usagi_tui::{App, Data, Tab};
 
@@ -42,6 +42,9 @@ fn game(root: &Path) {
     let walls = b.export(package_class, 0, "Walls");
     let brick = b.export(material, walls, "Brick");
     let lamp = b.export(light, 0, "Lamp");
+    let engine = b.package("Engine");
+    let polys_class = b.import("Engine", "Class", engine, "Polys");
+    let polys = b.export(polys_class, 0, "Polys0");
     let text_class = b.core_class("TextBuffer");
     let script = b.export(text_class, actor, "ScriptText");
     // `var() array<int> Ids;` and `var() int Slots[3];`.
@@ -90,6 +93,43 @@ fn game(root: &Path) {
         text: FString::Latin1(source),
     });
     b.set_data(script, [vec![0], text].concat());
+    // Two polygons: a triangle with `Walls.Brick` on it, and a two-sided
+    // quad with none.
+    let v = |x: f32, y: f32, z: f32| Vector { x, y, z };
+    let poly = |vertices: Vec<Vector>, flags: u32, material: ObjectRef| Poly {
+        num_vertices: vertices.len() as i32,
+        normal: v(0.0, 0.0, 1.0),
+        texture_u: v(1.0, 0.0, 0.0),
+        texture_v: v(0.0, 1.0, 0.0),
+        vertices,
+        flags,
+        material,
+        link: 0,
+        brush_poly: -1,
+        light_map_scale: Some(32.0),
+        ..Poly::default()
+    };
+    let data = b.saved(Polys {
+        max: 2,
+        polys: vec![
+            poly(
+                vec![v(0.0, 0.0, 0.0), v(64.0, 0.0, 0.0), v(0.0, 64.0, 0.0)],
+                0,
+                ob(brick),
+            ),
+            poly(
+                vec![
+                    v(0.0, 0.0, -8.0),
+                    v(128.0, 0.0, -8.0),
+                    v(128.0, 128.0, -8.0),
+                    v(0.0, 128.0, -8.0),
+                ],
+                0x100,
+                ObjectRef::Null,
+            ),
+        ],
+    });
+    b.set_data(polys, [vec![0], data].concat());
     b.write(&system, "Engine.u");
 }
 
@@ -161,7 +201,7 @@ fn browsing_a_package() {
         .press(KeyCode::Down)
         .press(KeyCode::Enter);
     let screen = run.screen();
-    assert!(screen.contains("Engine (12 objects)"), "{}", screen);
+    assert!(screen.contains("Engine (13 objects)"), "{}", screen);
     assert!(screen.contains("Package'Engine'"));
     assert!(screen.contains("Light  Class"));
     // An object: its class's defaults, and its own values.
@@ -300,7 +340,7 @@ fn filtering_each_pane_on_its_own() {
         .press(KeyCode::Enter);
     let screen = run.screen();
     assert!(
-        screen.contains("Engine (12 objects) [filter: material]"),
+        screen.contains("Engine (13 objects) [filter: material]"),
         "{}",
         screen
     );
@@ -467,4 +507,51 @@ fn the_property_filter_stays_from_one_object_to_the_next() {
     // Each tab keeps its own.
     run.press(KeyCode::Char('2')).find("Light");
     assert!(run.shows("showing editable properties"));
+}
+
+#[test]
+fn a_brushs_polygons() {
+    let mut run = Run::new();
+    run.press(KeyCode::Down)
+        .press(KeyCode::Down)
+        .press(KeyCode::Enter)
+        .find("Polys0");
+    let screen = run.screen();
+    assert!(screen.contains("Polys'Engine.Polys0'"), "{}", screen);
+    assert!(screen.contains("2 polygons, 7 vertices"));
+    assert!(screen.contains("bounds (0.0, 0.0, -8.0) – (128.0, 128.0, 0.0)"));
+    assert!(screen.contains("materials  Material'Engine.Walls.Brick' ×1, None ×1"));
+    // The first polygon is open, with its vertices.
+    assert!(screen.contains("▾ [0]"));
+    assert!(screen.contains("(64.0, 0.0, 0.0)"));
+    assert!(screen.contains("(0.000, 0.000, 1.000)"));
+    // Folded, the first polygon's rows go; the second folds open to its
+    // flags.
+    run.press(KeyCode::Tab).press(KeyCode::Left);
+    assert!(run.shows("▸ [0]"));
+    assert!(!run.shows("(64.0, 0.0, 0.0)"));
+    run.find("[1]");
+    assert!(run.shows("▸ [1]"));
+    run.press(KeyCode::Right);
+    assert!(run.shows("TwoSided"));
+    // ← from inside goes back to it, and folds it.
+    run.press(KeyCode::Down)
+        .press(KeyCode::Left)
+        .press(KeyCode::Left);
+    assert!(!run.shows("TwoSided"));
+    // Enter on the material goes to it, and back.
+    run.press(KeyCode::Home)
+        .press(KeyCode::Right)
+        .find("Material");
+    assert!(run.shows("Enter: go to Material'Engine.Walls.Brick'"));
+    run.press(KeyCode::Enter);
+    assert!(run.shows("Material'Engine.Walls.Brick'"));
+    assert!(!run.shows("2 polygons"));
+    run.press(KeyCode::Backspace);
+    assert!(run.shows("2 polygons"));
+    // Enter elsewhere folds. (Going back put the focus in the tree.)
+    run.press(KeyCode::Tab)
+        .find("Vertices")
+        .press(KeyCode::Enter);
+    assert!(!run.shows("(64.0, 0.0, 0.0)"));
 }

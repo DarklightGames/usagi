@@ -140,6 +140,7 @@ document, update the document in the same change.
 | `src/archive.rs` | `Archive` and `Serialize`: native data read and written by one function per type, as the engine does (`Loader`, `Saver`), `FString` and `LazyArray`. |
 | `src/class.rs` | Classes, states, functions, structs, property declarations, enums, constants and text buffers (`Package::class`, `Package::read_native`). |
 | `src/script.rs` | UnrealScript bytecode (`Script`, `Expr`). |
+| `src/geometry.rs` | Brushes' polygons' native data (`Polys`, `Poly`, `Vector`). |
 | `src/media.rs` | Textures', palettes', sounds' and sound groups' native data (`Texture`, `Mipmap`, `TextureFormat`, `Palette`, `Sound`, `SoundGroup`). |
 | `src/diff.rs` | Comparing two versions of a package (`diff`), for `pkg diff`. |
 | `src/volatile.rs` | Properties whose saved value the engine never uses (`VOLATILE_PROPERTIES`), which `pkg diff` shows only with `--all`. Add one with a row in its table, citing where in the engine's source the value is worked out. |
@@ -213,6 +214,7 @@ logic another tool would want: when it needs some, add it to the runtime
 | `src/model.rs` | What the details show, as plain data (property rows grouped by category, tables), from the runtime. |
 | `src/tree.rs` | A tree that folds, filters and searches, for the package list, objects and classes. |
 | `src/text.rs` | A `TextBuffer`'s text (a class's source), with line numbers, scrolled and searched. |
+| `src/polys.rs` | A `Polys` object (a brush's polygons): a summary, and each polygon folding open to its fields and vertices. |
 | `src/preview.rs` | Textures' pixels, drawn with half-blocks, and sounds' details, played with an external player. |
 | `tests/app.rs` | The app driven by keys on a game built with `usagi-pkg`'s test builder, drawn to a `TestBackend`. |
 

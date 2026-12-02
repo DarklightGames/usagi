@@ -10,6 +10,7 @@ mod data;
 mod details;
 mod model;
 mod packages;
+mod polys;
 mod preview;
 mod text;
 mod tree;

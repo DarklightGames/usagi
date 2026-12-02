@@ -15,6 +15,7 @@ use usagi_runtime::usagi_pkg::{ObjectRef, Package, Scope};
 
 use crate::data::{Data, class_path};
 use crate::model::{self, Filter, Line, Properties};
+use crate::polys::PolysDetails;
 use crate::preview::{self, Preview};
 use crate::text::TextDetails;
 use crate::ui::{DIM, HEADING, SELECTED};
@@ -39,6 +40,8 @@ pub enum Details {
     Object(Box<ObjectDetails>),
     /// A `TextBuffer`'s text.
     Text(Box<TextDetails>),
+    /// A brush's polygons.
+    Polys(Box<PolysDetails>),
 }
 
 pub struct PackageDetails {
@@ -97,7 +100,18 @@ impl Details {
     /// An object's or class's details, showing the properties `filter`
     /// chooses.
     pub fn object(data: &Data, scope: Scope, filter: Filter) -> Details {
-        if class_path(&scope.package, scope.export).eq_ignore_ascii_case("Core.TextBuffer") {
+        let class = class_path(&scope.package, scope.export);
+        if class.eq_ignore_ascii_case("Engine.Polys") {
+            return match PolysDetails::new(&scope) {
+                Ok(polys) => Details::Polys(Box::new(polys)),
+                Err(why) => Details::Empty(format!(
+                    "{} can't be read: {}",
+                    scope.package.reference(ObjectRef::Export(scope.export)),
+                    why
+                )),
+            };
+        }
+        if class.eq_ignore_ascii_case("Core.TextBuffer") {
             return match TextDetails::new(&scope) {
                 Ok(text) => Details::Text(Box::new(text)),
                 Err(why) => Details::Empty(format!(
@@ -141,6 +155,7 @@ impl Details {
                 t.key(key);
                 Action::None
             }
+            Details::Polys(p) => p.key(key),
             Details::Package(p) => p.key(key),
             Details::Object(o) => o.key(key),
         }
@@ -152,6 +167,7 @@ impl Details {
         match self {
             Details::Empty(_) => false,
             Details::Text(t) => t.find(query, here),
+            Details::Polys(p) => p.find(query, here),
             Details::Package(p) if p.tab > 0 => {
                 let rows = &p.tables[p.tab - 1].rows;
                 let state = &mut p.states[p.tab - 1];
@@ -192,6 +208,7 @@ impl Details {
             Details::Package(p) => p.draw(frame, area),
             Details::Object(o) => o.draw(frame, area),
             Details::Text(t) => t.draw(frame, area),
+            Details::Polys(p) => p.draw(frame, area),
         }
     }
 
@@ -200,6 +217,7 @@ impl Details {
         match self {
             Details::Empty(_) => "",
             Details::Text(_) => "↑↓ PgUp PgDn scroll  ←→ sideways  / find",
+            Details::Polys(_) => "←→ fold  Enter follow  / find",
             Details::Package(_) => "[ ] tab  Enter go to",
             Details::Object(o) if o.preview.is_some() => {
                 "[ ] tab  ←→ fold  t T3D  a filter  Enter follow  Space play"

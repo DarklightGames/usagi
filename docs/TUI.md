@@ -99,6 +99,18 @@ them; tabs go to the next multiple of 4 columns. ↑↓, PgUp PgDn (a pane at a
 time) and Home End scroll it, ←→ sideways, and `/` finds a line, which is
 highlighted.
 
+### Brushes' polygons
+
+A `Polys` object (`Engine.Polys`, a brush's polygons) shows how many
+polygons and vertices it has, their bounds, and the materials on them, the
+commonest first; then each polygon, which folds open to its normal, base,
+texture axes, flags (by their `PF_` names; a bit with two names shows
+both), material and brush, item name, `iLink`, `iBrushPoly`, light map
+scale (and an old one's panning), and its vertices. The first polygon is
+open to start with. ← → fold and open, Enter on a material or brush goes to
+it and otherwise folds or opens, and `/` finds a row by its name or value.
+Positions are shown to a tenth of a unit, directions to a thousandth.
+
 ### Previews
 
 - **Textures** (`Engine.Texture` itself): the largest mipmap, with its

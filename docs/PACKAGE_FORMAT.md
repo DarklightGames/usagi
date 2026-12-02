@@ -815,6 +815,33 @@ count (256 in every palette in UT2004's textures), then 4 bytes each, in the
 order **R, G, B, A** (`FColor`'s `operator<<`). Before version 66, the alpha
 isn't stored right: the engine sets it to 255 when loading.
 
+### Brushes' polygons (`Engine.Polys`)
+
+A brush's polygons, as the editor built it: `UPolys::Serialize`
+(`Engine/Inc/UnObj.h`) writes the number of polygons and `DbMax` (the same
+number) as plain `INT`s, not compact indices, then each `FPoly`
+(`operator<<` in `Engine/Src/UnModel.cpp`):
+
+| Field | Type | Notes |
+|---|---|---|
+| `NumVertices` | compact index | At most 16 (`FPoly::MAX_VERTICES`): `Vertex` is an array of 16, which the engine would write past. A negative count reads no vertices. |
+| `Base` | vector | The texture's origin. |
+| `Normal` | vector | |
+| `TextureU`, `TextureV` | vector | The texture's axes. |
+| `Vertex` | vector × `NumVertices` | |
+| `PolyFlags` | `DWORD` | `PF_` flags (`EPolyFlags`, `Engine/Inc/UnObj.h`). |
+| `Actor` | object | The brush it came from (`ABrush`), or `None`. |
+| `Material` | object | |
+| `ItemName` | name | |
+| `iLink` | compact index | The BSP surface, or the first identical polygon of its brush. |
+| `iBrushPoly` | compact index | The polygon of the editor's brush it came from. |
+| `PanU`, `PanV` | `SWORD` × 2 | Before version 78. Loading moves `Base` back along each texture axis by the panning over the axis's length squared. |
+| `LightMapScale` | float | From version 106; older ones get 32. |
+
+A vector (`FVector`) is three floats, X, Y and Z. Every one of the 396,937
+`Polys` of Red Orchestra's packages and the 43,243 of Killing Floor's reads
+this way to the end of its data.
+
 ## Compressed packages (`.uz2`)
 
 Packages for redirect downloads are compressed with `ucc compress` into
