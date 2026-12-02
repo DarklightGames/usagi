@@ -542,3 +542,15 @@ fn members_of_self_are_not_member_uses() {
         function G();\n";
     assert!(member_uses(source).is_empty());
 }
+
+#[test]
+fn assignments_in_object_blocks_are_the_objects_not_the_classes() {
+    let table = table(
+        "class C extends Object;\nvar int X;\ndefaultproperties\n{\n    X=1\n    \
+         Begin Object Class=Foo Name=Sub\n        Y=2\n        \
+         Begin Object Class=Bar Name=Inner\n            Z=3\n        End Object\n    \
+         End Object\n}\n",
+    );
+    let names: Vec<&str> = table.object_defaults().iter().map(|n| n.as_str()).collect();
+    assert_eq!(names, ["Y", "Z"]);
+}

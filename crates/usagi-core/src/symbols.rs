@@ -394,6 +394,9 @@ pub struct SymbolTable {
     unassigned_reads: Vec<UnassignedRead>,
     flow_problems: Vec<FlowProblem>,
     default_value_names: Vec<Identifier>,
+    /// The names assigned in the `Begin Object` blocks of `defaultproperties`,
+    /// at any depth: properties of the objects' classes, not of this one.
+    object_defaults: Vec<Identifier>,
     /// The functions whose body does nothing, or only returns a literal.
     stubs: std::collections::HashSet<SymbolId>,
     /// The structs that extend another, and the one each extends.
@@ -479,6 +482,7 @@ impl SymbolTable {
             unassigned_reads: Vec::new(),
             flow_problems: Vec::new(),
             default_value_names: Vec::new(),
+            object_defaults: Vec::new(),
             stubs: std::collections::HashSet::new(),
             struct_parents: HashMap::new(),
             default_properties: None,
@@ -624,6 +628,12 @@ impl SymbolTable {
     /// does nothing, or only returns a literal (`{ return false; }`).
     pub fn function_is_stub(&self, function: SymbolId) -> bool {
         self.stubs.contains(&function)
+    }
+
+    /// The names assigned in `defaultproperties`' `Begin Object` blocks, at
+    /// any depth, in order: properties of the objects' classes.
+    pub fn object_defaults(&self) -> &[Identifier] {
+        &self.object_defaults
     }
 
     /// The bare names given as values in `defaultproperties`, at any depth:
@@ -1339,10 +1349,26 @@ impl Resolver<'_> {
         }
     }
 
+    /// Records the names assigned inside `Begin Object` blocks of
+    /// `statements` (`in_object` once inside one).
+    fn object_assignments(&mut self, statements: &[t3d::syntax::Statement], in_object: bool) {
+        use t3d::syntax::StatementKind;
+        for statement in statements {
+            match &statement.kind {
+                StatementKind::Assignment(a) if in_object => {
+                    self.table.object_defaults.push(Identifier::new(&a.name));
+                }
+                StatementKind::Object(object) => self.object_assignments(&object.statements, true),
+                _ => {}
+            }
+        }
+    }
+
     fn default_properties(&mut self, d: &AstNode<DefaultProperties>) {
         use t3d::syntax::StatementKind;
         self.table.default_properties = Some((d.body.span.start, d.body.data.clone()));
         self.delegate_values(&d.statements);
+        self.object_assignments(&d.statements, false);
         // Only top-level assignments set the class's own properties.
         for statement in &d.statements {
             if let StatementKind::Assignment(a) = &statement.kind {

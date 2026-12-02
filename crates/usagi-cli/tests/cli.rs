@@ -494,6 +494,45 @@ fn unused_function_is_opt_in_and_sees_every_file() {
 }
 
 #[test]
+fn unused_variables_are_opt_in_and_see_every_file() {
+    let dir = project(&[
+        ("Core/Classes/Object.uc", "class Object;\n"),
+        (
+            "Mod/Classes/Pawn.uc",
+            "class Pawn extends Object;\nvar int Read;\nvar int Set;\nvar int Unused;\nfunction F() { Set = 1; }\n",
+        ),
+        (
+            "Mod/Classes/Gun.uc",
+            "class Gun extends Object;\nvar Pawn P;\nfunction Fire() { Log(P.Read); }\n",
+        ),
+    ]);
+    let run = |args: &[&str]| {
+        let output = usagi(dir.path())
+            .args(["lint", "--format", "concise"])
+            .args(args)
+            .output()
+            .unwrap();
+        String::from_utf8(output.stdout).unwrap()
+    };
+    assert_eq!(run(&["--select", "ALL"]), "");
+    assert_eq!(
+        run(&["--select", "R021"]),
+        "Mod/Classes/Pawn.uc:4:9: R021 `Unused` is never used: nothing in the project reads or sets it\n"
+    );
+    assert_eq!(
+        run(&["--select", "variable-set-but-never-read"]),
+        "Mod/Classes/Pawn.uc:3:9: R022 `Set` is set but never read: it's only assigned in code, and nothing reads it\n"
+    );
+    // A read in a file that isn't linted still counts.
+    assert_eq!(
+        run(&["--select", "R021,R022", "--exclude", "Mod/Classes/Gun.uc"]),
+        "Mod/Classes/Pawn.uc:3:9: R022 `Set` is set but never read: it's only assigned in code, and nothing reads it\n\
+         Mod/Classes/Pawn.uc:4:9: R021 `Unused` is never used: nothing in the project reads or sets it\n"
+    );
+    assert_eq!(run(&["--select", "R021,R022", "--no-project"]), "");
+}
+
+#[test]
 fn unused_functions_are_removed_by_unsafe_fixes() {
     let pawn = "class Pawn extends Object;\n\nfunction Used();\n\n// Nothing calls it.\n\nfunction Unused()\n{\n    Used();\n}\n";
     let dir = project(&[

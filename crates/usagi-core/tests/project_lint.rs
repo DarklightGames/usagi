@@ -30,6 +30,7 @@ fn undeclared(sources: &[&str]) -> Vec<(usize, String)> {
     let class = p.classes().last().unwrap();
     project_lint::lint(&p, class, last)
         .into_iter()
+        .filter(|e| e.lint == Some(Lint::UndeclaredDefaultProperty))
         .map(|e| {
             assert_eq!(e.lint, Some(Lint::UndeclaredDefaultProperty));
             assert!(e.fix.is_none());
@@ -173,7 +174,10 @@ fn parsing_does_not_call_a_suppression_of_a_project_lint_unused() {
 fn a_class_with_nothing_to_report_costs_nothing() {
     let p = project(&[OBJECT]);
     let class: ClassId = p.class("Object").unwrap();
-    assert!(project_lint::lint(&p, class, OBJECT).is_empty());
+    // Only its unused variable, `Flags`.
+    let errors = project_lint::lint(&p, class, OBJECT);
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].lint, Some(Lint::UnusedVariable));
 }
 
 // S018 non-exhaustive-switch, and the typing it rests on.
@@ -661,6 +665,7 @@ fn an_actor_reference_can_be_suppressed() {
     let class = p.class("BarObject").unwrap();
     let lines: Vec<usize> = project_lint::lint(&p, class, bar)
         .iter()
+        .filter(|e| e.lint == Some(Lint::ActorReferenceInObject))
         .map(|e| e.span.line.unwrap())
         .collect();
     assert_eq!(lines, [3]);
@@ -1814,4 +1819,188 @@ fn a_state_function_that_overrides_nothing_says_so() {
             "`Tick` is never used: nothing in the project calls it or refers to it",
         ]
     );
+}
+
+// R021 unused-variable and R022 variable-set-but-never-read.
+
+/// The `(code, name)` of each R021 and R022 problem in the class named
+/// `class`, in order.
+fn unread(sources: &[&str], class: &str) -> Vec<(&'static str, String)> {
+    let p = project(sources);
+    let class = p.class(class).unwrap();
+    let table = p.table(class);
+    project_lint::check(&p, class)
+        .into_iter()
+        .filter(|e| {
+            matches!(
+                e.lint,
+                Some(Lint::UnusedVariable | Lint::VariableSetButNeverRead)
+            )
+        })
+        .map(|e| {
+            let lint = e.lint.unwrap();
+            assert_eq!(e.severity, lint.severity());
+            assert!(e.fix.is_none());
+            let (_, symbol) = table
+                .iter()
+                .find(|(_, s)| s.span.start == e.span.start)
+                .expect("the span is a variable's name");
+            (lint.code(), symbol.name.as_str().to_string())
+        })
+        .collect()
+}
+
+const VARS: &str = "class Vars extends Object;\n\
+    var int Unused;\n\
+    var int A, B;\n\
+    var int OnlyDefault;\n\
+    var int OnlyWritten;\n\
+    var int Both;\n\
+    var int Read;\n\
+    var int ReadByMember;\n\
+    var int ReadByDefault;\n\
+    var int ReadByChild;\n\
+    var int WrittenByMember;\n\
+    var int ReadUnknown;\n\
+    var int ReadInState;\n\
+    var int Replicated;\n\
+    var int InSubobject;\n\
+    var int SetByChild;\n\
+    var() int Edited;\n\
+    var private int Hidden;\n\
+    var native int Nat;\n\
+    var config int Conf;\n\
+    var globalconfig int Global;\n\
+    var localized string Loc;\n\
+    var input float Axis;\n\
+    var automated int Auto;\n\
+    var deprecated int Old;\n\
+    function F() { local int L; L = Read + B; OnlyWritten = 2; Both = 1; L = Default.A; }\n\
+    replication { reliable if (Role == ROLE_Authority) Replicated; }\n\
+    state S { Begin: ReadInState++; Sleep(ReadInState); }\n\
+    defaultproperties\n\
+    {\n\
+    \x20   OnlyDefault=1\n\
+    \x20   Both=2\n\
+    \x20   Begin Object Class=Foo Name=Sub\n\
+    \x20       InSubobject=1\n\
+    \x20   End Object\n\
+    }\n";
+
+const VARS_USER: &str = "class VarUser extends Vars;\n\
+    var Vars Other;\n\
+    var int OwnUnused;\n\
+    function G(Vars V, Object O) {\n\
+    \x20   local int L;\n\
+    \x20   L = V.ReadByMember;\n\
+    \x20   L = class'Vars'.default.ReadByDefault;\n\
+    \x20   L = ReadByChild;\n\
+    \x20   Other.WrittenByMember = 1;\n\
+    \x20   L = O.ReadUnknown;\n\
+    }\n\
+    defaultproperties\n\
+    {\n\
+    \x20   SetByChild=3\n\
+    }\n";
+
+#[test]
+fn variables_nothing_reads() {
+    let vars = [OBJECT, VARS, VARS_USER];
+    let expected = |list: &[(&'static str, &str)]| {
+        list.iter()
+            .map(|&(code, name)| (code, name.to_string()))
+            .collect::<Vec<_>>()
+    };
+    // Not reported: variables read in code (`B`, `Read`, `Default.A`, state
+    // code), through another object (`ReadByMember`, `ReadByDefault`,
+    // `ReadByChild`) or through one whose type isn't known (`ReadUnknown`),
+    // and those that native code, the `.ini` and `.int` files, input, the
+    // engine's components or old packages may use, and private ones (R011).
+    assert_eq!(
+        unread(&vars, "Vars"),
+        expected(&[
+            ("R021", "Unused"),
+            ("R022", "OnlyDefault"),
+            ("R022", "OnlyWritten"),
+            ("R022", "Both"),
+            ("R022", "WrittenByMember"),
+            // Being replicated isn't a use.
+            ("R021", "Replicated"),
+            // A subobject's block sets its class's variables, by name.
+            ("R022", "InSubobject"),
+            // A child's `defaultproperties` sets the parent's variable.
+            ("R022", "SetByChild"),
+            // `var()` isn't exempt.
+            ("R021", "Edited"),
+        ])
+    );
+    assert_eq!(unread(&vars, "VarUser"), expected(&[("R021", "OwnUnused")]));
+    // Without the class that reads them, they're unused.
+    assert_eq!(
+        unread(&[OBJECT, VARS], "Vars")
+            .into_iter()
+            .map(|(_, name)| name)
+            .collect::<Vec<_>>(),
+        [
+            "Unused",
+            "OnlyDefault",
+            "OnlyWritten",
+            "Both",
+            "ReadByMember",
+            "ReadByDefault",
+            "ReadByChild",
+            "WrittenByMember",
+            "ReadUnknown",
+            "Replicated",
+            "InSubobject",
+            "SetByChild",
+            "Edited"
+        ]
+    );
+}
+
+#[test]
+fn unread_variables_say_what_sets_them() {
+    let p = project(&[OBJECT, VARS]);
+    let class = p.class("Vars").unwrap();
+    let messages: Vec<String> = project_lint::check(&p, class)
+        .into_iter()
+        .map(|e| e.message)
+        .collect();
+    for expected in [
+        "`Unused` is never used: nothing in the project reads or sets it",
+        "`OnlyWritten` is set but never read: it's only assigned in code, and nothing reads it",
+        "`OnlyDefault` is set but never read: it's only set in `defaultproperties`, and nothing reads it",
+        "`Both` is set but never read: it's assigned in code and set in `defaultproperties`, and nothing reads it",
+    ] {
+        assert!(messages.iter().any(|m| m == expected), "{expected}");
+    }
+}
+
+#[test]
+fn variables_of_incomplete_and_native_classes_are_kept() {
+    // The parent isn't in the project: the class's variables may be read by
+    // code there.
+    assert_eq!(
+        unread(
+            &[OBJECT, "class Orphan extends Missing;\nvar int X;\n"],
+            "Orphan"
+        ),
+        []
+    );
+    // Native code may read a native class's variables.
+    assert_eq!(
+        unread(
+            &[OBJECT, "class Nat extends Object native;\nvar int X;\n"],
+            "Nat"
+        ),
+        []
+    );
+    // A suppression comment works as it does for the others.
+    let source = "class Q extends Object;\n// usagi: ignore[R021]\nvar int X;\nvar int Y;\n";
+    let p = project(&[OBJECT, source]);
+    let class = p.class("Q").unwrap();
+    let errors = project_lint::lint(&p, class, source);
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].message.contains("`Y`"));
 }
