@@ -248,6 +248,9 @@ fn help_and_quitting() {
     assert!(run.shows(" Keys "));
     run.press(KeyCode::Char('x'));
     assert!(!run.shows(" Keys "));
+    // A new picker, as after the font size changes, keeps what's shown.
+    run.app.set_picker(Picker::halfblocks());
+    assert!(run.shows("usagi ─ MyGame"));
     run.press(KeyCode::Char('q'));
     assert!(run.app.quit);
 }

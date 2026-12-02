@@ -164,6 +164,14 @@ impl Details {
         }
     }
 
+    /// Forgets the image drawn for its preview, so that it's made again for
+    /// the picker it's next drawn with.
+    pub fn forget_image(&mut self) {
+        if let Details::Object(o) = self {
+            o.image = None;
+        }
+    }
+
     /// The keys it takes, for the status line.
     pub fn hints(&self) -> &'static str {
         match self {

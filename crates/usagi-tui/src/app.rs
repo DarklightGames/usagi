@@ -68,6 +68,14 @@ const HELP: &[(&str, &str)] = &[
 ];
 
 impl App {
+    /// Draws images with `picker` from now on: the ones already drawn are
+    /// drawn again, for its cell size.
+    pub fn set_picker(&mut self, picker: Picker) {
+        self.picker = picker;
+        self.packages.details.forget_image();
+        self.classes.details.forget_image();
+    }
+
     pub fn new(data: Data, picker: Picker) -> App {
         let packages = PackagesTab::new(&data);
         App {

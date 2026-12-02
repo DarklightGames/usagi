@@ -36,7 +36,7 @@ fn main() -> ExitCode {
     let data = Data::new(game);
     let mut terminal = ratatui::init();
     let mut app = App::new(data, graphics::picker(args.graphics));
-    let result = run(&mut terminal, &mut app);
+    let result = run(&mut terminal, &mut app, args.graphics);
     ratatui::restore();
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -47,13 +47,19 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(terminal: &mut ratatui::DefaultTerminal, app: &mut App) -> std::io::Result<()> {
+fn run(
+    terminal: &mut ratatui::DefaultTerminal,
+    app: &mut App,
+    choice: Graphics,
+) -> std::io::Result<()> {
     while !app.quit {
         terminal.draw(|frame| app.draw(frame))?;
-        if let Event::Key(key) = event::read()?
-            && key.kind == KeyEventKind::Press
-        {
-            app.key(key);
+        match event::read()? {
+            Event::Key(key) if key.kind == KeyEventKind::Press => app.key(key),
+            // Changing the font size resizes the terminal, and changes the
+            // size of a cell in pixels, which images are scaled by.
+            Event::Resize(..) => app.set_picker(graphics::picker(choice)),
+            _ => {}
         }
     }
     Ok(())
