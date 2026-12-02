@@ -382,9 +382,9 @@ pub struct SymbolTable {
     unresolved_uses: Vec<UnresolvedUse>,
     /// The members used in code of anything but `Self`.
     member_uses: Vec<MemberUse>,
-    /// The span of each function's whole declaration, from its first
-    /// modifier to its body's closing brace or its `;`.
-    function_spans: HashMap<SymbolId, AstSpan>,
+    /// The span of each function's and const's whole declaration (see
+    /// [`SymbolTable::declaration_span`]).
+    declaration_spans: HashMap<SymbolId, AstSpan>,
     /// The names in states' `ignores` lists, which the class may inherit.
     ignored_functions: Vec<Identifier>,
     /// Where each function first uses a variable or non-static function that
@@ -475,7 +475,7 @@ impl SymbolTable {
             unresolved_defaults: Vec::new(),
             unresolved_uses: Vec::new(),
             member_uses: Vec::new(),
-            function_spans: HashMap::new(),
+            declaration_spans: HashMap::new(),
             ignored_functions: Vec::new(),
             instance_uses: HashMap::new(),
             switches: Vec::new(),
@@ -592,11 +592,11 @@ impl SymbolTable {
         &self.member_uses
     }
 
-    /// The span of `function`'s whole declaration, from its first modifier
-    /// to its body's closing brace or its `;`: `None` if it isn't a
-    /// function.
-    pub fn function_span(&self, function: SymbolId) -> Option<AstSpan> {
-        self.function_spans.get(&function).copied()
+    /// The span of `symbol`'s whole declaration: a function's, from its
+    /// first modifier to its body's closing brace or its `;`; a const's,
+    /// from `const` to its `;`. `None` if it's neither.
+    pub fn declaration_span(&self, symbol: SymbolId) -> Option<AstSpan> {
+        self.declaration_spans.get(&symbol).copied()
     }
 
     /// The names in states' `ignores` lists, in order, whether or not the
@@ -700,7 +700,7 @@ impl SymbolTable {
         for switch in &mut self.switches {
             switch.span.line = Some(line_of(switch.span.start));
         }
-        for span in self.function_spans.values_mut() {
+        for span in self.declaration_spans.values_mut() {
             span.line = Some(line_of(span.start));
         }
         for member in &mut self.member_uses {
@@ -779,7 +779,8 @@ impl SymbolTable {
             },
             _ => ConstValue::Other,
         };
-        self.add(scope, &c.name, SymbolKind::Const { value }, Access::Public);
+        let id = self.add(scope, &c.name, SymbolKind::Const { value }, Access::Public);
+        self.declaration_spans.insert(id, c.span);
     }
 
     /// Declares the structs and enums declared inline in `type_`.
@@ -838,7 +839,7 @@ impl SymbolTable {
             return_type: f.return_type.as_ref().map(TypeRef::from),
         };
         let id = self.add(scope, &f.name, kind, access);
-        self.function_spans.insert(id, f.span);
+        self.declaration_spans.insert(id, f.span);
         let function_scope = self.add_scope(ScopeKind::Function(id), Some(scope));
         self.scopes_by_declaration
             .insert(f.name.span.start, function_scope);

@@ -134,6 +134,7 @@ macro_rules! lints {
                         | Lint::UnusedFunction
                         | Lint::UnusedVariable
                         | Lint::VariableSetButNeverRead
+                        | Lint::UnusedConst
                 )
             }
 
@@ -292,6 +293,8 @@ lints! {
         "A `var` that nothing in the project reads, assigns or gives a default."),
     VariableSetButNeverRead = ("R022", "variable-set-but-never-read", Redundancy, Warning, Never,
         "A `var` that the project only ever assigns, in code or in `defaultproperties`, and never reads."),
+    UnusedConst = ("R023", "unused-const", Redundancy, Warning, Sometimes,
+        "A `const` that nothing in the project uses."),
 
     // Naming
     ConstNameCase = ("N001", "const-name-case", Naming, Warning, Never,
