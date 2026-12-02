@@ -1,12 +1,14 @@
 //! A package's localization file, as DumpInt exports it.
 
+/// The package builder `usagi-pkg`'s tests use.
+#[path = "../../usagi-pkg/tests/common/mod.rs"]
 mod common;
 
 use common::builder::*;
 use tempfile::TempDir;
-use usagi_object::Defaults;
-use usagi_object::localization::{ConfigFile, Section};
-use usagi_pkg::{IntDump, ObjectRef, Package, Packages, PropertyKind, SearchPath, dump_int};
+use usagi_pkg::{ObjectRef, Package, Packages, PropertyKind, SearchPath};
+use usagi_runtime::localization::{ConfigFile, Section};
+use usagi_runtime::{CompiledClasses, Defaults, IntDump, dump_int};
 
 const CLASS_LOCALIZED: u32 = 0x20;
 const CLASS_NO_CACHE_EXPORT: u32 = 0x0080_0000;
@@ -65,7 +67,8 @@ fn dump(
 ) -> Result<IntDump, String> {
     let packages = Packages::new(vec![SearchPath::from_pattern(dir.path(), "*.u")]);
     let package = packages.add(Package::read(&dir.path().join(file)).unwrap());
-    let defaults = Defaults::new(&packages);
+    let classes = CompiledClasses::new(std::sync::Arc::new(packages));
+    let defaults = Defaults::new(&classes);
     dump_int(&defaults, &package, existing, instances)
 }
 

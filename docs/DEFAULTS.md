@@ -7,22 +7,23 @@ document; when one changes, change the other with it.
 
 | Crate | Path | Contents |
 |---|---|---|
-| `usagi-object` | `src/types.rs` | Properties' types, and the layouts of classes and structs (`Type`, `Property`, `Layout`). |
+| `usagi-runtime` | `src/types.rs` | Properties' types, and the layouts of classes and structs (`Type`, `Property`, `Layout`). |
 | | `src/value.rs` | Values (`Value`, `Values`), zero, `identical`, and what a class changes (`Values::changes`). |
 | | `src/defaults.rs` | `ClassSource`, `ClassLibrary` and `Defaults`, which works a class's defaults out through its chain and keeps them. |
 | | `src/text.rs` | Values as text: `ExportTextItem`, `ExportText`, `ExportProperties`. |
 | | `src/import.rs` | Text as values: `ImportProperties`, `ImportText`, and reading `defaultproperties` lines. |
 | | `src/localization.rs` | `.int` files (`ConfigFile`, `IntExport`) and an object's localized properties as lines (`localized`): DumpInt's `IntExport`. |
-| `usagi-pkg` | `src/defaults.rs` | `Packages` as a `ClassSource`. |
-| | `src/localization.rs` | `dump_int`: the objects of a package DumpInt exports, and their values. |
+| | `src/compiled.rs` | `CompiledClasses`: a set of packages as a `ClassSource`. |
+| | `src/dumpint.rs` | `dump_int`: the objects of a package DumpInt exports, and their values. |
 | `usagi-core` | `src/defaults.rs` | `SourceClasses`: a project's source as a `ClassSource`. |
 | | `src/project_lint.rs` | R019. |
 | `usagi-cli` | `src/pkg/defaults.rs` | `usagi pkg defaults`. |
 | | `src/pkg/dumpint.rs` | `usagi pkg dumpint`. |
 
-`usagi-object` reads neither packages nor source: its users give it
-classes. `usagi-core` doesn't depend on `usagi-pkg`, so a project's classes
-and a game's packages meet through its traits.
+`Defaults` reads neither packages nor source itself: a `ClassSource` gives
+it classes, `CompiledClasses` from a game's packages and `SourceClasses`
+(`usagi-core`) from a project's source, so a project's classes and a game's
+packages meet through its traits.
 
 ## What the engine does
 
@@ -160,8 +161,8 @@ project's source extends but doesn't have come from.
 
 ## From packages
 
-`Packages` (`usagi-pkg`) is a `ClassSource` over the classes of a set of
-packages, found by a game's `Paths`. A class's layout is its declarations
+`CompiledClasses` (`usagi-runtime`) is a `ClassSource` over the classes of a
+set of packages (`usagi-pkg`'s `Packages`), found by a game's `Paths`. A class's layout is its declarations
 and its superclasses', read as in [PACKAGE_FORMAT.md](PACKAGE_FORMAT.md),
 with structs' layouts and enums' values. Its own defaults are its tagged
 properties, read by their declarations: each one the engine reads replaces

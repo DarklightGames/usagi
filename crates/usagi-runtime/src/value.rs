@@ -89,7 +89,7 @@ impl Value {
             Type::Int | Type::Pointer => Value::Int(0),
             Type::Bool => Value::Bool(false),
             Type::Float => Value::Float(0.0),
-            Type::Object => Value::Object(None),
+            Type::Object { .. } => Value::Object(None),
             Type::Name => Value::Name("None".to_string()),
             Type::Str => Value::Str(String::new()),
             Type::Delegate => Value::Delegate {
@@ -129,7 +129,7 @@ pub fn identical(ty: &Type, a: &Value, b: &Value) -> Option<bool> {
         (Type::Float, Value::Float(a), Value::Float(b)) => Some(a == b),
         (Type::Name, Value::Name(a), Value::Name(b)) => Some(a.eq_ignore_ascii_case(b)),
         (Type::Str, Value::Str(a), Value::Str(b)) => Some(a == b),
-        (Type::Object, Value::Object(a), Value::Object(b)) => Some(a == b),
+        (Type::Object { .. }, Value::Object(a), Value::Object(b)) => Some(a == b),
         (
             Type::Delegate,
             Value::Delegate {

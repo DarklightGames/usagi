@@ -88,8 +88,13 @@ pub enum Type {
     Int,
     Bool,
     Float,
-    /// An object or a class.
-    Object,
+    /// An object or a class, with the class of the objects it holds and,
+    /// for a class, the class they extend, by path (`Engine.Material`), as
+    /// the package's tables name them.
+    Object {
+        class: Option<String>,
+        meta_class: Option<String>,
+    },
     Name,
     Str,
     Delegate,
@@ -112,7 +117,7 @@ impl Type {
             Type::Int => 2,
             Type::Bool => 3,
             Type::Float => 4,
-            Type::Object => 5,
+            Type::Object { .. } => 5,
             Type::Name => 6,
             Type::Delegate => 7,
             Type::Array(_) => 9,
@@ -135,6 +140,8 @@ pub struct Decl {
     pub flags: u32,
     /// Its editor category (`var(Category)`); `None` if it has none.
     pub category: String,
+    /// Its comment (`CPF_CommentString`), if it has one.
+    pub comment: Option<String>,
     pub ty: Type,
 }
 
@@ -158,11 +165,11 @@ pub enum Lookup {
 
 /// A struct's own properties, and its superclass.
 #[derive(Debug)]
-pub(crate) struct StructInfo {
-    pub(crate) properties: Vec<Arc<Decl>>,
+struct StructInfo {
+    properties: Vec<Arc<Decl>>,
     /// `Some(None)` if it has no superclass; `None` if it has one that
     /// couldn't be found.
-    pub(crate) super_scope: Option<Option<Scope>>,
+    super_scope: Option<Option<Scope>>,
 }
 
 /// Packages that refer to each other, loaded as they're needed from
@@ -176,10 +183,6 @@ pub struct Packages {
     loaded: RwLock<HashMap<String, Option<Arc<Package>>>>,
     structs: RwLock<HashMap<(String, usize), Arc<StructInfo>>>,
     resolved: RwLock<HashMap<(String, usize), Option<Scope>>>,
-    /// Layouts of classes and structs, for their defaults.
-    pub(crate) layouts: RwLock<HashMap<(String, usize), Option<Arc<usagi_object::Layout>>>>,
-    /// Enums' values, for their defaults.
-    pub(crate) enums: RwLock<HashMap<(String, usize), Option<Arc<usagi_object::Enum>>>>,
 }
 
 impl Packages {
@@ -226,9 +229,41 @@ impl Packages {
             .clone()
     }
 
-    /// The file in `dir` named `name` (lowercase), in any case. Each folder
-    /// is listed once.
+    /// Every package file in the directories that [`get`](Packages::get)
+    /// would find: for each name, the first, in the order of the search
+    /// paths. Each search path's files are in order of name.
+    pub fn available(&self) -> Vec<PathBuf> {
+        let mut seen = std::collections::HashSet::new();
+        let mut found = Vec::new();
+        for search in &self.paths {
+            let extension = search.extension.to_lowercase();
+            let mut files: Vec<(String, PathBuf)> = self.with_files(&search.dir, |files| {
+                files
+                    .iter()
+                    .filter_map(|(name, path)| {
+                        let package = name.strip_suffix(&extension)?;
+                        Some((package.to_string(), path.clone()))
+                    })
+                    .collect()
+            });
+            files.sort();
+            for (package, path) in files {
+                if seen.insert(package) {
+                    found.push(path);
+                }
+            }
+        }
+        found
+    }
+
+    /// The file in `dir` named `name` (lowercase), in any case.
     fn find_file(&self, dir: &Path, name: &str) -> Option<PathBuf> {
+        self.with_files(dir, |files| files.get(name).cloned())
+    }
+
+    /// Calls `f` with the files in `dir`, by lowercase name. Each folder is
+    /// listed once.
+    fn with_files<T>(&self, dir: &Path, f: impl FnOnce(&HashMap<String, PathBuf>) -> T) -> T {
         let mut dirs = self.dirs.lock().expect("lock");
         let files = dirs.entry(dir.to_path_buf()).or_insert_with(|| {
             std::fs::read_dir(dir)
@@ -241,7 +276,7 @@ impl Packages {
                 })
                 .collect()
         });
-        files.get(name).cloned()
+        f(files)
     }
 
     /// The export an object reference in `package` is: itself if it's an
@@ -362,7 +397,19 @@ impl Packages {
         None
     }
 
-    pub(crate) fn struct_info(&self, scope: &Scope) -> Option<Arc<StructInfo>> {
+    /// The declarations of the properties a class or struct declares itself,
+    /// in order, without its superclasses'. `None` if it can't be read.
+    pub fn own_properties(&self, scope: &Scope) -> Option<Vec<Arc<Decl>>> {
+        Some(self.struct_info(scope)?.properties.clone())
+    }
+
+    /// The superclass of a class or struct: `Some(None)` if it has none,
+    /// `None` if it can't be read or its superclass can't be found.
+    pub fn superclass(&self, scope: &Scope) -> Option<Option<Scope>> {
+        self.struct_info(scope)?.super_scope.clone()
+    }
+
+    fn struct_info(&self, scope: &Scope) -> Option<Arc<StructInfo>> {
         let key = (scope.package.name.to_lowercase(), scope.export);
         if let Some(info) = self.structs.read().expect("lock").get(&key) {
             return Some(Arc::clone(info));
@@ -400,6 +447,7 @@ impl Packages {
                     array_dim: decl.array_dim,
                     flags: decl.flags,
                     category: package.name(decl.category.0 as usize).to_string(),
+                    comment: decl.comment.map(|comment| comment.text()),
                     ty: self.type_of(package, &decl.kind, 0),
                 }));
                 child = decl.field.next;
@@ -432,7 +480,14 @@ impl Packages {
             PropertyKind::Int => Type::Int,
             PropertyKind::Bool => Type::Bool,
             PropertyKind::Float => Type::Float,
-            PropertyKind::Object { .. } | PropertyKind::Class { .. } => Type::Object,
+            PropertyKind::Object { class } => Type::Object {
+                class: package.full_path(*class),
+                meta_class: None,
+            },
+            PropertyKind::Class { class, meta_class } => Type::Object {
+                class: package.full_path(*class),
+                meta_class: package.full_path(*meta_class),
+            },
             PropertyKind::Name => Type::Name,
             PropertyKind::Str => Type::Str,
             PropertyKind::Delegate { .. } => Type::Delegate,

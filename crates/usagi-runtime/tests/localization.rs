@@ -2,20 +2,14 @@
 
 use std::sync::Arc;
 
-use usagi_object::localization::{
+use usagi_runtime::localization::{
     Against, ConfigFile, IntExport, STANDARD_SECTIONS, Section, Unknown, decode, encode,
     is_numeric, localized,
 };
-use usagi_object::{CPF_CACHE, CPF_LOCALIZED, Layout, Property, Type, Value, Values};
+use usagi_runtime::{CPF_CACHE, CPF_LOCALIZED, Layout, Property, Type, Value, Values};
 
 fn prop(name: &str, ty: Type) -> Property {
-    Property {
-        name: name.to_string(),
-        array_dim: 1,
-        flags: 0,
-        has_category: false,
-        ty,
-    }
+    Property::new(name, 1, 0, ty)
 }
 
 fn loc(name: &str, ty: Type) -> Property {

@@ -1,22 +1,23 @@
 //! Classes' defaults from source: the [`Project`] as a
-//! [`ClassSource`], so that [`usagi_object::Defaults`] works out a class's
+//! [`ClassSource`], so that [`usagi_runtime::Defaults`] works out a class's
 //! defaults from its `defaultproperties` and its parents'. See
 //! `docs/DEFAULTS.md`.
 //!
 //! A class's layout is its variables (and delegates), with their types
 //! resolved through the project, then its parent's. Its own defaults are its
 //! `defaultproperties`, imported as UCC imports them
-//! ([`usagi_object::import`]). A parent that isn't in the project comes from
+//! ([`usagi_runtime::import`]). A parent that isn't in the project comes from
 //! a [`ClassLibrary`], a game's packages, if there is one; otherwise its
 //! descendants' defaults are unknown.
 
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
-use usagi_object::import::{Applied, DefaultProperties, Found, Resolve, import_properties};
-use usagi_object::{
-    CPF_CONFIG, CPF_EXPORT_OBJECT, CPF_GLOBAL_CONFIG, CPF_LOCALIZED, CPF_NATIVE, CPF_NO_EXPORT,
-    CPF_TRANSIENT, ClassLibrary, ClassSource, Enum, Layout, ObjectPath, Property, Type, Values,
+use usagi_runtime::import::{Applied, DefaultProperties, Found, Resolve, import_properties};
+use usagi_runtime::{
+    CPF_CONFIG, CPF_EDIT, CPF_EXPORT_OBJECT, CPF_GLOBAL_CONFIG, CPF_LOCALIZED, CPF_NATIVE,
+    CPF_NO_EXPORT, CPF_TRANSIENT, ClassLibrary, ClassSource, Enum, Layout, ObjectPath, Property,
+    Type, Values,
 };
 
 use crate::ast::{FunctionTypeType, PodType, VarModifier};
@@ -176,31 +177,39 @@ impl<'p> SourceClasses<'p> {
                     array_size,
                     size_const,
                     modifiers,
-                    has_category,
+                    category,
                 } => {
                     let array_dim = match (array_size, size_const) {
                         (Some(size), _) => *size,
                         (None, Some(name)) => self.find_const(class, name.as_str())?,
                         (None, None) => 1,
                     };
-                    properties.push(Property {
-                        name: symbol.name.to_string(),
-                        array_dim: usize::try_from(array_dim).ok()?,
-                        flags: flags(modifiers),
-                        has_category: *has_category,
-                        ty: self.resolve(class, type_),
-                    });
+                    let mut property = Property::new(
+                        symbol.name.as_str(),
+                        usize::try_from(array_dim).ok()?,
+                        flags(modifiers),
+                        self.resolve(class, type_),
+                    );
+                    // `var()` is editable, in the class's own category
+                    // (`CompileVarDecl` in `Editor/Src/UnScrCom.cpp`).
+                    if let Some(category) = category {
+                        property.flags |= CPF_EDIT;
+                        property.category = Some(match category.as_str() {
+                            "" => self.project.name(class).to_string(),
+                            category => category.to_string(),
+                        });
+                    }
+                    properties.push(property);
                 }
                 SymbolKind::Function { types, .. }
                     if types.contains(&FunctionTypeType::Delegate) =>
                 {
-                    properties.push(Property {
-                        name: format!("__{}__Delegate", symbol.name.as_str()),
-                        array_dim: 1,
-                        flags: 0,
-                        has_category: false,
-                        ty: Type::Delegate,
-                    });
+                    properties.push(Property::new(
+                        format!("__{}__Delegate", symbol.name.as_str()),
+                        1,
+                        0,
+                        Type::Delegate,
+                    ));
                 }
                 _ => {}
             }
@@ -246,12 +255,12 @@ impl<'p> SourceClasses<'p> {
                 PodType::Bool => Type::Bool,
             },
             TypeRef::Array(inner) => Type::Array(Box::new(self.resolve(class, inner))),
-            TypeRef::Class(_) => Type::Object,
+            TypeRef::Class(_) => Type::OBJECT,
             TypeRef::Named(name) if name.eq_ignore_ascii_case("pointer") => Type::Pointer,
             TypeRef::Named(name) => match self.project.resolve_type(class, name.as_str()) {
                 Lookup::Found(found) => self.declared_type(found),
                 // Not a struct or enum: a class.
-                Lookup::NotFound => Type::Object,
+                Lookup::NotFound => Type::OBJECT,
                 Lookup::Unknown => self.library_type(class, name.as_str()),
             },
         }
@@ -271,7 +280,7 @@ impl<'p> SourceClasses<'p> {
         };
         match found {
             Some(ty) => ty,
-            None if self.find_class_path(class, name).is_some() => Type::Object,
+            None if self.find_class_path(class, name).is_some() => Type::OBJECT,
             None => Type::Unknown,
         }
     }
@@ -322,13 +331,12 @@ impl<'p> SourceClasses<'p> {
         for &id in scope.symbols() {
             let symbol = table.symbol(id);
             let type_ = symbol.kind.type_().expect("a struct member has a type");
-            properties.push(Property {
-                name: symbol.name.to_string(),
-                array_dim: usize::try_from(symbol.kind.array_size().unwrap_or(1)).ok()?,
-                flags: 0,
-                has_category: false,
-                ty: self.resolve(found.class, type_),
-            });
+            properties.push(Property::new(
+                symbol.name.as_str(),
+                usize::try_from(symbol.kind.array_size().unwrap_or(1)).ok()?,
+                0,
+                self.resolve(found.class, type_),
+            ));
         }
         if let Some(parent) = table.struct_parent(found.symbol) {
             match self.resolve(found.class, &TypeRef::Named(parent.clone())) {

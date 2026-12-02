@@ -1,16 +1,16 @@
 //! A package's localization (`.int`) file, as DumpInt exports it
 //! (`UDumpIntCommandlet` and `IntExport` in `Editor/Src/xEdInt.cpp`): its
 //! localized classes' defaults, and the localized properties of the objects
-//! in it, worked out as [`usagi_object::Defaults`] works them out, put
-//! together by [`usagi_object::localization`].
+//! in it, worked out as [`Defaults`] works them out, put together by
+//! [`localization`].
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use usagi_object::localization::{self, Against, ConfigFile, IntExport, Unknown};
-use usagi_object::{ClassSource, Defaults, MAX_CHAIN, Values};
+use usagi_pkg::{ObjectRef, Package, Packages, Scope};
 
-use crate::{ObjectRef, Package, Packages, Scope};
+use crate::localization::{self, Against, ConfigFile, IntExport, Unknown};
+use crate::{ClassSource, CompiledClasses, Defaults, MAX_CHAIN, Values};
 
 /// `CLASS_Localized`: the class has localized properties. A class inherits
 /// it (`CLASS_Inherit`).
@@ -63,12 +63,12 @@ enum Object {
 /// export, can't be found or read, or a localized value can't be worked
 /// out.
 pub fn dump_int(
-    defaults: &Defaults<&Packages>,
+    defaults: &Defaults<&CompiledClasses>,
     package: &Arc<Package>,
     existing: Option<&ConfigFile>,
     instances: bool,
 ) -> Result<IntDump, String> {
-    let packages = *defaults.source();
+    let packages = &**defaults.source().packages();
     let mut classes = Classes {
         packages,
         flags: HashMap::new(),
@@ -153,7 +153,7 @@ pub fn dump_int(
 
 /// An object's section and lines.
 fn object_lines<'p>(
-    defaults: &Defaults<&Packages>,
+    defaults: &Defaults<&CompiledClasses>,
     package: &'p Arc<Package>,
     object: &Object,
 ) -> Result<(&'p str, Vec<(String, String)>), String> {
@@ -239,7 +239,7 @@ impl Classes<'_> {
         let mut current = class.clone();
         for _ in 0..MAX_CHAIN {
             let flags = self.flags(&current)?;
-            let parent = self.packages.parent(&current);
+            let parent = self.packages.superclass(&current);
             chain.push((current, flags));
             match parent {
                 Some(Some(parent)) => current = parent,

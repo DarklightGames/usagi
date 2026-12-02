@@ -6,6 +6,12 @@ use std::sync::Arc;
 
 /// `CPF_ExportObject`: the object it refers to is exported with it.
 pub const CPF_EXPORT_OBJECT: u32 = 0x0000_0008;
+/// `CPF_Edit`: the property is shown in the editor's property window
+/// (`var()`).
+pub const CPF_EDIT: u32 = 0x0000_0001;
+/// `CPF_EditConst`: the editor shows the property but doesn't let it be
+/// changed (`var() editconst`).
+pub const CPF_EDIT_CONST: u32 = 0x0002_0000;
 /// `CPF_Native`: the property isn't stored; C++ serializes it.
 pub const CPF_NATIVE: u32 = 0x0000_1000;
 /// `CPF_Transient`: the property isn't stored.
@@ -47,8 +53,14 @@ pub enum Type {
     Int,
     Bool,
     Float,
-    /// An object or a class.
-    Object,
+    /// An object or a class, and the class of the objects it holds (an
+    /// object property's `Engine.Material`; a class property's
+    /// `Core.Class`, with the classes it holds extending `meta_class`), by
+    /// path, where it's known.
+    Object {
+        class: Option<String>,
+        meta_class: Option<String>,
+    },
     Name,
     Str,
     Delegate,
@@ -63,6 +75,12 @@ pub enum Type {
 }
 
 impl Type {
+    /// An object property whose class isn't known.
+    pub const OBJECT: Type = Type::Object {
+        class: None,
+        meta_class: None,
+    };
+
     /// Whether it's a struct with a localized member, or an array of them.
     /// An array's inner property is localized when the array is
     /// (`CPF_PropagateToArrayInner`), so only its struct matters.
@@ -83,13 +101,42 @@ pub struct Property {
     pub array_dim: usize,
     /// `CPF_` flags.
     pub flags: u32,
-    /// Whether it's in an editor category (`var()`), which exports it even
-    /// if it's native or transient.
-    pub has_category: bool,
+    /// Its editor category (`var(Category)`; `var()` is the declaring
+    /// class's name), if it's in one.
+    pub category: Option<String>,
+    /// Its comment (`CPF_CommentString`), if it has one.
+    pub comment: Option<String>,
+    /// The class or struct that declares it, by path (`Engine.Actor`), where
+    /// it's known.
+    pub declared_by: Option<String>,
     pub ty: Type,
 }
 
 impl Property {
+    /// A property with no category, comment or declaring class.
+    pub fn new(name: impl Into<String>, array_dim: usize, flags: u32, ty: Type) -> Property {
+        Property {
+            name: name.into(),
+            array_dim,
+            flags,
+            category: None,
+            comment: None,
+            declared_by: None,
+            ty,
+        }
+    }
+
+    /// Whether it's in an editor category (`var()`), which exports it even
+    /// if it's native or transient.
+    pub fn has_category(&self) -> bool {
+        self.category.is_some()
+    }
+
+    /// Whether the editor's property window shows it (`CPF_Edit`).
+    pub fn is_editable(&self) -> bool {
+        self.flags & CPF_EDIT != 0
+    }
+
     /// Whether the engine stores its value (`UProperty::ShouldSerializeValue`):
     /// it isn't native or transient.
     pub fn is_stored(&self) -> bool {
@@ -98,7 +145,7 @@ impl Property {
 
     /// Whether it's exported as text (`UProperty::Port`).
     pub fn is_ported(&self) -> bool {
-        (self.has_category || self.flags & (CPF_NATIVE | CPF_TRANSIENT) == 0)
+        (self.has_category() || self.flags & (CPF_NATIVE | CPF_TRANSIENT) == 0)
             && !self.name.eq_ignore_ascii_case("Class")
             && self.flags & CPF_NO_EXPORT == 0
     }

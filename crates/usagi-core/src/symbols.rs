@@ -104,8 +104,9 @@ pub enum SymbolKind {
         /// declare it (a parent may).
         size_const: Option<Identifier>,
         modifiers: Vec<VarModifier>,
-        /// Whether it's declared with a category, `var()`.
-        has_category: bool,
+        /// Its category as declared: `var(Category)`, or empty for `var()`;
+        /// `None` if it has none.
+        category: Option<String>,
     },
     Argument {
         type_: TypeRef,
@@ -992,7 +993,7 @@ impl SymbolTable {
                             array_size,
                             size_const,
                             modifiers: modifiers.clone(),
-                            has_category: v.category.is_some(),
+                            category: v.category.as_ref().map(|category| category.data.clone()),
                         };
                         self.add(ScopeId::CLASS, &name.identifier, kind, access);
                     }

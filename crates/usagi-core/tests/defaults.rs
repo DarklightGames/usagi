@@ -4,11 +4,11 @@ use std::sync::Arc;
 
 use usagi_core::defaults::{ClassRef, SourceClasses};
 use usagi_core::{Origin, Project, parse_program};
-use usagi_object::import::Applied;
-use usagi_object::{
-    CPF_CONFIG, CPF_EXPORT_OBJECT, CPF_GLOBAL_CONFIG, CPF_LOCALIZED, CPF_NATIVE, CPF_NO_EXPORT,
-    CPF_TRANSIENT, ClassLibrary, ClassSource, Defaults, Enum, Layout, NoLibrary, ObjectPath,
-    Property, Type, Value, Values, text,
+use usagi_runtime::import::Applied;
+use usagi_runtime::{
+    CPF_CONFIG, CPF_EDIT, CPF_EXPORT_OBJECT, CPF_GLOBAL_CONFIG, CPF_LOCALIZED, CPF_NATIVE,
+    CPF_NO_EXPORT, CPF_TRANSIENT, ClassLibrary, ClassSource, Defaults, Enum, Layout, NoLibrary,
+    ObjectPath, Property, Type, Value, Values, text,
 };
 
 /// A project of `(package, source)` files.
@@ -36,12 +36,10 @@ struct Packages;
 fn actor_layout() -> Arc<Layout> {
     Arc::new(Layout::new(
         "Actor",
-        vec![Property {
-            name: "Health".to_string(),
-            array_dim: 1,
-            flags: 0,
-            has_category: true,
-            ty: Type::Int,
+        vec![{
+            let mut property = Property::new("Health", 1, 0, Type::Int);
+            property.category = Some("Info".to_string());
+            property
         }],
     ))
 }
@@ -78,13 +76,7 @@ impl ClassLibrary for Packages {
         name.eq_ignore_ascii_case("Vector").then(|| {
             Type::Struct(Arc::new(Layout::new(
                 "Vector",
-                vec![Property {
-                    name: "X".to_string(),
-                    array_dim: 1,
-                    flags: 0,
-                    has_category: false,
-                    ty: Type::Float,
-                }],
+                vec![Property::new("X", 1, 0, Type::Float)],
             )))
         })
     }
@@ -133,7 +125,7 @@ fn layouts_from_declarations() {
 var() config int A;
 var globalconfig localized transient native noexport export string B;
 var byte C[LIMIT];
-var int D[4];
+var(Limits) int D[4];
 var array<float> E;
 var class<Thing> F;
 var Thing G;
@@ -182,9 +174,10 @@ function NotAProperty();
     );
     let a = property(&layout, "A");
     assert_eq!(
-        (a.flags, a.has_category, &a.ty),
-        (CPF_CONFIG, true, &Type::Int)
+        (a.flags, a.category.as_deref(), &a.ty),
+        (CPF_CONFIG | CPF_EDIT, Some("Thing"), &Type::Int)
     );
+    assert_eq!(property(&layout, "D").category.as_deref(), Some("Limits"));
     let b = property(&layout, "B");
     assert_eq!(
         b.flags,
@@ -196,7 +189,7 @@ function NotAProperty();
             | CPF_NO_EXPORT
             | CPF_EXPORT_OBJECT
     );
-    assert!(!b.has_category);
+    assert!(!b.has_category());
     assert_eq!(b.ty, Type::Str);
     assert_eq!(
         (property(&layout, "C").array_dim, &property(&layout, "C").ty),
@@ -207,8 +200,8 @@ function NotAProperty();
         property(&layout, "E").ty,
         Type::Array(Box::new(Type::Float))
     );
-    assert_eq!(property(&layout, "F").ty, Type::Object);
-    assert_eq!(property(&layout, "G").ty, Type::Object);
+    assert_eq!(property(&layout, "F").ty, Type::OBJECT);
+    assert_eq!(property(&layout, "G").ty, Type::OBJECT);
     assert_eq!(
         property(&layout, "H").ty,
         Type::Byte(Some(Arc::new(Enum {
@@ -342,7 +335,7 @@ defaultproperties
     let layout = classes.layout(&mine).unwrap();
     assert!(matches!(property(&layout, "V").ty, Type::Struct(_)));
     assert!(matches!(property(&layout, "Q").ty, Type::Struct(_)));
-    assert_eq!(property(&layout, "Other").ty, Type::Object);
+    assert_eq!(property(&layout, "Other").ty, Type::OBJECT);
     assert_eq!(property(&layout, "M").ty, Type::Unknown);
     assert_eq!(property(&layout, "N").ty, Type::Unknown);
     assert_eq!(property(&layout, "O").ty, Type::Unknown);
@@ -525,13 +518,7 @@ defaultproperties
     let mod_class = class_named(&p, "Mod");
     let mut values = Values::zero(Arc::new(Layout::new(
         "Mod",
-        vec![Property {
-            name: "__OnHit__Delegate".to_string(),
-            array_dim: 1,
-            flags: 0,
-            has_category: false,
-            ty: Type::Delegate,
-        }],
+        vec![Property::new("__OnHit__Delegate", 1, 0, Type::Delegate)],
     )));
     alone.import(mod_class, &mut values, None);
     assert_eq!(values.find("__OnHit__Delegate", 0), Some(&Value::Unknown));

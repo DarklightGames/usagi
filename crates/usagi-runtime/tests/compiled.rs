@@ -1,5 +1,7 @@
-//! Classes' defaults from packages: `Packages` as a `ClassSource`.
+//! Classes from packages: `CompiledClasses` as a `ClassSource`.
 
+/// The package builder `usagi-pkg`'s tests use.
+#[path = "../../usagi-pkg/tests/common/mod.rs"]
 mod common;
 
 use std::path::Path;
@@ -7,11 +9,11 @@ use std::sync::Arc;
 
 use common::builder::*;
 use tempfile::TempDir;
-use usagi_object::{ClassSource, Defaults, Type, Value, text};
 use usagi_pkg::archive::NameRef;
 use usagi_pkg::{
     Enum, Field, ObjectRef, Package, Packages, PropertyDecl, PropertyKind, Scope, SearchPath,
 };
+use usagi_runtime::{ClassSource, CompiledClasses, Defaults, Type, Value, text};
 
 /// Sets a struct's or enum's data, with no tagged properties.
 fn field_data<T: usagi_pkg::archive::Serialize>(b: &mut Builder, export: i32, value: T) {
@@ -357,19 +359,21 @@ fn game(dir: &Path) {
     // A property cut short among its fields.
     let bad = b.property(base, "Bad", PropertyKind::Int, 1, 0, 0);
     b.set_data(bad, vec![0, 0]);
-    b.class("BadLayout", base, bad, Vec::new());
+    let bad_layout = b.class("BadLayout", base, bad, Vec::new());
+    // A class whose superclass's layout can't be read.
+    b.class("UnderBad", bad_layout, 0, Vec::new());
     // A superclass that can't be found.
     let gone = b.import("Core", "Class", nowhere, "Gone");
     b.class("Orphan", gone, 0, Vec::new());
     b.write(dir, "Game.u");
 }
 
-fn setup() -> (TempDir, Packages, Arc<Package>) {
+fn setup() -> (TempDir, CompiledClasses, Arc<Package>) {
     let dir = TempDir::new().unwrap();
     game(dir.path());
     let packages = Packages::new(vec![SearchPath::from_pattern(dir.path(), "*.u")]);
     let package = packages.get("Game").unwrap();
-    (dir, packages, package)
+    (dir, CompiledClasses::new(Arc::new(packages)), package)
 }
 
 fn class(package: &Arc<Package>, name: &str) -> Scope {
@@ -433,8 +437,8 @@ fn a_class_with_no_superclass() {
     assert_eq!(values.find("Hidden", 0), Some(&Value::Int(0)));
     let layout = values.layout();
     let count = &layout.properties()[layout.find("Count").unwrap()];
-    assert!(count.has_category);
-    assert!(!layout.properties()[layout.find("Mode").unwrap()].has_category);
+    assert!(count.has_category());
+    assert!(!layout.properties()[layout.find("Mode").unwrap()].has_category());
     let Type::Byte(Some(mode)) = &layout.properties()[layout.find("Mode").unwrap()].ty else {
         panic!("Mode is an enum");
     };
@@ -493,15 +497,16 @@ fn a_subclass_changes_its_superclass_defaults() {
 fn defaults_that_cant_be_worked_out() {
     let (_dir, packages, package) = setup();
     let defaults = Defaults::new(&packages);
-    for name in ["Cut", "BadLayout", "Orphan"] {
+    for name in ["Cut", "BadLayout", "UnderBad", "Orphan"] {
         assert!(defaults.of(&class(&package, name)).is_none(), "{}", name);
     }
     assert_eq!(packages.parent(&class(&package, "Orphan")), None);
     assert!(packages.layout(&class(&package, "BadLayout")).is_none());
+    assert!(packages.layout(&class(&package, "UnderBad")).is_none());
     // A class that can't be read has no defaults to apply.
     let short = class(&package, "Short");
     let base = packages.layout(&class(&package, "Base")).unwrap();
-    let mut values = usagi_object::Values::zero(base);
+    let mut values = usagi_runtime::Values::zero(base);
     assert_eq!(packages.apply(&short, &mut values), None);
     // Asked again, from the cache.
     assert!(packages.layout(&class(&package, "BadLayout")).is_none());

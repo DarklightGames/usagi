@@ -1040,8 +1040,8 @@ dependencies = [
  "toml",
  "usagi-core",
  "usagi-io",
- "usagi-object",
  "usagi-pkg",
+ "usagi-runtime",
  "walkdir",
 ]
 
@@ -1057,7 +1057,7 @@ dependencies = [
  "strum",
  "strum_macros",
  "t3d",
- "usagi-object",
+ "usagi-runtime",
 ]
 
 [[package]]
@@ -1069,10 +1069,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "usagi-object"
-version = "0.6.0"
-
-[[package]]
 name = "usagi-pkg"
 version = "0.6.0"
 dependencies = [
@@ -1081,7 +1077,15 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "usagi-object",
+]
+
+[[package]]
+name = "usagi-runtime"
+version = "0.6.0"
+dependencies = [
+ "flate2",
+ "tempfile",
+ "usagi-pkg",
 ]
 
 [[package]]

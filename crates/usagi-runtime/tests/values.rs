@@ -3,19 +3,13 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use usagi_object::{
+use usagi_runtime::{
     CPF_LOCALIZED, CPF_NATIVE, CPF_NO_EXPORT, CPF_TRANSIENT, Change, Enum, Layout, ObjectPath,
     Property, Type, Value, Values, identical,
 };
 
 fn prop(name: &str, ty: Type) -> Property {
-    Property {
-        name: name.to_string(),
-        array_dim: 1,
-        flags: 0,
-        has_category: false,
-        ty,
-    }
+    Property::new(name, 1, 0, ty)
 }
 
 fn vector() -> Arc<Layout> {
@@ -57,14 +51,14 @@ fn properties_flags() {
     p.flags = CPF_NATIVE;
     assert!(!p.is_stored() && !p.is_ported());
     // In a category, a native or transient property is still exported.
-    p.has_category = true;
+    p.category = Some("Display".to_string());
     assert!(!p.is_stored() && p.is_ported());
     p.flags = CPF_TRANSIENT | CPF_LOCALIZED;
     assert!(!p.is_stored() && p.is_localized());
     p.flags = CPF_NO_EXPORT;
     assert!(p.is_stored() && !p.is_ported());
     // `Class` is never exported.
-    assert!(!prop("Class", Type::Object).is_ported());
+    assert!(!prop("Class", Type::OBJECT).is_ported());
 }
 
 #[test]
@@ -83,7 +77,7 @@ fn delegates_are_named_by_their_delegate() {
 
 #[test]
 fn layouts_have_a_slot_for_each_element() {
-    let mut skins = prop("Skins", Type::Object);
+    let mut skins = prop("Skins", Type::OBJECT);
     skins.array_dim = 3;
     let layout = Layout::new(
         "Actor",
@@ -139,7 +133,7 @@ fn zeros() {
     assert_eq!(Value::zero(&Type::Pointer), Value::Int(0));
     assert_eq!(Value::zero(&Type::Bool), Value::Bool(false));
     assert_eq!(Value::zero(&Type::Float), Value::Float(0.0));
-    assert_eq!(Value::zero(&Type::Object), Value::Object(None));
+    assert_eq!(Value::zero(&Type::OBJECT), Value::Object(None));
     assert_eq!(Value::zero(&Type::Name), Value::Name("None".to_string()));
     assert_eq!(Value::zero(&Type::Str), Value::Str(String::new()));
     assert_eq!(
@@ -184,11 +178,11 @@ fn identical_as_the_engine_compares() {
     assert_eq!(same(&Type::Str, &text("Foo"), &text("Foo")), Some(true));
     // Objects by path.
     assert_eq!(
-        same(&Type::Object, &object("A.B"), &object("a.b")),
+        same(&Type::OBJECT, &object("A.B"), &object("a.b")),
         Some(true)
     );
     assert_eq!(
-        same(&Type::Object, &object("A.B"), &Object(None)),
+        same(&Type::OBJECT, &object("A.B"), &Object(None)),
         Some(false)
     );
     let delegate = |object: Option<&str>, function: &str| Delegate {
@@ -269,7 +263,7 @@ fn structs_compare_every_slot() {
 
 #[test]
 fn values_get_and_set() {
-    let mut skins = prop("Skins", Type::Object);
+    let mut skins = prop("Skins", Type::OBJECT);
     skins.array_dim = 2;
     let layout = Arc::new(Layout::new("Actor", vec![prop("Health", Type::Int), skins]));
     let mut values = Values::zero(Arc::clone(&layout));
@@ -306,7 +300,7 @@ fn subclasses_inherit_their_parents_values() {
 fn changes_are_what_the_engine_would_save() {
     let mut native = prop("Native", Type::Int);
     native.flags = CPF_NATIVE;
-    let mut skins = prop("Skins", Type::Object);
+    let mut skins = prop("Skins", Type::OBJECT);
     skins.array_dim = 2;
     let parent_layout = Arc::new(Layout::new(
         "Base",

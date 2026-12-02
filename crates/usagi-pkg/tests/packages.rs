@@ -6,7 +6,10 @@ use std::sync::Arc;
 use common::builder::*;
 use common::index;
 use tempfile::TempDir;
-use usagi_pkg::archive::NameRef;
+use usagi_pkg::archive::{FString, NameRef};
+
+/// `CPF_CommentString`.
+const CPF_COMMENT_STRING: u32 = 0x0200_0000;
 use usagi_pkg::{
     Decl, Enum, Field, Lookup, ObjectRef, Package, Packages, Property, PropertyDecl, PropertyKind,
     Scope, SearchPath, Type, Value,
@@ -282,7 +285,24 @@ fn base(dir: &Path, licensee: u32) {
         ),
         ("Count", PropertyKind::Int, 2, 0),
     ] {
-        next = b.property(base_class, name, kind, dim, flags, next);
+        next = if name == "Speed" {
+            // With a comment.
+            let decl = PropertyDecl {
+                field: Field {
+                    super_field: ObjectRef::Null,
+                    next: ob(next),
+                },
+                array_dim: dim,
+                flags: CPF_COMMENT_STRING,
+                category: NameRef(b.name("Movement")),
+                comment: Some(FString::Latin1(b"How fast\0".to_vec())),
+                kind,
+                ..PropertyDecl::default()
+            };
+            b.property_decl(base_class, name, decl)
+        } else {
+            b.property(base_class, name, kind, dim, flags, next)
+        };
     }
     let count = next;
     let data = b.saved(PropertyDecl {
@@ -510,6 +530,35 @@ fn finding_packages() {
     assert!(Arc::ptr_eq(&added, &packages.get("Base").unwrap()));
 }
 
+#[test]
+fn listing_packages() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join("Zeta.u"), b"").unwrap();
+    std::fs::write(dir.path().join("Alpha.U"), b"").unwrap();
+    std::fs::write(dir.path().join("Notes.txt"), b"").unwrap();
+    std::fs::write(dir.path().join("Rock.utx"), b"").unwrap();
+    std::fs::create_dir(dir.path().join("Sub")).unwrap();
+    std::fs::write(dir.path().join("Sub").join("alpha.u"), b"").unwrap();
+    std::fs::write(dir.path().join("Sub").join("Beta.u"), b"").unwrap();
+    let packages = Packages::new(vec![
+        SearchPath::from_pattern(dir.path(), "*.u"),
+        SearchPath::from_pattern(&dir.path().join("Sub"), "*.u"),
+        SearchPath::from_pattern(dir.path(), "*.utx"),
+        SearchPath::from_pattern(&dir.path().join("Missing"), "*.u"),
+    ]);
+    // The first file of each name, path by path, by name within each; what
+    // `get` would find.
+    let names: Vec<String> = packages
+        .available()
+        .iter()
+        .map(|path| {
+            let relative = path.strip_prefix(dir.path()).unwrap();
+            relative.to_string_lossy().replace('\\', "/")
+        })
+        .collect();
+    assert_eq!(names, ["Alpha.U", "Zeta.u", "Sub/Beta.u", "Rock.utx"]);
+}
+
 /// `Packages` is shared between threads, and threads that race to read a
 /// package all get the same one (scopes compare packages by identity).
 #[test]
@@ -588,6 +637,7 @@ fn finding_declarations() {
             array_dim: 2,
             flags: 0,
             category: "None".to_string(),
+            comment: None,
             ty: Type::Int,
         }
     );
@@ -621,7 +671,51 @@ fn finding_declarations() {
         other => panic!("{}: {:?}", name, other),
     };
     assert_eq!(ty("Mode"), Type::Byte(Some(scope(&base, "Colors"))));
-    assert_eq!(ty("Kind"), Type::Object);
+    assert_eq!(
+        ty("Kind"),
+        Type::Object {
+            class: Some("Base.Base".to_string()),
+            meta_class: Some("Base.Base".to_string()),
+        }
+    );
+    assert_eq!(
+        ty("Ref"),
+        Type::Object {
+            class: Some("Base.Base".to_string()),
+            meta_class: None,
+        }
+    );
+    let decl = |name: &str| match packages.find_property(&base_class, name) {
+        Lookup::Found(decl) => decl,
+        other => panic!("{}: {:?}", name, other),
+    };
+    assert_eq!(decl("Speed").comment.as_deref(), Some("How fast"));
+    assert_eq!(decl("Speed").category, "Movement");
+    assert_eq!(decl("Count").comment, None);
+    // A class's own properties, without its superclass's, and its superclass.
+    let derived_class = scope(&derived, "Derived");
+    let own: Vec<String> = packages
+        .own_properties(&derived_class)
+        .unwrap()
+        .iter()
+        .map(|decl| decl.name.clone())
+        .collect();
+    assert!(own.len() < packages.struct_properties(&derived_class).unwrap().len());
+    assert_eq!(
+        packages.superclass(&derived_class),
+        Some(Some(base_class.clone()))
+    );
+    assert_eq!(packages.superclass(&base_class), Some(None));
+    assert_eq!(packages.superclass(&scope(&base, "Short")), None);
+    assert_eq!(packages.own_properties(&scope(&base, "Short")), None);
+    // Scopes are keys: the same export of the same package is one.
+    let keys: std::collections::HashSet<Scope> = [
+        base_class.clone(),
+        scope(&base, "Base"),
+        derived_class.clone(),
+    ]
+    .into();
+    assert_eq!(keys.len(), 2);
     assert_eq!(ty("Ints"), Type::Array(Box::new(Type::Int)));
     assert_eq!(ty("Fixed"), Type::FixedArray(Box::new(Type::Int), 2));
     assert_eq!(
@@ -677,7 +771,13 @@ fn every_type() {
         (2, Type::Int),
         (3, Type::Bool),
         (4, Type::Float),
-        (5, Type::Object),
+        (
+            5,
+            Type::Object {
+                class: None,
+                meta_class: None,
+            },
+        ),
         (6, Type::Name),
         (7, Type::Delegate),
         (9, Type::Array(Box::new(Type::Int))),

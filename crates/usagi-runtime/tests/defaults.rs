@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use usagi_object::{ClassSource, Defaults, Layout, MAX_CHAIN, Property, Type, Value, Values};
+use usagi_runtime::{ClassSource, Defaults, Layout, MAX_CHAIN, Property, Type, Value, Values};
 
 /// Classes by name: a superclass (or none, or unknown), properties of their
 /// own, and the values they set.
@@ -65,13 +65,7 @@ impl ClassSource for Classes {
             if !c.readable_layout {
                 return None;
             }
-            properties.extend(c.own.iter().map(|own| Property {
-                name: own.to_string(),
-                array_dim: 1,
-                flags: 0,
-                has_category: false,
-                ty: Type::Int,
-            }));
+            properties.extend(c.own.iter().map(|own| Property::new(*own, 1, 0, Type::Int)));
             current = c.parent.flatten();
         }
         Some(Arc::new(Layout::new(class.clone(), properties)))
@@ -208,7 +202,7 @@ fn forgetting_a_class_forgets_its_subclasses() {
 
 #[test]
 fn no_library_finds_nothing() {
-    use usagi_object::{ClassLibrary, NoLibrary};
+    use usagi_runtime::{ClassLibrary, NoLibrary};
     let library = NoLibrary;
     let class = "Engine.Actor".to_string();
     assert_eq!(library.find_class("Actor"), None);

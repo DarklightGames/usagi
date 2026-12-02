@@ -419,7 +419,7 @@ pub fn import<'t>(
             let end = text.find([',', ')', '\r', '\n']).unwrap_or(text.len());
             Some(&text[end..])
         }
-        Type::Object => {
+        Type::Object { .. } => {
             let (token, rest) = read_token(text, true)?;
             if token.eq_ignore_ascii_case("None") {
                 *value = Value::Object(None);

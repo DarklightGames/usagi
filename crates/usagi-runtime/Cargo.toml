@@ -1,6 +1,6 @@
 [package]
-name = "usagi-object"
-description = "Unreal Engine 2 objects' properties and values: class layouts, default properties and their text"
+name = "usagi-runtime"
+description = "Unreal Engine 2 runtime: classes and objects from packages, their properties, defaults and values"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,6 +11,11 @@ categories = ["game-development"]
 repository.workspace = true
 
 [lib]
-name = "usagi_object"
+name = "usagi_runtime"
 
 [dependencies]
+usagi-pkg = { path = "../usagi-pkg", version = "0.6.0" }
+
+[dev-dependencies]
+flate2 = "1"
+tempfile = "3"

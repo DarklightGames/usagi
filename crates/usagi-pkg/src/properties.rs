@@ -660,7 +660,7 @@ fn typed_value(
         Type::Int | Type::Pointer => Value::Int(r.i32(what)?),
         Type::Bool => Value::Bool(r.u8(what)? != 0),
         Type::Float => Value::Float(f32::from_bits(r.u32(what)?)),
-        Type::Object => Value::Object(checked_object(r)?),
+        Type::Object { .. } => Value::Object(checked_object(r)?),
         Type::Name => Value::Name(name(package, r, what)?.to_string()),
         Type::Str => Value::Str(r.string(what)?),
         Type::Delegate => Value::Delegate {

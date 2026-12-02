@@ -2,11 +2,11 @@
 
 use std::sync::Arc;
 
-use usagi_object::import::{
+use usagi_runtime::import::{
     Applied, Assignment, DefaultProperties, Found, Resolve, atof, atoi, find_property, import,
     import_properties, parse_token, read_token,
 };
-use usagi_object::{Enum, Layout, ObjectPath, Property, Type, Value, Values};
+use usagi_runtime::{Enum, Layout, ObjectPath, Property, Type, Value, Values};
 
 /// Finds objects whose path starts with `Pkg.`, says objects in `Gone.`
 /// don't exist, and doesn't know the rest. Delegates: `Menu`'s functions
@@ -34,13 +34,7 @@ impl Resolve for World {
 }
 
 fn prop(name: &str, ty: Type) -> Property {
-    Property {
-        name: name.to_string(),
-        array_dim: 1,
-        flags: 0,
-        has_category: false,
-        ty,
-    }
+    Property::new(name, 1, 0, ty)
 }
 
 fn mode() -> Type {
@@ -54,7 +48,7 @@ fn point() -> Arc<Layout> {
     let mut codes = prop("Code", Type::Int);
     codes.array_dim = 2;
     let mut native = prop("Native", Type::Int);
-    native.flags = usagi_object::CPF_NATIVE;
+    native.flags = usagi_runtime::CPF_NATIVE;
     Arc::new(Layout::new(
         "Point",
         vec![prop("X", Type::Int), prop("Y", Type::Float), codes, native],
@@ -186,33 +180,33 @@ fn bytes_and_enums() {
 #[test]
 fn objects() {
     let object = |class: &str, path: &str| Value::Object(Some(ObjectPath::new(class, path)));
-    assert_eq!(imported(&Type::Object, "None").0, Value::Object(None));
+    assert_eq!(imported(&Type::OBJECT, "None").0, Value::Object(None));
     assert_eq!(
-        imported(&Type::Object, "Texture'Pkg.Brick',").0,
+        imported(&Type::OBJECT, "Texture'Pkg.Brick',").0,
         object("Texture", "Pkg.Brick")
     );
     assert_eq!(
-        imported(&Type::Object, "Texture 'Pkg.Brick'").0,
+        imported(&Type::OBJECT, "Texture 'Pkg.Brick'").0,
         object("Texture", "Pkg.Brick")
     );
     assert_eq!(
-        imported(&Type::Object, "Pkg.Brick").0,
+        imported(&Type::OBJECT, "Pkg.Brick").0,
         object("Object", "Pkg.Brick")
     );
     // Not found: none, and a failure.
     assert_eq!(
-        imported(&Type::Object, "Texture'Gone.X'"),
+        imported(&Type::OBJECT, "Texture'Gone.X'"),
         (Value::Object(None), None)
     );
     // Not known.
     assert_eq!(
-        imported(&Type::Object, "Brick"),
+        imported(&Type::OBJECT, "Brick"),
         (Value::Unknown, Some(String::new()))
     );
     // Malformed.
-    assert_eq!(imported(&Type::Object, "\"open").1, None);
-    assert_eq!(imported(&Type::Object, "Texture'\"open").1, None);
-    assert_eq!(imported(&Type::Object, "Texture'Pkg.Brick").1, None);
+    assert_eq!(imported(&Type::OBJECT, "\"open").1, None);
+    assert_eq!(imported(&Type::OBJECT, "Texture'\"open").1, None);
+    assert_eq!(imported(&Type::OBJECT, "Texture'Pkg.Brick").1, None);
 }
 
 #[test]
@@ -378,11 +372,11 @@ M=11
     assert_eq!(
         parsed.subobjects,
         [
-            usagi_object::import::Subobject {
+            usagi_runtime::import::Subobject {
                 class: Some("Thing".to_string()),
                 name: Some("Sub".to_string()),
             },
-            usagi_object::import::Subobject {
+            usagi_runtime::import::Subobject {
                 class: Some("Inner".to_string()),
                 name: None,
             },
@@ -435,7 +429,7 @@ M=11
 }
 
 fn class() -> Arc<Layout> {
-    let mut skins = prop("Skins", Type::Object);
+    let mut skins = prop("Skins", Type::OBJECT);
     skins.array_dim = 2;
     Arc::new(Layout::new(
         "Thing",

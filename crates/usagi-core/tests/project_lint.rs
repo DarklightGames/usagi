@@ -1304,19 +1304,18 @@ defaultproperties
 /// A game's packages with `Engine.Actor`, whose `Health` is 100.
 struct Packages;
 
-impl usagi_object::ClassSource for Packages {
+impl usagi_runtime::ClassSource for Packages {
     type Class = String;
 
-    fn layout(&self, _: &String) -> Option<std::sync::Arc<usagi_object::Layout>> {
-        Some(std::sync::Arc::new(usagi_object::Layout::new(
+    fn layout(&self, _: &String) -> Option<std::sync::Arc<usagi_runtime::Layout>> {
+        Some(std::sync::Arc::new(usagi_runtime::Layout::new(
             "Actor",
-            vec![usagi_object::Property {
-                name: "Health".to_string(),
-                array_dim: 1,
-                flags: 0,
-                has_category: false,
-                ty: usagi_object::Type::Int,
-            }],
+            vec![usagi_runtime::Property::new(
+                "Health",
+                1,
+                0,
+                usagi_runtime::Type::Int,
+            )],
         )))
     }
 
@@ -1324,19 +1323,19 @@ impl usagi_object::ClassSource for Packages {
         Some(None)
     }
 
-    fn apply(&self, _: &String, values: &mut usagi_object::Values) -> Option<()> {
-        values.set(0, 0, usagi_object::Value::Int(100));
+    fn apply(&self, _: &String, values: &mut usagi_runtime::Values) -> Option<()> {
+        values.set(0, 0, usagi_runtime::Value::Int(100));
         Some(())
     }
 }
 
-impl usagi_object::ClassLibrary for Packages {
+impl usagi_runtime::ClassLibrary for Packages {
     fn find_class(&self, name: &str) -> Option<String> {
         name.eq_ignore_ascii_case("Actor")
             .then(|| "Engine.Actor".to_string())
     }
 
-    fn find_type(&self, _: &String, _: &str) -> Option<usagi_object::Type> {
+    fn find_type(&self, _: &String, _: &str) -> Option<usagi_runtime::Type> {
         None
     }
 

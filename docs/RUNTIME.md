@@ -3,8 +3,9 @@
 A design for usagi's runtime: a library that loads a game's packages and
 keeps their classes and objects in memory, lets a tool read and change
 objects' properties, and saves packages again, as the SDK's level editor
-does. A level editor is the first thing to build on it. This is a plan;
-nothing here is built yet beyond what [DEFAULTS.md](DEFAULTS.md) describes.
+does. A terminal UI (ratatui) is its first client, to try the API out as
+it's built; a level editor follows. This is a plan; what's built so far is
+step 1 of [Steps](#steps), and what [DEFAULTS.md](DEFAULTS.md) describes.
 
 ## Goals
 
@@ -97,7 +98,7 @@ loads the same `.ini` files.
   that declares it.
 - **Keys:** a dynamic array is its key repeated, one element each; a static
   array's elements are `Key[i]`. Values are read as `ImportText` reads them
-  (`usagi_object::import`), and written as `ExportTextItem` writes them.
+  (`usagi_runtime::import`), and written as `ExportTextItem` writes them.
 - **Saving** writes every `config` property of the class, inherited ones
   included, into the class's section, replacing the keys that were there.
 
@@ -138,20 +139,22 @@ A class, read from its package:
 - its path, superclass, `within` class, flags (`Config`, `PerObjectConfig`,
   `Abstract`, `Placeable`, `Native`, ...), config name and hidden
   categories;
-- its layout, as `usagi_object::Layout` has it, with more for each
-  property: its category, its comment (`CPF_CommentString`), the class
-  that declares it, and for an object or class property, the class it
-  holds (what an editor offers to pick from). `var()` properties
-  (`CPF_Edit`) are the ones the editor's property window shows;
+- its layout (`Layout`), with each property's category, its comment
+  (`CPF_CommentString`), the class that declares it, and for an object or
+  class property, the class it holds and a class property's meta class
+  (what an editor offers to pick from). `var()` properties (`CPF_Edit`)
+  are the ones the editor's property window shows;
 - its enums and structs, by the same layouts;
-- its subclasses, from an index of every class in every package on the
-  game's `Paths` (only each class's name and superclass need reading to
-  build it);
+- its subclasses, from an index of every class in every script package
+  on the game's `Paths` (`ClassIndex`; only each class's name and
+  superclass are read to build it);
 - its defaults: from its package (`Defaults` over the packages, as now),
   then its config and localization.
 
-`usagi-pkg` already reads the config name, hidden categories, flags,
-comments and categories; they need passing on into the layout.
+A class's path, superclass, `within` class, flags, config name and hidden
+categories are its `ClassInfo` (`CompiledClasses::class_info`). An object
+or class property's classes are paths as the package's tables name them, so
+reading a layout loads no other package for them.
 
 ### Objects
 
@@ -177,7 +180,7 @@ stable.
 ### Edits and change
 
 An edit sets one element of one property of one object, from a value or
-from text (read by `usagi_object::import`, as UnrealEd reads what's typed
+from text (read by `usagi_runtime::import`, as UnrealEd reads what's typed
 into its property window), or resets it. The session records which objects
 and packages have changed.
 
@@ -223,8 +226,8 @@ handles to its classes and objects, with errors as values. Reading
 borrows the session and changing it takes `&mut`, so an editor's undo,
 redraw and save see one state. Each edit returns what it changed, and the
 session can list the changes since a revision, for redrawing.
-`usagi-object`'s `Layout`, `Value`, `Values` and `Defaults` stay public
-underneath it, for tools that want them.
+`Layout`, `Value`, `Values` and `Defaults` stay public underneath it, for
+tools that want them.
 
 ### JSON
 
@@ -251,25 +254,32 @@ runtime doesn't model yet still pass through unchanged.
 
 ## Crates
 
-No new crates are published to crates.io for this. `usagi-object` hasn't
-been published yet, which leaves room to arrange it now:
+*Done (step 1).* `usagi-object` became `usagi-runtime`, which depends on
+`usagi-pkg` rather than the other way round:
 
-- **Rename `usagi-object` to `usagi-runtime`, and have it depend on
-  `usagi-pkg`**, rather than the other way round. The runtime's data model,
-  defaults, config, sessions and JSON (behind a `serde` feature, as
-  `usagi-pkg` has) live there. `Packages`'s `ClassSource` moves into it from
-  `usagi-pkg` (`src/defaults.rs`, with the layout caches), so the parts of
-  `Packages` it uses (finding declarations, structs' layouts) become public.
-- **`usagi-pkg` stays the package format**: reading packages, and now writing
-  them.
+- **`usagi-runtime`** holds the data model (layouts, values, defaults, text,
+  localization), and now the packages' `ClassSource` (`CompiledClasses`,
+  which owns the layout and enum caches that `Packages` used to hold),
+  `dump_int`, `ClassInfo` and `ClassIndex`. Sessions, config and JSON
+  (behind a `serde` feature, as `usagi-pkg` has) are to come here.
+- **`usagi-pkg` stays the package format**: reading packages, and later
+  writing them. For the runtime it made public what it uses: a struct's own
+  declarations (`own_properties`), its superclass (`superclass`), where an
+  export's native data starts (`native_start`), and the package files on its
+  search paths (`available`).
 - **`usagi-core` depends on `usagi-runtime`** for R019's model, and so on
   `usagi-pkg`, which costs it `flate2` and `memmap2`. In return, the
   packages' `ClassLibrary` (so that `usagi lint` can use a game's packages
   for classes the source lacks; see [DEFAULTS.md](DEFAULTS.md#next)) can
   live in the runtime and be used by the lints directly.
+- **`usagi-tui`**, a terminal UI built with ratatui, is the runtime's first
+  client: its own crate and binary, so that ratatui stays out of the CLI. It
+  opens a game directory and is read-only: a package browser, objects'
+  properties, a class browser and asset previews.
 
-The published crates stay `usagi-core`, `usagi-pkg`, `usagi-io`,
-`usagi-cli` and `usagi-runtime` (in place of `usagi-object`).
+The published crates are `usagi-pkg`, `usagi-runtime` (in place of
+`usagi-object`), `usagi-core`, `usagi-io` and
+`usagi-cli`.
 
 ## Games
 
@@ -283,6 +293,7 @@ first two, and the corpus for every check.
 
 1. **Rearrange the crates** as in [Crates](#crates), with the class and
    property metadata passed on into the layout, and the subclass index.
+   *Done.*
 2. **Write packages**, until every map and `.u` of Red Orchestra and
    Killing Floor round-trips (see [Writing packages](#writing-packages)).
    This is the riskiest step, and everything after it saves through it.

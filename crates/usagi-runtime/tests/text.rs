@@ -2,19 +2,13 @@
 
 use std::sync::Arc;
 
-use usagi_object::text::{Flags, export_element, export_properties, export_value};
-use usagi_object::{
+use usagi_runtime::text::{Flags, export_element, export_properties, export_value};
+use usagi_runtime::{
     CPF_LOCALIZED, CPF_NATIVE, Enum, Layout, ObjectPath, Property, Type, Value, Values,
 };
 
 fn prop(name: &str, ty: Type) -> Property {
-    Property {
-        name: name.to_string(),
-        array_dim: 1,
-        flags: 0,
-        has_category: false,
-        ty,
-    }
+    Property::new(name, 1, 0, ty)
 }
 
 fn plain(ty: &Type, value: &Value) -> String {
@@ -60,12 +54,12 @@ fn simple_values() {
     assert_eq!(plain(&Type::Float, &Float(-0.0)), "-0.000000");
     assert_eq!(
         plain(
-            &Type::Object,
+            &Type::OBJECT,
             &Object(Some(ObjectPath::new("Texture", "Pkg.Brick")))
         ),
         "Texture'Pkg.Brick'"
     );
-    assert_eq!(plain(&Type::Object, &Object(None)), "None");
+    assert_eq!(plain(&Type::OBJECT, &Object(None)), "None");
     assert_eq!(
         plain(
             &Type::Delegate,
@@ -203,7 +197,7 @@ fn elements_are_exported_unless_the_same() {
 
 #[test]
 fn properties_as_defaultproperties() {
-    let mut skins = prop("Skins", Type::Object);
+    let mut skins = prop("Skins", Type::OBJECT);
     skins.array_dim = 2;
     let mut native = prop("Native", Type::Int);
     native.flags = CPF_NATIVE;

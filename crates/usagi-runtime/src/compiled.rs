@@ -1,5 +1,5 @@
-//! Classes' defaults from compiled packages: [`Packages`] is a
-//! [`ClassSource`], so [`usagi_object::Defaults`] works out a class's
+//! Classes from compiled packages: [`CompiledClasses`] is a
+//! [`ClassSource`], so [`Defaults`](crate::Defaults) works out a class's
 //! defaults through its superclasses, in whichever packages they are.
 //!
 //! A class's layout comes from its and its superclasses' property
@@ -7,16 +7,29 @@
 //! which replaces one element, as `UStruct::SerializeTaggedProperties` loads
 //! them.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, RwLock};
 
-use usagi_object::{ClassSource, Enum, Layout, ObjectPath, Property, Type, Value, Values};
+use usagi_pkg::Enum as EnumData;
+use usagi_pkg::{
+    Decl, ObjectRef, Package, Packages, PropertyType, Reading, Scope, Type as DeclType,
+};
 
-use crate::class::Enum as EnumData;
-use crate::packages::{Decl, MAX_CHAIN, Packages, Scope, Type as DeclType};
-use crate::properties::{self, PropertyType, Reading};
-use crate::{ObjectRef, Package};
+use crate::defaults::MAX_CHAIN;
+use crate::{ClassSource, Enum, Layout, ObjectPath, Property, Type, Value, Values};
 
-impl ClassSource for Packages {
+/// Classes and structs read from a set of packages, with their layouts and
+/// enums worked out once and kept.
+#[derive(Debug)]
+pub struct CompiledClasses {
+    packages: Arc<Packages>,
+    /// Layouts of classes and structs, by package (lowercase) and export.
+    layouts: RwLock<HashMap<(String, usize), Option<Arc<Layout>>>>,
+    /// Enums' values, by package (lowercase) and export.
+    enums: RwLock<HashMap<(String, usize), Option<Arc<Enum>>>>,
+}
+
+impl ClassSource for CompiledClasses {
     type Class = Scope;
 
     fn layout(&self, class: &Scope) -> Option<Arc<Layout>> {
@@ -24,12 +37,12 @@ impl ClassSource for Packages {
     }
 
     fn parent(&self, class: &Scope) -> Option<Option<Scope>> {
-        self.struct_info(class)?.super_scope.clone()
+        self.packages.superclass(class)
     }
 
     fn apply(&self, class: &Scope, values: &mut Values) -> Option<()> {
         let package = &class.package;
-        for property in self.properties(package, class.export).ok()? {
+        for property in self.packages.properties(package, class.export).ok()? {
             let property = property.ok()?;
             self.apply_property(package, &property, values);
         }
@@ -37,8 +50,21 @@ impl ClassSource for Packages {
     }
 }
 
-impl Packages {
-    /// The layout of a class or struct: its properties and its
+impl CompiledClasses {
+    pub fn new(packages: Arc<Packages>) -> CompiledClasses {
+        CompiledClasses {
+            packages,
+            layouts: RwLock::default(),
+            enums: RwLock::default(),
+        }
+    }
+
+    /// The packages the classes are read from.
+    pub fn packages(&self) -> &Arc<Packages> {
+        &self.packages
+    }
+
+    /// The layout of a class or struct: its own properties, then its
     /// superclasses', in the order the engine goes through them. `None` if
     /// one of them can't be read.
     fn class_layout(&self, scope: &Scope, depth: usize) -> Option<Arc<Layout>> {
@@ -47,19 +73,9 @@ impl Packages {
             return layout.clone();
         }
         let layout = (depth <= MAX_CHAIN)
-            .then(|| self.struct_properties(scope))
+            .then(|| self.read_layout(scope, depth))
             .flatten()
-            .map(|decls| {
-                let properties = decls
-                    .iter()
-                    .map(|decl| self.property(decl, depth))
-                    .collect();
-                let name = scope
-                    .package
-                    .object_name(ObjectRef::Export(scope.export))
-                    .expect("an export");
-                Arc::new(Layout::new(name, properties))
-            });
+            .map(Arc::new);
         self.layouts
             .write()
             .expect("lock")
@@ -67,17 +83,37 @@ impl Packages {
         layout
     }
 
-    fn property(&self, decl: &Decl, depth: usize) -> Property {
+    fn read_layout(&self, scope: &Scope, depth: usize) -> Option<Layout> {
+        let package = &scope.package;
+        let export = ObjectRef::Export(scope.export);
+        let declared_by = package.full_path(export).expect("an export");
+        let mut properties: Vec<Property> = self
+            .packages
+            .own_properties(scope)?
+            .iter()
+            .map(|decl| self.property(decl, &declared_by, depth))
+            .collect();
+        if let Some(parent) = self.packages.superclass(scope)? {
+            let parent = self.class_layout(&parent, depth + 1)?;
+            properties.extend(parent.properties().iter().cloned());
+        }
+        let name = package.object_name(export).expect("an export");
+        Some(Layout::new(name, properties))
+    }
+
+    fn property(&self, decl: &Decl, declared_by: &str, depth: usize) -> Property {
         Property {
             name: decl.name.clone(),
             array_dim: usize::try_from(decl.array_dim).unwrap_or(0),
             flags: decl.flags,
-            has_category: !decl.category.eq_ignore_ascii_case("None"),
+            category: (!decl.category.eq_ignore_ascii_case("None")).then(|| decl.category.clone()),
+            comment: decl.comment.clone(),
+            declared_by: Some(declared_by.to_string()),
             ty: self.object_type(&decl.ty, depth),
         }
     }
 
-    /// A declaration's type as `usagi_object` has it: with its struct's
+    /// A declaration's type as the runtime has it: with its struct's
     /// layout and its enum's values.
     fn object_type(&self, ty: &DeclType, depth: usize) -> Type {
         match ty {
@@ -89,7 +125,10 @@ impl Packages {
             DeclType::Int => Type::Int,
             DeclType::Bool => Type::Bool,
             DeclType::Float => Type::Float,
-            DeclType::Object => Type::Object,
+            DeclType::Object { class, meta_class } => Type::Object {
+                class: class.clone(),
+                meta_class: meta_class.clone(),
+            },
             DeclType::Name => Type::Name,
             DeclType::Str => Type::Str,
             DeclType::Delegate => Type::Delegate,
@@ -143,7 +182,7 @@ impl Packages {
     fn apply_property(
         &self,
         package: &Package,
-        property: &properties::Property,
+        property: &usagi_pkg::Property,
         values: &mut Values,
     ) {
         if property.reading == Reading::Skipped {
@@ -183,16 +222,18 @@ impl Packages {
         }
     }
 
-    /// A value read from a package, as `usagi_object` has it, by its type:
+    /// A value read from a package, as the runtime has it, by its type:
     /// [`Value::Unknown`] if it doesn't fit it.
-    fn object_value(&self, package: &Package, ty: &Type, value: &properties::Value) -> Value {
-        use properties::Value as P;
+    fn object_value(&self, package: &Package, ty: &Type, value: &usagi_pkg::Value) -> Value {
+        use usagi_pkg::Value as P;
         match (ty, value) {
             (Type::Byte(_), P::Byte(b)) => Value::Byte(*b),
             (Type::Int | Type::Pointer, P::Int(i)) => Value::Int(*i),
             (Type::Bool, P::Bool(b)) => Value::Bool(*b),
             (Type::Float, P::Float(f)) => Value::Float(*f),
-            (Type::Object, P::Object(object)) => Value::Object(object_path(package, *object)),
+            (Type::Object { .. }, P::Object(object)) => {
+                Value::Object(object_path(package, *object))
+            }
             (Type::Name, P::Name(name)) => Value::Name(name.clone()),
             (Type::Str, P::Str(text)) => Value::Str(text.clone()),
             (Type::Delegate, P::Delegate { object, function }) => Value::Delegate {
@@ -243,7 +284,7 @@ impl Packages {
         &self,
         package: &Package,
         layout: &Arc<Layout>,
-        members: &[properties::Property],
+        members: &[usagi_pkg::Property],
     ) -> Value {
         let mut values = Values::zero(Arc::clone(layout));
         for member in members {

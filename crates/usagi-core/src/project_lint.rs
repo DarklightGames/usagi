@@ -27,9 +27,9 @@ use crate::typing::{self, Typed};
 use crate::{LineIndex, source};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
-use usagi_object::import::Applied;
-use usagi_object::text::{Flags, export_value};
-use usagi_object::{CPF_CONFIG, Defaults, NoLibrary, Type, Value, Values, identical};
+use usagi_runtime::import::Applied;
+use usagi_runtime::text::{Flags, export_value};
+use usagi_runtime::{CPF_CONFIG, Defaults, NoLibrary, Type, Value, Values, identical};
 
 /// What the project lints share between classes: the project, and what's
 /// worked out from it once, such as classes' defaults.
