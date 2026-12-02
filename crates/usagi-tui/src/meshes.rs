@@ -315,17 +315,40 @@ fn mesh_summary(package: &Package, mesh: &SkeletalMesh, open: &HashSet<String>) 
 /// The skeleton, each bone under its parent; an open bone shows its
 /// reference position before its children.
 fn skeleton_rows(package: &Package, bones: &[MeshBone], open: &HashSet<String>) -> Vec<Row> {
-    // A bone's parent is its index in the skeleton; the root's is itself.
+    let tree: Vec<(String, i32)> = bones
+        .iter()
+        .map(|b| (name(package, b.name), b.parent))
+        .collect();
+    bone_tree(&tree, open, |i, depth| {
+        let pos = &bones[i].position;
+        vec![
+            Row::new(depth, "Position", position(pos.position)),
+            Row::new(depth, "Orientation", quat(pos.orientation)),
+            Row::new(depth, "Length", format!("{:.1}", pos.length)),
+        ]
+    })
+}
+
+/// Bones (each a name and its parent's index; a root's is its own) as a
+/// tree, each under its parent, in order. An open bone shows `details`
+/// (given its index and the depth to show them at) before its children; a
+/// bone folds if it has either.
+fn bone_tree(
+    bones: &[(String, i32)],
+    open: &HashSet<String>,
+    details: impl Fn(usize, usize) -> Vec<Row>,
+) -> Vec<Row> {
+    let parent_of = |i: usize| -> Option<usize> {
+        let parent = usize::try_from(bones[i].1).ok()?;
+        (parent != i && parent < bones.len()).then_some(parent)
+    };
     let children = |i: usize| -> Vec<usize> {
         (0..bones.len())
-            .filter(|&c| c != i && bones[c].parent as usize == i)
+            .filter(|&c| parent_of(c) == Some(i))
             .collect()
     };
     let roots: Vec<usize> = (0..bones.len())
-        .filter(|&i| {
-            let parent = bones[i].parent as usize;
-            parent == i || parent >= bones.len()
-        })
+        .filter(|&i| parent_of(i).is_none())
         .collect();
     let mut rows = Vec::new();
     // Depth first, children in order; a loop in the parents can't recur,
@@ -336,22 +359,23 @@ fn skeleton_rows(package: &Package, bones: &[MeshBone], open: &HashSet<String>) 
         if std::mem::replace(&mut visited[i], true) {
             continue;
         }
-        let bone = &bones[i];
         let id = format!("b{}", i);
         let kids = children(i);
+        let details = details(i, depth + 1);
         let value = if kids.is_empty() {
             String::new()
         } else {
             format!("({})", count(kids.len(), "child", "children"))
         };
-        rows.push(Row::new(depth, name(package, bone.name), value).folding(id.clone()));
+        let mut row = Row::new(depth, bones[i].0.clone(), value);
+        if !kids.is_empty() || !details.is_empty() {
+            row = row.folding(id.clone());
+        }
+        rows.push(row);
         if !open.contains(&id) {
             continue;
         }
-        let pos = &bone.position;
-        rows.push(Row::new(depth + 1, "Position", position(pos.position)));
-        rows.push(Row::new(depth + 1, "Orientation", quat(pos.orientation)));
-        rows.push(Row::new(depth + 1, "Length", format!("{:.1}", pos.length)));
+        rows.extend(details);
         stack.extend(kids.iter().rev().map(|&c| (c, depth + 1)));
     }
     rows
@@ -412,21 +436,13 @@ pub fn mesh_animation(data: &Data, scope: &Scope, filter: Filter) -> Result<Tabb
     };
     let bones: Build = {
         let (package, animation) = (Arc::clone(&package), Arc::clone(&animation));
-        Box::new(move |_| {
-            let bones = &animation.ref_bones;
-            bones
+        Box::new(move |open| {
+            let tree: Vec<(String, i32)> = animation
+                .ref_bones
                 .iter()
-                .enumerate()
-                .map(|(i, bone)| {
-                    let parent = bone.parent as usize;
-                    let value = if parent == i || parent >= bones.len() {
-                        "root".to_string()
-                    } else {
-                        format!("parent {}", name(&package, bones[parent].name))
-                    };
-                    Row::new(0, format!("[{}] {}", i, name(&package, bone.name)), value)
-                })
-                .collect()
+                .map(|b| (name(&package, b.name), b.parent))
+                .collect();
+            bone_tree(&tree, open, |_, _| Vec::new())
         })
     };
     Ok(Tabbed {
@@ -440,7 +456,7 @@ pub fn mesh_animation(data: &Data, scope: &Scope, filter: Filter) -> Result<Tabb
             ),
             (
                 "Bones",
-                Tab::List(FoldList::new(bones, []).with_name_width(32)),
+                Tab::List(FoldList::new(bones, ["b0".to_string()]).with_name_width(32)),
             ),
             (
                 "Properties",

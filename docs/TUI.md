@@ -128,7 +128,8 @@ A skeletal mesh (`Engine.SkeletalMesh`) and an animation
   compressed keys (rotations, positions and times, and their size).
   **Sequences**, in stored order: each one's frames, rate and length,
   opening to its start frame, groups and notifies, each at its frame, with
-  Enter going to the notify object. **Bones**: each bone and its parent.
+  Enter going to the notify object. **Bones**: each bone under its parent,
+as a mesh's skeleton is shown.
 - Either's **Properties**: its properties, as any object's.
 
 The lists fold, follow references and find as a `Polys` object's do.

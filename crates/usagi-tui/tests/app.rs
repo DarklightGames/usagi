@@ -733,8 +733,10 @@ fn a_skeletal_mesh_and_its_animation() {
     // Bones, by their parents.
     run.press(KeyCode::Char(']'));
     let screen = run.screen();
-    assert!(screen.contains("[1] spine"), "{}", screen);
-    assert!(screen.contains("parent root"));
+    assert!(screen.contains("▾ root"), "{}", screen);
+    assert!(screen.contains("(1 child)"));
+    let spine = screen.lines().find(|l| l.contains("spine")).unwrap();
+    assert!(spine.contains("    spine"), "{}", spine);
     // [ goes back.
     run.press(KeyCode::Char('['));
     assert!(run.shows("Fire"));
