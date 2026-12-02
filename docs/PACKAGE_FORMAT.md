@@ -932,6 +932,28 @@ indices are marked *index*; `QWORD`s are 8 bytes.
 All 396,951 models in Red Orchestra's folder (with Darkest Hour's maps)
 and 43,245 in Killing Floor's read to the end of their data.
 
+### Karma properties (`Engine.KMeshProps`)
+
+A mesh's Karma mass properties and collision shapes (`UKMeshProps` in
+`Engine/Inc/KTypes.h`): the inertia tensor's upper half (six floats; it's
+symmetric: `[0 1 2; 1 3 4; 2 4 5]`), `COMOffset` (vector), then
+`FKAggregateGeom`'s arrays. Each shape starts with its transform, an
+`FMatrix` (16 floats, by rows; the last row is where it puts its origin):
+
+| Shape | Then |
+|---|---|
+| `FKSphereElem` | `Radius` |
+| `FKBoxElem` | `X`, `Y`, `Z`: its length (not radius) along each axis |
+| `FKCylinderElem` | `Radius`, `Height` (the whole height) |
+| `FKConvexElem` | `VertexData` (vectors); its planes aren't stored |
+
+From version 113 the arrays are spheres, boxes, cylinders and convex
+hulls. Before it there are no convex hulls, and the spheres are stored
+twice: spheres, boxes, spheres, cylinders; the engine keeps the second.
+
+All 6,418 in Red Orchestra's folder and 2,341 in Killing Floor's read to
+the end of their data; nearly all their shapes are convex hulls.
+
 ## Compressed packages (`.uz2`)
 
 Packages for redirect downloads are compressed with `ucc compress` into

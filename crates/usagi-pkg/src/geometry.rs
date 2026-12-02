@@ -272,3 +272,28 @@ impl Serialize for Sphere {
 }
 
 impl crate::archive::LazyItem for Vector {}
+
+/// `FMatrix`: 16 floats, by rows. A transform's translation is its last
+/// row.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Matrix(pub [f32; 16]);
+
+impl Serialize for Matrix {
+    fn serialize(&mut self, ar: &mut dyn Archive) -> Result<()> {
+        for value in &mut self.0 {
+            ar.f32(value, "matrix")?;
+        }
+        Ok(())
+    }
+}
+
+impl Matrix {
+    /// Where a transform puts its origin: its last row.
+    pub fn origin(&self) -> Vector {
+        Vector {
+            x: self.0[12],
+            y: self.0[13],
+            z: self.0[14],
+        }
+    }
+}

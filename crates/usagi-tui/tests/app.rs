@@ -17,10 +17,10 @@ use tempfile::TempDir;
 use usagi_pkg::archive::FString;
 use usagi_pkg::archive::{LazyArray, NameRef, Saver, Serialize};
 use usagi_pkg::{
-    AnimNotify, AnimSeq, BoneShape, BspNode, BspSurf, ImpostorProps, JointPos, LodMesh,
-    MeshAnimation, MeshBone, MeshCollision, Model, MotionChunk, NamedBone, ObjectRef, Poly, Polys,
-    Primitive, PropertyKind, Quat, SkeletalMesh, Sphere, StaticLodModel, TextBuffer, Vector,
-    ZoneProperties,
+    AnimNotify, AnimSeq, BoneShape, BspNode, BspSurf, ImpostorProps, JointPos, KAggregateGeom,
+    KBox, KConvex, KMeshProps, LodMesh, Matrix, MeshAnimation, MeshBone, MeshCollision, Model,
+    MotionChunk, NamedBone, ObjectRef, Poly, Polys, Primitive, PropertyKind, Quat, SkeletalMesh,
+    Sphere, StaticLodModel, TextBuffer, Vector, ZoneProperties,
 };
 use usagi_runtime::{CPF_EDIT, Game};
 use usagi_tui::{App, Data, Tab};
@@ -136,6 +136,36 @@ fn game(root: &Path) {
         ],
     });
     b.set_data(polys, [vec![0], data].concat());
+    // Karma properties: a box and a convex hull.
+    let karma_class = b.import("Engine", "Class", engine, "KMeshProps");
+    let karma = b.export(karma_class, 0, "SoldierKarma");
+    let mut transform = [0.0; 16];
+    transform[14] = 32.0;
+    let karma_data = KMeshProps {
+        inertia_tensor: [1.0, 0.0, 0.0, 2.0, 0.0, 3.0],
+        geometry: KAggregateGeom {
+            boxes: vec![KBox {
+                transform: Matrix(transform),
+                x: 4.0,
+                y: 5.0,
+                z: 6.0,
+            }],
+            convex: Some(vec![KConvex {
+                transform: Matrix::default(),
+                vertices: vec![
+                    Vector {
+                        x: 1.0,
+                        y: 2.0,
+                        z: 3.0
+                    };
+                    4
+                ],
+            }]),
+            ..KAggregateGeom::default()
+        },
+        ..KMeshProps::default()
+    };
+    b.set_data(karma, [vec![0], b.saved(karma_data)].concat());
     // A model: the brush whose polygons are `Polys0`.
     let model_class = b.import("Engine", "Class", engine, "Model");
     let model = b.export(model_class, 0, "Model0");
@@ -337,7 +367,7 @@ fn browsing_a_package() {
         .press(KeyCode::Down)
         .press(KeyCode::Enter);
     let screen = run.screen();
-    assert!(screen.contains("Engine (16 objects)"), "{}", screen);
+    assert!(screen.contains("Engine (17 objects)"), "{}", screen);
     assert!(screen.contains("Package'Engine'"));
     assert!(screen.contains("Light  Class"));
     // An object: its class's defaults, and its own values.
@@ -476,7 +506,7 @@ fn filtering_each_pane_on_its_own() {
         .press(KeyCode::Enter);
     let screen = run.screen();
     assert!(
-        screen.contains("Engine (16 objects) [filter: material]"),
+        screen.contains("Engine (17 objects) [filter: material]"),
         "{}",
         screen
     );
@@ -781,4 +811,32 @@ fn a_model() {
     assert!(run.shows("Enter: go to Polys'Engine.Polys0'"));
     run.press(KeyCode::Enter);
     assert!(run.shows("2 polygons, 7 vertices"));
+}
+
+#[test]
+fn karma_properties() {
+    let mut run = Run::new();
+    run.press(KeyCode::Down)
+        .press(KeyCode::Down)
+        .press(KeyCode::Enter)
+        .find("SoldierKarma");
+    let screen = run.screen();
+    assert!(
+        screen.contains("KMeshProps'Engine.SoldierKarma'"),
+        "{}",
+        screen
+    );
+    assert!(screen.contains("2 shapes"));
+    assert!(screen.contains("Summary │ Shapes │ Properties"));
+    assert!(screen.contains("(0.000, 2.000, 0.000)"));
+    assert!(screen.contains("1 (4 vertices)"));
+    run.press(KeyCode::Tab).press(KeyCode::Char(']'));
+    let screen = run.screen();
+    assert!(
+        screen.contains("4.0 × 5.0 × 6.0 at (0.0, 0.0, 32.0)"),
+        "{}",
+        screen
+    );
+    run.find("Convex").press(KeyCode::Right);
+    assert!(run.shows("(1.0, 2.0, 3.0)"));
 }

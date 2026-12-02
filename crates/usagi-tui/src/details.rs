@@ -121,6 +121,8 @@ impl Details {
             Some(meshes::mesh_animation(data, &scope, filter))
         } else if class.eq_ignore_ascii_case("Engine.Model") {
             Some(meshes::model(data, &scope, filter))
+        } else if class.eq_ignore_ascii_case("Engine.KMeshProps") {
+            Some(meshes::karma(data, &scope, filter))
         } else {
             None
         };

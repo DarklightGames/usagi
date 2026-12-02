@@ -142,6 +142,7 @@ document, update the document in the same change.
 | `src/script.rs` | UnrealScript bytecode (`Script`, `Expr`). |
 | `src/geometry.rs` | Brushes' polygons' native data (`Polys`, `Poly`, `Vector`). |
 | `src/bsp.rs` | Models' native data: a brush's or a level's BSP (`Model`, with its nodes, surfaces, zones, sections and light maps). |
+| `src/karma.rs` | Karma physics properties' native data (`KMeshProps`: mass and collision shapes). |
 | `src/mesh.rs` | Skeletal meshes' and animations' native data (`SkeletalMesh` with its `LodMesh` and `Primitive`, `MeshAnimation`). |
 | `src/media.rs` | Textures', palettes', sounds' and sound groups' native data (`Texture`, `Mipmap`, `TextureFormat`, `Palette`, `Sound`, `SoundGroup`). |
 | `src/diff.rs` | Comparing two versions of a package (`diff`), for `pkg diff`. |
@@ -217,7 +218,7 @@ logic another tool would want: when it needs some, add it to the runtime
 | `src/tree.rs` | A tree that folds, filters and searches, for the package list, objects and classes. |
 | `src/text.rs` | A `TextBuffer`'s text (a class's source), with line numbers, scrolled and searched. |
 | `src/fold.rs` | `FoldList`: rows of names and values that fold open, follow references and find, for native data's details. |
-| `src/meshes.rs` | Native data as tabs (`Tabbed`): a skeletal mesh's summary, skeleton and tags; an animation's summary, sequences and bones; a model's summary; and their properties. |
+| `src/meshes.rs` | Native data as tabs (`Tabbed`): a skeletal mesh's summary, skeleton and tags; an animation's summary, sequences and bones; a model's summary; Karma properties' mass and shapes; and their properties. |
 | `src/polys.rs` | A `Polys` object (a brush's polygons): a summary, and each polygon folding open to its fields and vertices. |
 | `src/preview.rs` | Textures' pixels, drawn with half-blocks, and sounds' details, played with an external player. |
 | `tests/app.rs` | The app driven by keys on a game built with `usagi-pkg`'s test builder, drawn to a `TestBackend`. |

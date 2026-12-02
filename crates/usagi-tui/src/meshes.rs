@@ -1,6 +1,7 @@
 //! Native data shown as tabs in the details pane: a skeletal mesh's
 //! summary, skeleton and attachment tags; an animation's summary, sequences
-//! and bones; a model's (BSP's) summary; and their properties.
+//! and bones; a model's (BSP's) summary; Karma properties' mass and
+//! shapes; and their properties.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -11,7 +12,7 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::Line;
 use ratatui::widgets::{Paragraph, Tabs};
 use usagi_runtime::usagi_pkg::{
-    MeshAnimation, MeshBone, Model, ObjectRef, Package, Quat, Scope, SkeletalMesh,
+    KMeshProps, MeshAnimation, MeshBone, Model, ObjectRef, Package, Quat, Scope, SkeletalMesh,
 };
 
 use crate::data::Data;
@@ -584,6 +585,127 @@ pub fn model(data: &Data, scope: &Scope, filter: Filter) -> Result<Tabbed, Strin
                 "Summary",
                 Tab::List(FoldList::new(summary, []).with_name_width(20)),
             ),
+            (
+                "Properties",
+                Tab::Properties(Box::new(Details::properties(data, scope.clone(), filter))),
+            ),
+        ],
+        tab: 0,
+    })
+}
+
+/// Karma physics properties' details: Summary (mass), Shapes and
+/// Properties.
+pub fn karma(data: &Data, scope: &Scope, filter: Filter) -> Result<Tabbed, String> {
+    let props: KMeshProps = read(scope)?;
+    let props = Arc::new(props);
+    let geometry = &props.geometry;
+    let convex = geometry.convex.as_deref().unwrap_or_default();
+    let shapes =
+        geometry.spheres.len() + geometry.boxes.len() + geometry.cylinders.len() + convex.len();
+    let about = count(shapes, "shape", "shapes");
+    let summary: Build = {
+        let props = Arc::clone(&props);
+        Box::new(move |_| {
+            let t = props.inertia_tensor;
+            let row = |a: f32, b: f32, c: f32| format!("({:.3}, {:.3}, {:.3})", a, b, c);
+            let geometry = &props.geometry;
+            let convex = geometry.convex.as_deref().unwrap_or_default();
+            let vertices: usize = convex.iter().map(|c| c.vertices.len()).sum();
+            vec![
+                // The tensor is symmetric: its upper half is stored.
+                Row::new(0, "Inertia X", row(t[0], t[1], t[2])),
+                Row::new(0, "Inertia Y", row(t[1], t[3], t[4])),
+                Row::new(0, "Inertia Z", row(t[2], t[4], t[5])),
+                Row::new(0, "COMOffset", position(props.com_offset)),
+                Row::new(0, "Spheres", geometry.spheres.len().to_string()),
+                Row::new(0, "Boxes", geometry.boxes.len().to_string()),
+                Row::new(0, "Cylinders", geometry.cylinders.len().to_string()),
+                Row::new(
+                    0,
+                    "Convex hulls",
+                    format!(
+                        "{} ({})",
+                        convex.len(),
+                        count(vertices, "vertex", "vertices")
+                    ),
+                ),
+            ]
+        })
+    };
+    let shape_rows: Build = {
+        let props = Arc::clone(&props);
+        Box::new(move |open| {
+            let geometry = &props.geometry;
+            let mut rows = Vec::new();
+            for (i, s) in geometry.spheres.iter().enumerate() {
+                rows.push(Row::new(
+                    0,
+                    format!("Sphere [{}]", i),
+                    format!(
+                        "radius {:.1} at {}",
+                        s.radius,
+                        position(s.transform.origin())
+                    ),
+                ));
+            }
+            for (i, b) in geometry.boxes.iter().enumerate() {
+                rows.push(Row::new(
+                    0,
+                    format!("Box [{}]", i),
+                    format!(
+                        "{:.1} × {:.1} × {:.1} at {}",
+                        b.x,
+                        b.y,
+                        b.z,
+                        position(b.transform.origin())
+                    ),
+                ));
+            }
+            for (i, c) in geometry.cylinders.iter().enumerate() {
+                rows.push(Row::new(
+                    0,
+                    format!("Cylinder [{}]", i),
+                    format!(
+                        "radius {:.1}, height {:.1} at {}",
+                        c.radius,
+                        c.height,
+                        position(c.transform.origin())
+                    ),
+                ));
+            }
+            for (i, c) in geometry.convex.iter().flatten().enumerate() {
+                let id = format!("c{}", i);
+                rows.push(
+                    Row::new(
+                        0,
+                        format!("Convex [{}]", i),
+                        format!(
+                            "{} at {}",
+                            count(c.vertices.len(), "vertex", "vertices"),
+                            position(c.transform.origin())
+                        ),
+                    )
+                    .folding(id.clone()),
+                );
+                if open.contains(&id) {
+                    for (k, v) in c.vertices.iter().enumerate() {
+                        rows.push(Row::new(1, format!("[{}]", k), position(*v)));
+                    }
+                }
+            }
+            if rows.is_empty() {
+                rows.push(Row::new(0, "(none)", ""));
+            }
+            rows
+        })
+    };
+    Ok(Tabbed {
+        title: scope.package.reference(ObjectRef::Export(scope.export)),
+        about,
+        tabs: vec![
+            ("Summary", Tab::List(FoldList::new(summary, []))),
+            ("Shapes", Tab::List(FoldList::new(shape_rows, []))),
             (
                 "Properties",
                 Tab::Properties(Box::new(Details::properties(data, scope.clone(), filter))),

@@ -42,6 +42,7 @@ mod edit;
 mod error;
 mod flags;
 mod geometry;
+mod karma;
 mod media;
 mod mesh;
 mod package;
@@ -68,8 +69,11 @@ pub use edit::set_package_flags;
 pub use error::{Error, Result};
 pub use flags::{ObjectFlags, PackageFlags};
 pub use geometry::{
-    BoundingBox, Coords, POLY_LIGHT_MAP_SCALE_VERSION, POLY_MAX_VERTICES, POLY_PAN_VERSION, Poly,
-    Polys, Quat, Rotator, SPHERE_RADIUS_VERSION, Sphere, Vector,
+    BoundingBox, Coords, Matrix, POLY_LIGHT_MAP_SCALE_VERSION, POLY_MAX_VERTICES, POLY_PAN_VERSION,
+    Poly, Polys, Quat, Rotator, SPHERE_RADIUS_VERSION, Sphere, Vector,
+};
+pub use karma::{
+    KARMA_CONVEX_VERSION, KAggregateGeom, KBox, KConvex, KCylinder, KMeshProps, KSphere,
 };
 pub use media::{
     Color, Mipmap, PALETTE_ALPHA_VERSION, Palette, SOUND_GROUP_SOUNDS_LICENSEE_VERSION, Sound,

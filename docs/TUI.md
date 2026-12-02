@@ -138,6 +138,12 @@ leaves, leaf hulls, bounds, lights, render sections, light maps and light
 map textures it has, its bounding box and sphere, `RootOutside` and
 `Linked`, and its `Polys` (Enter goes to them); then its **Properties**.
 
+Karma properties (`Engine.KMeshProps`, a mesh's physics) show a
+**Summary**: the inertia tensor's three rows, the centre of mass's offset,
+and how many spheres, boxes, cylinders and convex hulls there are;
+**Shapes**: each one's size and where its transform puts it, a convex hull
+opening to its vertices; and **Properties**.
+
 The lists fold, follow references and find as a `Polys` object's do.
 
 ### Previews
