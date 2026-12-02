@@ -174,10 +174,10 @@ fn parsing_does_not_call_a_suppression_of_a_project_lint_unused() {
 fn a_class_with_nothing_to_report_costs_nothing() {
     let p = project(&[OBJECT]);
     let class: ClassId = p.class("Object").unwrap();
-    // Only its unused variable, `Flags`.
+    // Only its unused variable, `Flags`, and const, `LIMIT`.
     let errors = project_lint::lint(&p, class, OBJECT);
-    assert_eq!(errors.len(), 1);
-    assert_eq!(errors[0].lint, Some(Lint::UnusedVariable));
+    let lints: Vec<_> = errors.iter().filter_map(|e| e.lint).collect();
+    assert_eq!(lints, [Lint::UnusedVariable, Lint::UnusedConst]);
 }
 
 // S018 non-exhaustive-switch, and the typing it rests on.
@@ -2003,4 +2003,211 @@ fn variables_of_incomplete_and_native_classes_are_kept() {
     let errors = project_lint::lint(&p, class, source);
     assert_eq!(errors.len(), 1);
     assert!(errors[0].message.contains("`Y`"));
+}
+
+// R023 unused-const.
+
+/// The names of the consts R023 reports in the class named `class`, in
+/// order.
+fn unused_consts(sources: &[&str], class: &str) -> Vec<String> {
+    let p = project(sources);
+    let class = p.class(class).unwrap();
+    let table = p.table(class);
+    project_lint::check(&p, class)
+        .into_iter()
+        .filter(|e| e.lint == Some(Lint::UnusedConst))
+        .map(|e| {
+            assert_eq!(e.severity, Lint::UnusedConst.severity());
+            // Without the source, there's no fix.
+            assert!(e.fix.is_none());
+            let (_, symbol) = table
+                .iter()
+                .find(|(_, s)| s.span.start == e.span.start)
+                .expect("the span is a const's name");
+            symbol.name.as_str().to_string()
+        })
+        .collect()
+}
+
+const CONSTS: &str = "class Consts extends Object;\n\
+    const UNUSED = 1;\n\
+    const READ = 2;\n\
+    const SIZE = 3;\n\
+    const MEMBER_SIZE = 4;\n\
+    const LOCAL_SIZE = 5;\n\
+    const IN_STATE = 6;\n\
+    const BY_CHILD = 7;\n\
+    const BY_MEMBER = 8;\n\
+    const BY_UNKNOWN = 9;\n\
+    const WRITTEN = 10;\n\
+    const IN_CONDITION = 11;\n\
+    var int Slots[SIZE];\n\
+    struct S { var int A[MEMBER_SIZE]; };\n\
+    function F() {\n\
+    \x20   const LOCAL = 1;\n\
+    \x20   const LOCAL_USED = 2;\n\
+    \x20   local int L[LOCAL_SIZE];\n\
+    \x20   L[0] = READ + LOCAL_USED;\n\
+    \x20   WRITTEN = 1;\n\
+    }\n\
+    replication { reliable if (IN_CONDITION > 0) Slots; }\n\
+    state St {\n\
+    \x20   const STATE_UNUSED = 1;\n\
+    Begin:\n\
+    \x20   Sleep(IN_STATE);\n\
+    }\n";
+
+const CONSTS_USER: &str = "class ConstUser extends Consts;\n\
+    const OWN = 1;\n\
+    function G(Consts C, Object O) {\n\
+    \x20   local int L;\n\
+    \x20   L = BY_CHILD + C.BY_MEMBER + O.BY_UNKNOWN;\n\
+    }\n";
+
+#[test]
+fn consts_nothing_uses() {
+    // Not reported: consts read in code (in a function, state code, or the
+    // replication block), in a static array's size (a variable's, a struct
+    // member's or a local's), by a subclass, through an object of the class,
+    // or by name where what it's a member of isn't known (`O`, an `Object`,
+    // doesn't declare it). An assignment, which doesn't compile, keeps it.
+    assert_eq!(
+        unused_consts(&[OBJECT, CONSTS, CONSTS_USER], "Consts"),
+        ["UNUSED", "LOCAL", "STATE_UNUSED"]
+    );
+    assert_eq!(
+        unused_consts(&[OBJECT, CONSTS, CONSTS_USER], "ConstUser"),
+        ["OWN"]
+    );
+    // Without the subclass, what only it used is unused.
+    assert_eq!(
+        unused_consts(&[OBJECT, CONSTS], "Consts"),
+        [
+            "UNUSED",
+            "BY_CHILD",
+            "BY_MEMBER",
+            "BY_UNKNOWN",
+            "LOCAL",
+            "STATE_UNUSED"
+        ]
+    );
+}
+
+#[test]
+fn consts_of_native_and_incomplete_classes() {
+    // A native class's consts are exported to C++.
+    assert_eq!(
+        unused_consts(
+            &[OBJECT, "class Nat extends Object native;\nconst X = 1;\n"],
+            "Nat"
+        ),
+        Vec::<String>::new()
+    );
+    // A class whose parent isn't in the project: nothing there can use its
+    // consts.
+    assert_eq!(
+        unused_consts(
+            &[OBJECT, "class Orphan extends Missing;\nconst X = 1;\n"],
+            "Orphan"
+        ),
+        ["X"]
+    );
+    // A use in such a class of a name it may inherit keeps the consts of
+    // that name.
+    let user = "class OrphanUser extends Missing;\n\
+        function F() { local int L; L = X; }\n";
+    assert_eq!(
+        unused_consts(
+            &[OBJECT, "class Q extends Object;\nconst X = 1;\n", user],
+            "Q"
+        ),
+        Vec::<String>::new()
+    );
+}
+
+/// The last source with R023's fixes applied, and the consts reported
+/// without a fix.
+fn remove_unused_consts(sources: &[&str]) -> (String, Vec<String>) {
+    let p = project(sources);
+    let last = sources.last().unwrap();
+    let class = p.classes().last().unwrap();
+    let errors: Vec<_> = project_lint::lint(&p, class, last)
+        .into_iter()
+        .filter(|e| e.lint == Some(Lint::UnusedConst))
+        .collect();
+    let fixes: Vec<_> = errors.iter().filter_map(|e| e.fix.clone()).collect();
+    for fix in &fixes {
+        assert_eq!(fix.applicability, Applicability::Safe);
+        assert!(fix.title.starts_with("Remove the const `"));
+    }
+    let unfixed = errors
+        .iter()
+        .filter(|e| e.fix.is_none())
+        .map(|e| last[e.span.start..e.span.end].to_string())
+        .collect();
+    (usagi_core::fix::apply(last, &fixes).0, unfixed)
+}
+
+#[test]
+fn removing_unused_consts() {
+    let source = "class Q extends Object;\n\
+        const A = 1;\n\
+        const USED = 2;\n\
+        \x20   const B = \"text\";\n\
+        const C = 3; // a comment\n\
+        const D = 4; const E = 5;\n\
+        // usagi: ignore[R023]\n\
+        const F = 6;\n\
+        function G() {\n\
+        \x20   local int L;\n\
+        \x20   const H = 7;\n\
+        \x20   L = USED;\n\
+        }\n";
+    let (fixed, unfixed) = remove_unused_consts(&[OBJECT, source]);
+    assert_eq!(
+        fixed,
+        "class Q extends Object;\n\
+        const USED = 2;\n\
+        const C = 3; // a comment\n\
+        const D = 4; const E = 5;\n\
+        // usagi: ignore[R023]\n\
+        const F = 6;\n\
+        function G() {\n\
+        \x20   local int L;\n\
+        \x20   L = USED;\n\
+        }\n"
+    );
+    // A comment on the line, or another declaration, keeps it.
+    assert_eq!(unfixed, ["C", "D", "E"]);
+}
+
+#[test]
+fn an_unused_const_says_so() {
+    let source = "class Q extends Object;\nconst X = 1;\n";
+    let p = project(&[OBJECT, source]);
+    let class = p.class("Q").unwrap();
+    let errors = project_lint::lint(&p, class, source);
+    assert_eq!(errors.len(), 1);
+    assert_eq!(
+        errors[0].message,
+        "`X` is never used: nothing in the project refers to it"
+    );
+    assert_eq!(errors[0].span.line, Some(2));
+}
+
+#[test]
+fn a_states_const_used_by_a_subclasss_state() {
+    // The compiler looks a name up through the state, and the state it
+    // overrides: a subclass's state may use its parent's state's consts.
+    let parent = "class P extends Object;\n\
+        state S { const DELAY = 1; }\n\
+        function F() { const STEP = 2; }\n";
+    let child = "class C extends P;\n\
+        state S { Begin: Sleep(DELAY); }\n\
+        function F() { local int L; L = STEP; }\n";
+    assert_eq!(
+        unused_consts(&[OBJECT, parent, child], "P"),
+        Vec::<String>::new()
+    );
+    assert_eq!(unused_consts(&[OBJECT, parent], "P"), ["DELAY", "STEP"]);
 }

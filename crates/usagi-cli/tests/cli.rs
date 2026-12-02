@@ -577,6 +577,50 @@ fn unused_functions_are_removed_by_unsafe_fixes() {
 }
 
 #[test]
+fn unused_consts_are_opt_in_and_removed_by_safe_fixes() {
+    let pawn = "class Pawn extends Object;\nconst USED = 1;\nconst UNUSED = 2;\nconst BY_CHILD = 3;\n\
+        function F() { Log(USED); }\n";
+    let dir = project(&[
+        ("Core/Classes/Object.uc", "class Object;\n"),
+        ("Mod/Classes/Pawn.uc", pawn),
+        (
+            "Mod/Classes/Hero.uc",
+            "class Hero extends Pawn;\nfunction G() { Log(BY_CHILD); }\n",
+        ),
+    ]);
+    let path = dir.path().join("Mod/Classes/Pawn.uc");
+    let run = |args: &[&str]| {
+        let output = usagi(dir.path())
+            .args(["lint", "--format", "concise"])
+            .args(args)
+            .output()
+            .unwrap();
+        (
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    assert_eq!(run(&["--select", "ALL"]).0, "");
+    // A use in a file that isn't linted still counts.
+    assert_eq!(
+        run(&[
+            "--select",
+            "unused-const",
+            "--exclude",
+            "Mod/Classes/Hero.uc"
+        ])
+        .0,
+        "Mod/Classes/Pawn.uc:3:7: R023 [*] `UNUSED` is never used: nothing in the project refers to it\n"
+    );
+    let (_, err) = run(&["--select", "R023", "--fix"]);
+    assert!(err.contains("Fixed 1 problem in 1 file"), "{}", err);
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "class Pawn extends Object;\nconst USED = 1;\nconst BY_CHILD = 3;\nfunction F() { Log(USED); }\n"
+    );
+}
+
+#[test]
 fn lint_reports_actor_references_in_objects() {
     let dir = project(&[
         ("Core/Classes/Object.uc", "class Object;\n"),

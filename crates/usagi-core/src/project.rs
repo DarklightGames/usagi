@@ -518,6 +518,14 @@ fn declarations(table: &SymbolTable, names: &mut Interner) -> (Members, HashMap<
         }
     }
     for (_, scope) in table.scopes() {
+        // A state's or function's consts, which a subclass's state or
+        // function may use by name.
+        for &id in scope.symbols() {
+            let symbol = table.symbol(id);
+            if matches!(symbol.kind, SymbolKind::Const { .. }) {
+                names.intern(&symbol.name);
+            }
+        }
         let ScopeKind::State(state) = scope.kind else {
             continue;
         };
