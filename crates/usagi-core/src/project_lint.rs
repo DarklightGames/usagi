@@ -124,6 +124,7 @@ fn checks(context: &Context, class: ClassId, source: Option<&str>) -> Vec<Progra
     actor_references_in_objects(project, class, &mut errors);
     unassigned_object_locals(project, class, &mut errors);
     unused_out_arguments(project, class, &mut errors);
+    default_out_arguments(project, class, &mut errors);
     redundant_default_properties(context, class, source, &mut errors);
     unused_functions(context, class, source, &mut errors);
     unused_variables(context, class, &mut errors);
@@ -644,11 +645,16 @@ fn cannot_assign(
                 && (project.class_from(class, name).is_some()
                     || project.resolve_type(class, name).found().is_some()));
     };
+    out_argument(project, function, *argument) != Some(true)
+}
+
+/// Whether `function`'s argument at `index` is `out`, if it has one.
+fn out_argument(project: &Project, function: Declaration, index: usize) -> Option<bool> {
     let table = project.table(function.class);
     let function_scope = table
         .scope_of(project.symbol(function).span.start)
         .expect("a function has a scope");
-    let out = table
+    table
         .scope(function_scope)
         .symbols()
         .iter()
@@ -658,8 +664,33 @@ fn cannot_assign(
             }
             _ => None,
         })
-        .nth(*argument);
-    out != Some(true)
+        .nth(index)
+}
+
+/// S023: a `default` access given as an `out` argument, which the function
+/// may assign: that changes the class's default, not an object's value.
+fn default_out_arguments(project: &Project, class: ClassId, errors: &mut Vec<ProgramError>) {
+    let lint = Lint::DefaultAsOutArgument;
+    let table = project.table(class);
+    for argument in table.default_arguments() {
+        let Some(function) = called_function(project, class, argument.scope, &argument.callee)
+        else {
+            continue;
+        };
+        if out_argument(project, function, argument.index) != Some(true) {
+            continue;
+        }
+        errors.push(ProgramError {
+            message: format!(
+                "a `default` value is passed as an `out` argument of `{}`, which may change the class's default",
+                project.symbol(function).name.as_str()
+            ),
+            span: argument.span,
+            severity: lint.severity(),
+            lint: Some(lint),
+            fix: None,
+        });
+    }
 }
 
 /// C019 for object locals and C020 for `bool` locals tested in conditions.

@@ -350,6 +350,20 @@ pub struct SwitchRecord {
     pub has_default: bool,
 }
 
+/// A `default.X` (or `Obj.default.X`, or an element or member of it) given as an
+/// argument of a call.
+#[derive(Debug, Clone)]
+pub struct DefaultArgument {
+    /// The argument's span.
+    pub span: AstSpan,
+    /// The scope the call is in, to look the callee's name up in.
+    pub scope: ScopeId,
+    /// The function called (a name or a member, `Obj.F`).
+    pub callee: Operand,
+    /// The argument's position, from 0.
+    pub index: usize,
+}
+
 /// About the class a file declares.
 #[derive(Debug, Clone)]
 pub struct ClassInfo {
@@ -391,6 +405,7 @@ pub struct SymbolTable {
     /// the file declares.
     instance_uses: HashMap<ScopeId, AstSpan>,
     switches: Vec<SwitchRecord>,
+    default_arguments: Vec<DefaultArgument>,
     unassigned_reads: Vec<UnassignedRead>,
     flow_problems: Vec<FlowProblem>,
     default_value_names: Vec<Identifier>,
@@ -479,6 +494,7 @@ impl SymbolTable {
             ignored_functions: Vec::new(),
             instance_uses: HashMap::new(),
             switches: Vec::new(),
+            default_arguments: Vec::new(),
             unassigned_reads: Vec::new(),
             flow_problems: Vec::new(),
             default_value_names: Vec::new(),
@@ -617,6 +633,11 @@ impl SymbolTable {
         &self.switches
     }
 
+    /// The `default` accesses given as arguments of calls, in order.
+    pub fn default_arguments(&self) -> &[DefaultArgument] {
+        &self.default_arguments
+    }
+
     /// The reads of a local that may hold an object (of a named type or
     /// `class<...>`, and not an array) that no assignment reaches, unless one
     /// of the calls each lists assigns it (an `out` argument). In order.
@@ -699,6 +720,9 @@ impl SymbolTable {
         }
         for switch in &mut self.switches {
             switch.span.line = Some(line_of(switch.span.start));
+        }
+        for argument in &mut self.default_arguments {
+            argument.span.line = Some(line_of(argument.span.start));
         }
         for span in self.function_spans.values_mut() {
             span.line = Some(line_of(span.start));
@@ -1712,8 +1736,23 @@ impl Resolver<'_> {
         }
     }
 
-    fn arguments(&mut self, arguments: &AstNode<ExpressionList>) {
-        for argument in arguments.expressions.iter().flatten() {
+    fn arguments(&mut self, callee: Operand, arguments: &AstNode<ExpressionList>) {
+        for (index, argument) in arguments.expressions.iter().enumerate() {
+            let Some(argument) = argument else { continue };
+            let mut inner = argument;
+            while let Expression::ArrayAccess { operand, .. }
+            | Expression::MemberAccess { operand, .. } = &inner.data
+            {
+                inner = operand;
+            }
+            if matches!(inner.data, Expression::DefaultAccess { .. }) {
+                self.table.default_arguments.push(DefaultArgument {
+                    span: argument.span,
+                    scope: self.scope,
+                    callee: callee.clone(),
+                    index,
+                });
+            }
             self.expression(argument);
         }
     }
@@ -1728,7 +1767,7 @@ impl Resolver<'_> {
             Expression::Literal(_) => {}
             Expression::New { arguments, type_ } => {
                 if let Some(arguments) = arguments {
-                    self.arguments(arguments);
+                    self.arguments(Operand::Unknown, arguments);
                 }
                 self.expression(type_);
             }
@@ -1744,7 +1783,7 @@ impl Resolver<'_> {
             }
             Expression::Call { operand, arguments } => {
                 self.callee(operand);
-                self.arguments(arguments);
+                self.arguments(Operand::of(&operand.data), arguments);
                 self.state_transition(operand, arguments);
             }
             Expression::GlobalCall { name, arguments } => {
@@ -1756,7 +1795,7 @@ impl Resolver<'_> {
                     name.span,
                     ReferenceKind::Call,
                 );
-                self.arguments(arguments);
+                self.arguments(Operand::Name(name.data.clone()), arguments);
             }
             Expression::ArrayAccess { operand, argument } => {
                 self.expression(operand);

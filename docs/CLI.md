@@ -93,7 +93,7 @@ The index is also built when a lint that looks at other classes is selected
 (`C017 undeclared-default-property`, `C018 actor-reference-in-object`,
 `C019 unassigned-object-local`, `C020 unassigned-bool-condition`,
 `S018 non-exhaustive-switch`, `S019 could-be-static`,
-`S020 unassigned-out-argument`, `R019 redundant-default-property`,
+`S020 unassigned-out-argument`, `S023 default-as-out-argument`, `R019 redundant-default-property`,
 `R020 unused-function`, `R021 unused-variable`,
 `R022 variable-set-but-never-read`). Those lints are **opt-in**, as is
 `S022 unchecked-spawn`, which needs no project: only a
