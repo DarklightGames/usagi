@@ -9,7 +9,7 @@ use ratatui::widgets::Paragraph;
 use usagi_runtime::usagi_pkg::{ObjectRef, Scope, TextBuffer};
 
 use crate::details::{find_in, movement};
-use crate::ui::{DIM, HEADING, SELECTED};
+use crate::ui::{DIM, SELECTED};
 
 /// How many columns a tab goes to the next multiple of.
 const TAB_WIDTH: usize = 4;
@@ -17,7 +17,7 @@ const TAB_WIDTH: usize = 4;
 const SIDEWAYS: usize = 8;
 
 pub struct TextDetails {
-    title: String,
+    pub title: String,
     about: String,
     lines: Vec<String>,
     /// The first line shown.
@@ -75,8 +75,8 @@ impl TextDetails {
             return;
         }
         match key.code {
-            KeyCode::Left | KeyCode::Char('h') => self.left = self.left.saturating_sub(SIDEWAYS),
-            KeyCode::Right | KeyCode::Char('l') => {
+            KeyCode::Left => self.left = self.left.saturating_sub(SIDEWAYS),
+            KeyCode::Right => {
                 let widest = self
                     .lines
                     .iter()
@@ -112,12 +112,9 @@ impl TextDetails {
 
     pub fn draw(&mut self, frame: &mut Frame, area: Rect) {
         let [header, body] =
-            Layout::vertical([Constraint::Length(2), Constraint::Fill(1)]).areas(area);
+            Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
         frame.render_widget(
-            Paragraph::new(vec![
-                Line::styled(self.title.clone(), HEADING),
-                Line::styled(self.about.clone(), DIM),
-            ]),
+            Paragraph::new(Line::styled(self.about.clone(), DIM)),
             header,
         );
         self.height = (body.height as usize).max(1);

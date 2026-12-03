@@ -11,8 +11,8 @@ use usagi_runtime::ClassIndex;
 use crate::data::Data;
 use crate::details::{Action, Details};
 use crate::model::Filter;
-use crate::tree::Tree;
-use crate::ui::{draw_tree, pane, titled};
+use crate::tree::{Sort, Tree};
+use crate::ui::{Units, details_pane, draw_tree, titled, tree_pane};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pane {
@@ -121,8 +121,8 @@ impl ClassesTab {
                     self.tree.move_by(delta);
                 } else {
                     match key.code {
-                        KeyCode::Right | KeyCode::Char('l') => self.tree.right(),
-                        KeyCode::Left | KeyCode::Char('h') => self.tree.left(),
+                        KeyCode::Right => self.tree.right(),
+                        KeyCode::Left => self.tree.left(),
                         KeyCode::Enter => self.focus = Pane::Details,
                         _ => {}
                     }
@@ -143,15 +143,23 @@ impl ClassesTab {
             title = format!("Classes ({}, {} unreadable)", self.tree.len(), self.errors);
         }
         let title = titled(&title, self.tree.filter());
-        let block = pane(title, self.focus == Pane::Tree);
+        let block = tree_pane(title, self.focus == Pane::Tree, self.tree.sort());
         let inner = block.inner(tree);
         frame.render_widget(block, tree);
-        draw_tree(frame, inner, &mut self.tree, self.focus == Pane::Tree);
-
-        let block = pane(" Details ", self.focus == Pane::Details);
-        let inner = block.inner(details);
-        frame.render_widget(block, details);
-        self.details.draw(frame, inner);
+        draw_tree(
+            frame,
+            inner,
+            &mut self.tree,
+            self.focus == Pane::Tree,
+            Units::default(),
+        );
+        details_pane(
+            frame,
+            details,
+            &mut self.details,
+            None,
+            self.focus == Pane::Details,
+        );
     }
 
     pub fn next_pane(&mut self) {
@@ -159,6 +167,26 @@ impl ClassesTab {
             Pane::Tree => Pane::Details,
             Pane::Details => Pane::Tree,
         };
+    }
+
+    /// Expands everything in the class tree, if it's focused: whether
+    /// it is.
+    pub fn expand_all(&mut self, data: &Data) -> bool {
+        if self.focus != Pane::Tree {
+            return false;
+        }
+        self.tree.expand_all();
+        self.show(data);
+        true
+    }
+
+    /// Sorts the class tree the next way, if it's focused: whether it is.
+    pub fn next_sort(&mut self) -> bool {
+        if self.focus != Pane::Tree {
+            return false;
+        }
+        self.tree.next_sort();
+        true
     }
 
     /// The focused pane's filter; `None` if it can't be filtered.
@@ -187,7 +215,7 @@ impl ClassesTab {
     }
 }
 
-/// The classes, each under its superclass, in order of name; the tops of
+/// The classes, each under its superclass, in the index's order; the tops of
 /// the trees expanded.
 pub fn class_tree(index: &ClassIndex) -> Tree<usize> {
     let mut tree = Tree::default();
@@ -202,6 +230,7 @@ pub fn class_tree(index: &ClassIndex) -> Tree<usize> {
         let path = &index.classes()[class].path;
         let (package, name) = path.split_once('.').unwrap_or(("", path));
         let node = tree.add(parent, name.to_string(), package.to_string(), class);
+        tree.set_order(node, class);
         if parent.is_none() {
             roots.push(node);
         }
@@ -213,7 +242,7 @@ pub fn class_tree(index: &ClassIndex) -> Tree<usize> {
                 .map(|&c| (c, Some(node))),
         );
     }
-    tree.sort_by_key(|node| node.label.to_lowercase());
+    tree.set_sort(Sort::Natural);
     for root in roots {
         tree.set_expanded(root, true);
     }

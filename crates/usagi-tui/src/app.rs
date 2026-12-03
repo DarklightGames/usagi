@@ -52,8 +52,8 @@ pub struct App {
 const HELP: &[(&str, &str)] = &[
     ("1 2", "Packages, Classes"),
     ("Tab Shift-Tab", "next, previous pane"),
-    ("↑↓ j k", "move; PgUp PgDn, Home End (g G)"),
-    ("← → h l", "fold, unfold; → or Enter opens a package"),
+    ("↑↓", "move; PgUp PgDn, Home End"),
+    ("← →", "fold, unfold; → or Enter opens a package"),
     (
         "Enter",
         "details; follow a reference; go to an import or export",
@@ -61,6 +61,8 @@ const HELP: &[(&str, &str)] = &[
     ("Backspace", "back to where you were"),
     ("/ n", "find in the list or tree; next match"),
     ("f", "filter the list or tree (Esc clears it)"),
+    ("A", "expand everything in the list or tree"),
+    ("s", "sort the list or tree: natural, alphabetical, size"),
     ("[ ]", "the details' tabs"),
     ("t", "properties as T3D, or as a table"),
     ("a", "show editable, set, or all properties"),
@@ -225,6 +227,24 @@ impl App {
                 }
             }
             KeyCode::Char('n') => self.find(false),
+            KeyCode::Char('s') => {
+                let sorted = match self.tab {
+                    Tab::Packages => self.packages.next_sort(),
+                    Tab::Classes => self.classes.next_sort(),
+                };
+                if !sorted {
+                    self.message = Some("only a list or tree can be sorted".to_string());
+                }
+            }
+            KeyCode::Char('A') => {
+                let expanded = match self.tab {
+                    Tab::Packages => self.packages.expand_all(&self.data),
+                    Tab::Classes => self.classes.expand_all(&self.data),
+                };
+                if !expanded {
+                    self.message = Some("only a list or tree can be expanded".to_string());
+                }
+            }
             KeyCode::Backspace => self.back(),
             _ => {
                 let action = match self.tab {

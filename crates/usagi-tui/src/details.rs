@@ -281,6 +281,21 @@ impl Details {
         }
     }
 
+    /// What it shows, for the pane's title: `Class'Package.Name'`.
+    pub fn title(&self) -> Option<String> {
+        match self {
+            Details::Empty(_) => None,
+            Details::Package(p) => Some(format!("Package'{}'", p.package.name)),
+            Details::Object(o) => Some(match &o.properties {
+                Ok(properties) => properties.title.clone(),
+                Err(_) => o.scope.package.reference(ObjectRef::Export(o.scope.export)),
+            }),
+            Details::Text(t) => Some(t.title.clone()),
+            Details::Polys(p) => Some(p.title.clone()),
+            Details::Tabbed(t) => Some(t.title.clone()),
+        }
+    }
+
     pub fn draw(&mut self, frame: &mut Frame, area: Rect) {
         match self {
             Details::Empty(why) => {
@@ -346,12 +361,12 @@ pub fn find_in(
 /// How far a key moves a selection; `None` if it doesn't.
 pub fn movement(key: KeyEvent) -> Option<isize> {
     match key.code {
-        KeyCode::Up | KeyCode::Char('k') => Some(-1),
-        KeyCode::Down | KeyCode::Char('j') => Some(1),
+        KeyCode::Up => Some(-1),
+        KeyCode::Down => Some(1),
         KeyCode::PageUp => Some(-20),
         KeyCode::PageDown => Some(20),
-        KeyCode::Home | KeyCode::Char('g') => Some(isize::MIN / 2),
-        KeyCode::End | KeyCode::Char('G') => Some(isize::MAX / 2),
+        KeyCode::Home => Some(isize::MIN / 2),
+        KeyCode::End => Some(isize::MAX / 2),
         _ => None,
     }
 }
@@ -389,16 +404,8 @@ impl PackageDetails {
     }
 
     fn draw(&mut self, frame: &mut Frame, area: Rect) {
-        let [title, tabs, body] = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Fill(1),
-        ])
-        .areas(area);
-        frame.render_widget(
-            Paragraph::new(format!("Package'{}'", self.package.name)).style(HEADING),
-            title,
-        );
+        let [tabs, body] =
+            Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
         frame.render_widget(
             Tabs::new(PACKAGE_TABS)
                 .select(self.tab)
@@ -551,8 +558,8 @@ impl ObjectDetails {
                 self.filter = self.filter.next();
                 self.relist();
             }
-            KeyCode::Right | KeyCode::Char('l') if !self.t3d && !self.previewing => self.right(),
-            KeyCode::Left | KeyCode::Char('h') if !self.t3d && !self.previewing => self.left(),
+            KeyCode::Right if !self.t3d && !self.previewing => self.right(),
+            KeyCode::Left if !self.t3d && !self.previewing => self.left(),
             // Follows a reference; otherwise opens or folds.
             KeyCode::Enter => {
                 let Some(row) = self.selected_row() else {
@@ -578,11 +585,7 @@ impl ObjectDetails {
         let properties = match &self.properties {
             Ok(properties) => properties,
             Err(why) => {
-                let title = self
-                    .scope
-                    .package
-                    .reference(ObjectRef::Export(self.scope.export));
-                let mut lines = vec![TextLine::styled(title, HEADING)];
+                let mut lines = Vec::new();
                 if self.fallback.is_empty() {
                     lines.push(TextLine::raw(why.clone()).red());
                 } else {
@@ -593,7 +596,7 @@ impl ObjectDetails {
                 return;
             }
         };
-        let header_height = 1 + properties.about.len() as u16;
+        let header_height = properties.about.len() as u16;
         let tabs_height = u16::from(self.preview.is_some());
         let [header, tabs, body, footer] = Layout::vertical([
             Constraint::Length(header_height),
@@ -602,13 +605,11 @@ impl ObjectDetails {
             Constraint::Length(if self.previewing || self.t3d { 0 } else { 3 }),
         ])
         .areas(area);
-        let mut lines = vec![TextLine::styled(properties.title.clone(), HEADING)];
-        lines.extend(
-            properties
-                .about
-                .iter()
-                .map(|a| TextLine::styled(a.clone(), DIM)),
-        );
+        let lines: Vec<TextLine> = properties
+            .about
+            .iter()
+            .map(|a| TextLine::styled(a.clone(), DIM))
+            .collect();
         frame.render_widget(Paragraph::new(lines), header);
         if self.preview.is_some() {
             let titles = [if self.t3d { "T3D" } else { "Properties" }, "Preview"];

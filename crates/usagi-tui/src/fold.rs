@@ -125,13 +125,13 @@ impl FoldList {
             return Action::None;
         };
         match key.code {
-            KeyCode::Right | KeyCode::Char('l') if row.open => {
+            KeyCode::Right if row.open => {
                 self.state
                     .select(Some(self.state.selected().unwrap_or(0) + 1));
             }
-            KeyCode::Right | KeyCode::Char('l') => self.set_open(true),
-            KeyCode::Left | KeyCode::Char('h') if row.open => self.set_open(false),
-            KeyCode::Left | KeyCode::Char('h') => {
+            KeyCode::Right => self.set_open(true),
+            KeyCode::Left if row.open => self.set_open(false),
+            KeyCode::Left => {
                 // The row it's in.
                 let here = self.state.selected().unwrap_or(0);
                 let parent = (0..here).rev().find(|&i| self.rows[i].depth < row.depth);

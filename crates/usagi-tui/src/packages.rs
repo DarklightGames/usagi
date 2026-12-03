@@ -1,7 +1,8 @@
-//! The Packages tab: the game's packages, grouped by kind; the selected
+//! The Packages tab: the game's packages, in their folders; the selected
 //! package's objects, by their outers; and the details of what's selected.
 
 use std::collections::HashMap;
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use crossterm::event::{KeyCode, KeyEvent};
@@ -9,11 +10,11 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use usagi_runtime::usagi_pkg::{ObjectRef, Package, Scope, package_name};
 
-use crate::data::{Data, class_path, find_export};
+use crate::data::{Data, class_path, find_export, native_size};
 use crate::details::{Action, Details};
 use crate::model::Filter;
-use crate::tree::Tree;
-use crate::ui::{draw_tree, pane, titled};
+use crate::tree::{Sort, Tree};
+use crate::ui::{Units, details_pane, draw_tree, titled, tree_pane};
 
 /// Which pane has the focus.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,8 +27,8 @@ pub enum Pane {
 /// A row of the package list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Entry {
-    /// A kind of package (`Textures`).
-    Group,
+    /// A folder, by its path from the game's root.
+    Folder,
     /// A package file, by its index in [`Data::files`].
     File(usize),
 }
@@ -46,6 +47,8 @@ pub struct PackagesTab {
     pub package: Option<(Arc<Package>, usize)>,
     pub details: Details,
     pub focus: Pane,
+    /// How sizes are shown.
+    pub units: Units,
     /// The node whose details are showing.
     shown: Option<usize>,
     /// Which properties objects' details show, kept from one object to the
@@ -55,46 +58,9 @@ pub struct PackagesTab {
     tabs: HashMap<String, usize>,
 }
 
-/// What a kind of package is called, by its extension.
-fn kind(extension: &str) -> String {
-    match extension.to_ascii_lowercase().as_str() {
-        "u" => "Scripts".into(),
-        "utx" => "Textures".into(),
-        "usx" => "Static meshes".into(),
-        "ukx" => "Animations".into(),
-        "uax" => "Sounds".into(),
-        "uvx" => "Videos".into(),
-        "rom" | "ut2" | "unr" | "kfm" => "Maps".into(),
-        other => format!(".{} files", other),
-    }
-}
-
 impl PackagesTab {
     pub fn new(data: &Data) -> PackagesTab {
-        let mut list = Tree::default();
-        let mut groups: HashMap<String, usize> = HashMap::new();
-        for (i, file) in data.files.iter().enumerate() {
-            let extension = file
-                .extension()
-                .map(|e| e.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let label = kind(&extension);
-            let group = *groups
-                .entry(label.clone())
-                .or_insert_with(|| list.add(None, label, String::new(), Entry::Group));
-            let name = file.file_name().unwrap_or_default().to_string_lossy();
-            list.add(
-                Some(group),
-                name.into_owned(),
-                String::new(),
-                Entry::File(i),
-            );
-        }
-        // Scripts open; the rest folded.
-        if let Some(&scripts) = groups.get("Scripts") {
-            list.set_expanded(scripts, true);
-        }
-        list.refresh();
+        let list = package_list(data);
         PackagesTab {
             list,
             tree: Tree::default(),
@@ -103,6 +69,7 @@ impl PackagesTab {
                 "Choose a package on the left: Enter or → opens it.".to_string(),
             ),
             focus: Pane::List,
+            units: Units::default(),
             shown: None,
             property_filter: Filter::default(),
             tabs: HashMap::new(),
@@ -119,9 +86,11 @@ impl PackagesTab {
             .packages()
             .get(&package_name(path))
             .ok_or_else(|| format!("{} can't be read", path.display()))?;
-        // The filter stays on for the next package.
+        // The filter and the sort stay for the next package.
         let filter = self.tree.filter().to_string();
+        let sort = self.tree.sort();
         self.tree = object_tree(&package);
+        self.tree.set_sort(sort);
         self.tree.set_filter(&filter);
         self.package = Some((package, file));
         self.shown = None;
@@ -213,18 +182,18 @@ impl PackagesTab {
                     return Ok(Action::None);
                 }
                 match key.code {
-                    KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') => {
+                    KeyCode::Enter | KeyCode::Right => {
                         match self.list.selected().map(|n| self.list.node(n).data) {
                             Some(Entry::File(file)) => {
                                 self.open_file(data, file)?;
                                 self.focus = Pane::Tree;
                             }
-                            Some(Entry::Group) if key.code == KeyCode::Enter => self.list.toggle(),
-                            Some(Entry::Group) => self.list.right(),
+                            Some(Entry::Folder) if key.code == KeyCode::Enter => self.list.toggle(),
+                            Some(Entry::Folder) => self.list.right(),
                             None => {}
                         }
                     }
-                    KeyCode::Left | KeyCode::Char('h') => self.list.left(),
+                    KeyCode::Left => self.list.left(),
                     _ => {}
                 }
             }
@@ -233,8 +202,8 @@ impl PackagesTab {
                     self.tree.move_by(delta);
                 } else {
                     match key.code {
-                        KeyCode::Right | KeyCode::Char('l') => self.tree.right(),
-                        KeyCode::Left | KeyCode::Char('h') => self.tree.left(),
+                        KeyCode::Right => self.tree.right(),
+                        KeyCode::Left => self.tree.left(),
                         // A group has nothing to show but what's in it.
                         KeyCode::Enter if self.selected_is_group() => self.tree.toggle(),
                         KeyCode::Enter => self.focus = Pane::Details,
@@ -255,28 +224,49 @@ impl PackagesTab {
             Constraint::Percentage(50),
         ])
         .areas(area);
-        let block = pane(
+        let block = tree_pane(
             titled("Packages", self.list.filter()),
             self.focus == Pane::List,
+            self.list.sort(),
         );
         let inner = block.inner(list);
         frame.render_widget(block, list);
-        draw_tree(frame, inner, &mut self.list, self.focus == Pane::List);
+        draw_tree(
+            frame,
+            inner,
+            &mut self.list,
+            self.focus == Pane::List,
+            self.units,
+        );
 
         let title = match &self.package {
             Some((package, _)) => format!("{} ({} objects)", package.name, package.exports().len()),
             None => "Objects".to_string(),
         };
         let title = titled(&title, self.tree.filter());
-        let block = pane(title, self.focus == Pane::Tree);
+        let block = tree_pane(title, self.focus == Pane::Tree, self.tree.sort());
         let inner = block.inner(tree);
         frame.render_widget(block, tree);
-        draw_tree(frame, inner, &mut self.tree, self.focus == Pane::Tree);
+        draw_tree(
+            frame,
+            inner,
+            &mut self.tree,
+            self.focus == Pane::Tree,
+            self.units,
+        );
 
-        let block = pane(" Details ", self.focus == Pane::Details);
-        let inner = block.inner(details);
-        frame.render_widget(block, details);
-        self.details.draw(frame, inner);
+        let size = match (&self.package, self.shown.map(|n| self.tree.node(n).data)) {
+            (Some((package, _)), Some(Item::Export(e))) => native_size(package, e),
+            _ => None,
+        };
+        let size = size.map(|size| self.units.format(size));
+        details_pane(
+            frame,
+            details,
+            &mut self.details,
+            size,
+            self.focus == Pane::Details,
+        );
     }
 
     pub fn next_pane(&mut self, back: bool) {
@@ -298,6 +288,28 @@ impl PackagesTab {
             Item::Export(e) => class_path(package, e).eq_ignore_ascii_case("Core.Package"),
             Item::Package => false,
         }
+    }
+
+    /// Expands everything in the focused list or tree: whether the focused
+    /// pane is one.
+    pub fn expand_all(&mut self, data: &Data) -> bool {
+        match self.focus {
+            Pane::List => self.list.expand_all(),
+            Pane::Tree => self.tree.expand_all(),
+            Pane::Details => return false,
+        }
+        self.show(data);
+        true
+    }
+
+    /// Sorts the focused list or tree the next way: whether it's one.
+    pub fn next_sort(&mut self) -> bool {
+        match self.focus {
+            Pane::List => self.list.next_sort(),
+            Pane::Tree => self.tree.next_sort(),
+            Pane::Details => return false,
+        }
+        true
     }
 
     /// The focused pane's filter; `None` if it can't be filtered.
@@ -356,22 +368,92 @@ pub fn object_tree(package: &Package) -> Tree<Item> {
             };
             let label = package.name(exports[export].object_name).to_string();
             let note = package.class_name(&exports[export]).to_string();
-            nodes[export] = Some(tree.add(Some(parent), label, note, Item::Export(export)));
+            let node = tree.add(Some(parent), label, note, Item::Export(export));
+            tree.set_order(node, export + 1);
+            if let Some(size) = native_size(package, export) {
+                tree.set_size(node, size);
+            }
+            nodes[export] = Some(node);
         }
     }
-    tree.sort_by_key(|node| node.label.to_lowercase());
+    tree.set_sort(Sort::Natural);
     tree.set_expanded(root, true);
     tree
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn kinds() {
-        assert_eq!(kind("U"), "Scripts");
-        assert_eq!(kind("rom"), "Maps");
-        assert_eq!(kind("xyz"), ".xyz files");
+/// The game's package files in their folders, nested as they are on disk
+/// from the game's root (or from the root of the file system, for one
+/// outside it): folders first, then files, each in order of name. The
+/// folders leading to a `System` folder are unfolded to start with.
+pub fn package_list(data: &Data) -> Tree<Entry> {
+    let mut list = Tree::default();
+    let mut folders: HashMap<Vec<String>, usize> = HashMap::new();
+    for (i, file) in data.files.iter().enumerate() {
+        let file = lexical(file);
+        let root = lexical(&data.game.root);
+        let relative = file.strip_prefix(&root).unwrap_or(&file);
+        let mut key: Vec<String> = Vec::new();
+        let mut parent = None;
+        for part in folder_names(relative) {
+            key.push(part.to_lowercase());
+            let node = *folders
+                .entry(key.clone())
+                .or_insert_with(|| list.add(parent, part.clone(), String::new(), Entry::Folder));
+            parent = Some(node);
+        }
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        let node = list.add(parent, name.into_owned(), String::new(), Entry::File(i));
+        if let Ok(metadata) = std::fs::metadata(&data.files[i]) {
+            list.set_size(node, metadata.len());
+        }
     }
+    // A folder's size is what's in it.
+    for id in (0..list.len()).rev() {
+        if list.node(id).data == Entry::Folder {
+            let total = list
+                .children(id)
+                .iter()
+                .filter_map(|&c| list.node(c).size)
+                .sum();
+            list.set_size(id, total);
+        }
+    }
+    for key in folders.keys() {
+        if key.last().is_some_and(|name| name == "system") {
+            for depth in 1..=key.len() {
+                list.set_expanded(folders[&key[..depth]], true);
+            }
+        }
+    }
+    list.refresh();
+    list
+}
+
+/// A path with its `.` and `..` worked out from the names alone, as the
+/// game's `Paths` (`../Textures/*.utx`) lead to files.
+fn lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) =>
+            {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// The names of the folders a file's path goes through, outermost first.
+fn folder_names(path: &Path) -> Vec<String> {
+    let Some(parent) = path.parent() else {
+        return Vec::new();
+    };
+    parent
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect()
 }

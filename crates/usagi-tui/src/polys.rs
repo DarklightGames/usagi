@@ -13,7 +13,7 @@ use usagi_runtime::usagi_pkg::{ObjectRef, Package, Poly, Polys, Scope, Vector};
 
 use crate::details::Action;
 use crate::fold::{Build, FoldList, Row};
-use crate::ui::{DIM, HEADING};
+use crate::ui::DIM;
 
 /// `PF_` flags' names (`EPolyFlags`, `Engine/Inc/UnObj.h`). Some bits have
 /// two names, for the game and for the editor.
@@ -76,7 +76,7 @@ pub fn direction(v: Vector) -> String {
 }
 
 pub struct PolysDetails {
-    title: String,
+    pub title: String,
     summary: Vec<String>,
     list: FoldList,
 }
@@ -111,11 +111,14 @@ impl PolysDetails {
     }
 
     pub fn draw(&mut self, frame: &mut Frame, area: Rect) {
-        let header_height = 1 + self.summary.len() as u16;
+        let header_height = self.summary.len() as u16;
         let [header, list] =
             Layout::vertical([Constraint::Length(header_height), Constraint::Fill(1)]).areas(area);
-        let mut lines = vec![Line::styled(self.title.clone(), HEADING)];
-        lines.extend(self.summary.iter().map(|l| Line::styled(l.clone(), DIM)));
+        let lines: Vec<Line> = self
+            .summary
+            .iter()
+            .map(|l| Line::styled(l.clone(), DIM))
+            .collect();
         frame.render_widget(Paragraph::new(lines), header);
         self.list.draw(frame, list);
     }

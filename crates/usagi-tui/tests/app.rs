@@ -13,6 +13,7 @@ use common::index;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
+use ratatui::style::Color;
 use tempfile::TempDir;
 use usagi_pkg::archive::FString;
 use usagi_pkg::archive::{LazyArray, NameRef, Saver, Serialize};
@@ -35,11 +36,19 @@ use usagi_tui::{App, Data, Tab};
 fn game(root: &Path) {
     let system = root.join("System");
     fs::create_dir_all(&system).unwrap();
-    fs::write(system.join("Default.ini"), "[Core.System]\r\nPaths=*.u\r\n").unwrap();
+    fs::write(
+        system.join("Default.ini"),
+        "[Core.System]\r\nPaths=*.u\r\nPaths=../Textures/Walls/*.utx\r\n",
+    )
+    .unwrap();
 
     let mut b = Builder::new();
     b.class("Object", 0, 0, Vec::new());
     b.write(&system, "Core.u");
+
+    let walls = root.join("Textures").join("Walls");
+    fs::create_dir_all(&walls).unwrap();
+    Builder::new().write(&walls, "Bricks.utx");
 
     let mut b = Builder::new();
     let core = b.package("Core");
@@ -482,6 +491,11 @@ impl Run {
         }
     }
 
+    /// The game's folder.
+    fn root(&self) -> std::path::PathBuf {
+        self._dir.path().join("MyGame")
+    }
+
     fn press(&mut self, code: KeyCode) -> &mut Self {
         self.app.key(KeyEvent::new(code, KeyModifiers::NONE));
         self
@@ -514,6 +528,21 @@ impl Run {
             .join("\n")
     }
 
+    /// The foreground colour of each cell of the first `text` on the screen.
+    fn colours(&mut self, text: &str) -> Vec<Color> {
+        let screen = self.screen();
+        let (row, line) = screen
+            .lines()
+            .enumerate()
+            .find(|(_, line)| line.contains(text))
+            .unwrap_or_else(|| panic!("{} isn't on the screen:\n{}", text, screen));
+        let column = line[..line.find(text).unwrap()].chars().count();
+        let buffer = self.terminal.backend().buffer();
+        (0..text.chars().count())
+            .map(|i| buffer[(column as u16 + i as u16, row as u16)].fg)
+            .collect()
+    }
+
     fn shows(&mut self, text: &str) -> bool {
         self.screen().contains(text)
     }
@@ -524,8 +553,11 @@ fn browsing_a_package() {
     let mut run = Run::new();
     let screen = run.screen();
     assert!(screen.contains("usagi ─ MyGame"), "{}", screen);
-    assert!(screen.contains("▾ Scripts"));
+    // Packages in their folders: System's open, the rest folded.
+    assert!(screen.contains("▾ System"), "{}", screen);
     assert!(screen.contains("Engine.u"));
+    assert!(screen.contains("▸ Textures"));
+    assert!(!screen.contains("Bricks.utx"));
     // Opening a package shows its objects, and its summary.
     run.press(KeyCode::Down)
         .press(KeyCode::Down)
@@ -663,6 +695,10 @@ fn filtering_each_pane_on_its_own() {
     assert!(screen.contains("Packages [filter: eng]"), "{}", screen);
     assert!(screen.contains("Engine.u"));
     assert!(!screen.contains("Core.u"));
+    // What matches is highlighted, in any case.
+    let y = Color::Yellow;
+    let r = Color::Reset;
+    assert_eq!(run.colours("Engine.u"), [y, y, y, r, r, r, r, r]);
     // The object tree, by name or by class.
     run.press(KeyCode::Down).press(KeyCode::Enter);
     run.press(KeyCode::Char('f'))
@@ -676,6 +712,10 @@ fn filtering_each_pane_on_its_own() {
     );
     assert!(screen.contains("Brick  Material"));
     assert!(!screen.contains("Lamp"));
+    // In a row's class too.
+    let colours = run.colours("Brick  Material");
+    assert!(colours[..7].iter().all(|&c| c != y), "{:?}", colours);
+    assert!(colours[7..].iter().all(|&c| c == y), "{:?}", colours);
     // The list's filter is still on.
     assert!(screen.contains("Packages [filter: eng]"));
     // Backspace takes a letter off; Esc clears the filter of this pane only.
@@ -726,6 +766,76 @@ fn enter_on_a_group_expands_it() {
         .press(KeyCode::Enter)
         .press(KeyCode::Char('t'));
     assert!(run.shows("Begin Object Class=Light Name=Lamp"));
+}
+
+#[test]
+fn expanding_everything() {
+    let mut run = Run::new();
+    // The package list, with each file's size on disk.
+    assert!(!run.shows("Bricks.utx"));
+    run.press(KeyCode::Char('A'));
+    let screen = run.screen();
+    let size = std::fs::metadata(run.root().join("Textures/Walls/Bricks.utx"))
+        .unwrap()
+        .len();
+    let row = screen.lines().find(|l| l.contains("Bricks.utx")).unwrap();
+    assert!(row.contains(&format!("{} B┃", size)), "{}", screen);
+    // A again changes nothing: it only expands.
+    run.press(KeyCode::Char('A'));
+    assert!(run.shows("Bricks.utx"));
+    // The object tree, keeping the selection.
+    run.find("Engine.u").press(KeyCode::Enter).find("Lamp");
+    assert!(!run.shows("Brick  Material"));
+    run.press(KeyCode::Char('A'));
+    let screen = run.screen();
+    assert!(screen.contains("Brick  Material"), "{}", screen);
+    assert!(screen.contains("┌ Light'Engine.Lamp' ─"), "{}", screen);
+    // Not in the details.
+    run.press(KeyCode::Tab).press(KeyCode::Char('A'));
+    assert!(run.shows("only a list or tree can be expanded"));
+}
+
+#[test]
+fn sorting() {
+    let mut run = Run::new();
+    let at = |screen: &str, text: &str| screen.find(text).unwrap();
+    // The package list: natural to start with, its folders by their sizes.
+    assert!(run.shows("s sort: natural"));
+    run.press(KeyCode::Char('s'));
+    assert!(run.shows("s sort: alphabetical"));
+    run.press(KeyCode::Char('s'));
+    let screen = run.screen();
+    assert!(screen.contains("s sort: size"), "{}", screen);
+    assert!(
+        at(&screen, "Engine.u") < at(&screen, "Core.u"),
+        "{}",
+        screen
+    );
+    // The object tree has its own, kept from one package to the next.
+    run.press(KeyCode::Char('s'))
+        .find("Engine.u")
+        .press(KeyCode::Enter)
+        .press(KeyCode::Char('s'));
+    let screen = run.screen();
+    assert!(screen.contains("Engine (23 objects)"), "{}", screen);
+    assert!(at(&screen, "Actor  Class") < at(&screen, "Crate  StaticMesh"));
+    run.press(KeyCode::Char('s'));
+    let screen = run.screen();
+    assert!(at(&screen, "Crate  StaticMesh") < at(&screen, "Flag  VertMesh"));
+    assert!(at(&screen, "Flag  VertMesh") < at(&screen, "Lamp  Light"));
+    run.press(KeyCode::BackTab)
+        .find("Core.u")
+        .press(KeyCode::Enter);
+    assert!(run.shows("Core (1 objects)"));
+    assert!(run.shows("s sort: size"));
+    // Not in the details.
+    run.press(KeyCode::Tab).press(KeyCode::Char('s'));
+    assert!(run.shows("only a list or tree can be sorted"));
+    // The class tree has no sizes: alphabetical goes back to natural.
+    run.press(KeyCode::Char('2')).press(KeyCode::Char('s'));
+    assert!(run.shows("s sort: alphabetical"));
+    run.press(KeyCode::Char('s'));
+    assert!(run.shows("s sort: natural"));
 }
 
 #[test]
@@ -1021,6 +1131,45 @@ fn a_static_mesh() {
     );
     assert!(screen.contains("Summary │ Sections │ Collision │ Properties"));
     assert!(screen.contains("Smoothing angles 45"));
+    // Its native data's size, in its row and in the details' title.
+    // Titled with the object; its size in its row, and at the right of
+    // the details' first line.
+    assert!(
+        screen.contains("┌ StaticMesh'Engine.Crate' ─"),
+        "{}",
+        screen
+    );
+    let line = |screen: &str, text: &str| -> String {
+        screen
+            .lines()
+            .find(|l| l.contains(text))
+            .unwrap()
+            .to_string()
+    };
+    assert!(
+        line(&screen, "Crate  StaticMesh").contains("527 B┃"),
+        "{}",
+        screen
+    );
+    assert!(line(&screen, "8 vertices, 12 triangles").ends_with(" 527 B│"));
+    // The material in the same package, with no native data, has none.
+    run.find("Brick");
+    let screen = run.screen();
+    assert!(
+        screen.contains("┌ Material'Engine.Walls.Brick' ─"),
+        "{}",
+        screen
+    );
+    assert!(!line(&screen, "class Engine.Material").ends_with(" B│"));
+    // A class's own data counts, but not its defaults' tags.
+    run.find("Actor");
+    let screen = run.screen();
+    assert!(
+        line(&screen, "extends Core.Object").ends_with(" B│"),
+        "{}",
+        screen
+    );
+    run.find("Crate");
     // Sections, with their materials from the `Materials` tag.
     run.press(KeyCode::Tab).press(KeyCode::Char(']'));
     let screen = run.screen();

@@ -68,3 +68,16 @@ pub fn class_path(package: &Package, export: usize) -> String {
         class => package.full_path(class).unwrap_or_default(),
     }
 }
+
+/// The size of an export's native data: everything saved for it but its
+/// tagged properties (a state frame, a class's own data, and what follows
+/// the tags). `None` if it has none, or its tags can't be read.
+pub fn native_size(package: &Package, export: usize) -> Option<u64> {
+    let mut properties = package.properties(export).ok()?;
+    for property in properties.by_ref() {
+        property.ok()?;
+    }
+    let tags = (properties.offset() - properties.start()) as u64;
+    let size = u64::from(package.exports()[export].serial_size);
+    size.checked_sub(tags).filter(|&n| n > 0)
+}

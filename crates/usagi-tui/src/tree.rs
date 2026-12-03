@@ -9,10 +9,37 @@ pub struct Node<T> {
     pub label: String,
     /// Shown dimmed after the label (an export's class, a class's package).
     pub note: String,
+    /// A size in bytes, shown dimmed at the right of the row.
+    pub size: Option<u64>,
     pub data: T,
+    /// Its place in the natural order: as the data has it.
+    order: usize,
     parent: Option<usize>,
     children: Vec<usize>,
     expanded: bool,
+}
+
+/// The order a [`Tree`]'s siblings are in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Sort {
+    /// As the data has them: packages as they're found, objects in the
+    /// export table's order, classes in the index's.
+    #[default]
+    Natural,
+    /// By name, in any case.
+    Alphabetical,
+    /// Largest first; those with no size last.
+    Size,
+}
+
+impl Sort {
+    pub fn name(self) -> &'static str {
+        match self {
+            Sort::Natural => "natural",
+            Sort::Alphabetical => "alphabetical",
+            Sort::Size => "size",
+        }
+    }
 }
 
 /// A row of a [`Tree`] as it's shown.
@@ -53,6 +80,7 @@ pub struct Tree<T> {
     filter: String,
     /// What the filter does to each node.
     keep: Vec<Keep>,
+    sort: Sort,
 }
 
 impl<T> Default for Tree<T> {
@@ -66,6 +94,7 @@ impl<T> Default for Tree<T> {
             found_expanded: Vec::new(),
             filter: String::new(),
             keep: Vec::new(),
+            sort: Sort::Natural,
         }
     }
 }
@@ -78,7 +107,9 @@ impl<T> Tree<T> {
         self.nodes.push(Node {
             label,
             note,
+            size: None,
             data,
+            order: id,
             parent,
             children: Vec::new(),
             expanded: false,
@@ -91,8 +122,45 @@ impl<T> Tree<T> {
         id
     }
 
+    /// Sets a node's place in the natural order (its index, if not set).
+    pub fn set_order(&mut self, id: usize, order: usize) {
+        self.nodes[id].order = order;
+    }
+
+    pub fn sort(&self) -> Sort {
+        self.sort
+    }
+
+    /// Puts every node's children, and the roots, in `sort`'s order,
+    /// keeping the selected node selected.
+    pub fn set_sort(&mut self, sort: Sort) {
+        self.sort = sort;
+        match sort {
+            Sort::Natural => self.sort_by_key(|node| node.order),
+            Sort::Alphabetical => self.sort_by_key(|node| (node.label.to_lowercase(), node.order)),
+            Sort::Size => self.sort_by_key(|node| {
+                (
+                    std::cmp::Reverse(node.size.map_or(0, |s| s + 1)),
+                    node.order,
+                )
+            }),
+        }
+        self.refresh();
+    }
+
+    /// The next sort after this one: natural, alphabetical, then size if
+    /// any node has one.
+    pub fn next_sort(&mut self) {
+        let next = match self.sort {
+            Sort::Natural => Sort::Alphabetical,
+            Sort::Alphabetical if self.nodes.iter().any(|n| n.size.is_some()) => Sort::Size,
+            Sort::Alphabetical | Sort::Size => Sort::Natural,
+        };
+        self.set_sort(next);
+    }
+
     /// Sorts every node's children (and the roots) by `key`.
-    pub fn sort_by_key<K: Ord>(&mut self, mut key: impl FnMut(&Node<T>) -> K) {
+    fn sort_by_key<K: Ord>(&mut self, mut key: impl FnMut(&Node<T>) -> K) {
         let keys: Vec<K> = self.nodes.iter().map(&mut key).collect();
         self.roots.sort_by(|&a, &b| keys[a].cmp(&keys[b]));
         for node in &mut self.nodes {
@@ -104,8 +172,17 @@ impl<T> Tree<T> {
         &self.nodes[id]
     }
 
+    /// Sets the size a node shows at the right of its row.
+    pub fn set_size(&mut self, id: usize, size: u64) {
+        self.nodes[id].size = Some(size);
+    }
+
     pub fn len(&self) -> usize {
         self.nodes.len()
+    }
+
+    pub fn children(&self, id: usize) -> &[usize] {
+        &self.nodes[id].children
     }
 
     pub fn has_children(&self, id: usize) -> bool {
@@ -259,6 +336,15 @@ impl<T> Tree<T> {
         } else if let Some(parent) = self.nodes[id].parent {
             self.select(parent);
         }
+    }
+
+    /// Expands every node, keeping the selected one selected.
+    pub fn expand_all(&mut self) {
+        self.found_expanded.clear();
+        for node in &mut self.nodes {
+            node.expanded = true;
+        }
+        self.refresh();
     }
 
     /// Expands or folds the selected node.
@@ -474,11 +560,46 @@ mod tests {
     }
 
     #[test]
-    fn sorting_and_moving() {
+    fn expanding_everything() {
         let mut tree = sample();
-        tree.sort_by_key(|node| std::cmp::Reverse(node.label.clone()));
-        tree.refresh();
+        tree.select(4);
+        tree.expand_all();
+        assert_eq!(labels(&tree), ["a", "b", "Deep", "c", "e"]);
+        assert_eq!(tree.node(tree.selected().unwrap()).label, "e");
+    }
+
+    #[test]
+    fn sorting() {
+        let mut tree = sample();
+        // Natural: by order, as it's set.
+        tree.set_order(0, 9);
+        tree.set_sort(Sort::Natural);
         assert_eq!(labels(&tree), ["e", "a"]);
+        assert_eq!(tree.sort().name(), "natural");
+        // Alphabetical, in any case; then size, with no size last.
+        tree.set_expanded(0, true);
+        tree.set_expanded(1, true);
+        tree.next_sort();
+        assert_eq!(tree.sort(), Sort::Alphabetical);
+        assert_eq!(labels(&tree), ["a", "b", "Deep", "c", "e"]);
+        // No sizes: size is skipped.
+        tree.next_sort();
+        assert_eq!(tree.sort(), Sort::Natural);
+        tree.set_size(2, 5);
+        tree.set_size(4, 10);
+        tree.set_size(1, 0);
+        tree.next_sort();
+        tree.next_sort();
+        assert_eq!(tree.sort().name(), "size");
+        assert_eq!(labels(&tree), ["e", "a", "c", "b", "Deep"]);
+        assert_eq!(Sort::Alphabetical.name(), "alphabetical");
+        tree.next_sort();
+        assert_eq!(tree.sort(), Sort::Natural);
+    }
+
+    #[test]
+    fn moving() {
+        let mut tree = sample();
         tree.move_by(-5);
         assert_eq!(tree.selected_row(), 0);
         tree.move_by(5);

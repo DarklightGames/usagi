@@ -20,13 +20,13 @@ changed by the mod's `Default.ini` for a mod, as UCC changes them.
 
 ```
  usagi ─ Red Orchestra  1 Packages │ 2 Classes                     / find  ? help
-┌ Packages ──────┐┏ Engine (15155 objects) ━━┓┌ Details ──────────────────────────┐
-│▾ Scripts       │┃▾ Engine  package         ┃│Class'Engine.Light'                │
-│    Core.u      │┃  ▸ Actor  Class          ┃│extends Engine.Actor               │
-│    Engine.u    │┃  ▸ Light  Class          ┃│placeable native                   │
-│▸ Maps          │┃  ▸ Material  Class       ┃│showing editable properties (a)    │
-│▸ Textures      │┃                          ┃│Lighting                           │
-└────────────────┘┗━━━━━━━━━━━━━━━━━━━━━━━━━━┛│  LightHue        0       inherited│
+┌ Packages ──────┐┏ Engine (15155 objects) ━━┓┌ Class'Engine.Light' ──────────────┐
+│▸ Maps          │┃▾ Engine  package         ┃│extends Engine.Actor          102 B│
+│▾ System        │┃  ▸ Actor  Class   1.2 KiB┃│placeable native                   │
+│    Core.u      │┃  ▸ Light  Class     102 B┃│showing editable properties (a)    │
+│    Engine.u    │┃  ▸ Material  Class   96 B┃│Lighting                           │
+│▸ Textures      │┃                          ┃│  LightHue        0       inherited│
+└────────────────┘┗━━━━━━━━━━━━━━━━━━━━━━━━━━┛└───────────────────────────────────┘
  ↑↓ move  ←→ fold  Enter open  Tab pane  Backspace back  q quit
 ```
 
@@ -37,14 +37,20 @@ saying (or couldn't), or what's being searched for.
 ### 1 Packages
 
 - **Packages:** every package file on the game's paths (the first of each
-  name, as the engine finds it), grouped by kind from the extension:
-  Scripts (`.u`), Maps (`.rom`, `.ut2`, ...), Textures (`.utx`), Sounds
-  (`.uax`), Static meshes (`.usx`), Animations (`.ukx`). Scripts are
-  unfolded to start with. Enter or → opens a package.
+  name, as the engine finds it), in its folders, nested as they are on disk
+  from the game's root (a mod's folder is one of them), in the order
+  they're found. The folders leading to a `System` folder are
+  unfolded to start with. Each file shows its size on disk at the right,
+  and each folder the total of what's in it.
+  Enter or → opens a package.
 - **Objects:** the open package's exports, each under its outer (groups,
-  and a class's fields under the class), in order of name, with each one's
-  class.
-- **Details:** for the package itself, its summary and its name, import and
+  and a class's fields under the class), in the export table's order, with each one's
+  class and, at the right, the size of its native data: everything saved
+  for it but its tagged properties (a state frame, a class's own data, what
+  follows the tags), in binary units (`527 B`, `12.4 KiB`, `3.0 MiB`). The
+  selected object's is also at the right of the details' first line.
+- **Details:** titled with what it shows (`Package'Engine'`,
+  `Light'Engine.Lamp'`). For the package itself, its summary and its name, import and
   export tables (Enter on an import or export goes to it). For an object,
   its properties, and for a texture or sound, a preview. Enter on a group
   expands or folds it, as there's nothing in its details.
@@ -205,13 +211,15 @@ The lists fold, follow references and find as a `Polys` object's do.
 |---|---|
 | `1` `2` | The Packages and Classes tabs. |
 | Tab, Shift-Tab | The next and previous pane. |
-| ↑ ↓ `j` `k`, PgUp PgDn, Home End `g` `G` | Move. |
-| ← → `h` `l` | In text, scroll sideways. In properties, open and fold arrays and structs. Elsewhere, fold and unfold; → on a folded node unfolds it, on an unfolded one moves into it, ← moves to the parent. |
+| ↑ ↓, PgUp PgDn, Home End | Move. |
+| ← → | In text, scroll sideways. In properties, open and fold arrays and structs. Elsewhere, fold and unfold; → on a folded node unfolds it, on an unfolded one moves into it, ← moves to the parent. |
 | Enter | Open a package; expand or fold a group; move to the details; follow an object reference to what it refers to, or else open or fold a property's array or struct; go to an import or export. |
 | Backspace | Go back to where you were before following a reference. |
 | `/` | Find in the focused pane, as you type: a whole name first, then one that starts with it, then one that has it anywhere. Enter or Esc ends it, Backspace removes a letter. What the search unfolds to show a match folds again when it moves on, unless you fold or unfold something meanwhile. |
 | `n` | The next match. |
-| `f` | Filter the focused list or tree, as you type: only the rows whose name or class (or a class's package) contains it are shown, with what's inside them and the rows they're inside, which are held open. Each pane has its own filter, shown in its title; the object tree's stays on when another package is opened. `f` again edits it; Enter keeps it, Esc clears it, Backspace removes a letter. |
+| `f` | Filter the focused list or tree, as you type: only the rows whose name or class (or a class's package) contains it are shown, with what's inside them and the rows they're inside, which are held open. The part of a name or class that matches is highlighted. Each pane has its own filter, shown in its title; the object tree's stays on when another package is opened. `f` again edits it; Enter keeps it, Esc clears it, Backspace removes a letter. |
+| `A` | Expand everything in the focused list or tree. |
+| `s` | Sort the focused list or tree: natural (as the data has it: packages as they're found, objects in the export table's order, classes in the index's), alphabetical, or by size, largest first (skipped where nothing has a size). Each pane has its own, shown with the key in its bottom border; the object tree's stays when another package is opened. |
 | `[` `]` | The details' tabs. |
 | `t` | Properties as T3D, or as a table. |
 | `a` | Show editable, set or all properties. |

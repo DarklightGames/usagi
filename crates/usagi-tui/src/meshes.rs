@@ -23,7 +23,7 @@ use crate::details::{Action, Details};
 use crate::fold::{Build, FoldList, Row};
 use crate::model::Filter;
 use crate::polys::{direction, position};
-use crate::ui::{DIM, HEADING, SELECTED};
+use crate::ui::{DIM, SELECTED};
 
 /// A tab of a [`Tabbed`] view.
 enum Tab {
@@ -35,7 +35,7 @@ enum Tab {
 /// Native data shown as tabs, the last of which is the object's
 /// properties.
 pub struct Tabbed {
-    title: String,
+    pub title: String,
     about: String,
     tabs: Vec<(&'static str, Tab)>,
     tab: usize,
@@ -92,16 +92,13 @@ impl Tabbed {
 
     pub fn draw(&mut self, frame: &mut Frame, area: Rect) {
         let [header, tabs, body] = Layout::vertical([
-            Constraint::Length(2),
+            Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Fill(1),
         ])
         .areas(area);
         frame.render_widget(
-            Paragraph::new(vec![
-                Line::styled(self.title.clone(), HEADING),
-                Line::styled(self.about.clone(), DIM),
-            ]),
+            Paragraph::new(Line::styled(self.about.clone(), DIM)),
             header,
         );
         let titles: Vec<&str> = self.tabs.iter().map(|(title, _)| *title).collect();
