@@ -3,10 +3,11 @@
 //! T3D), and a package's summary and tables.
 
 use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
 
 use usagi_runtime::text::{self, Flags};
-use usagi_runtime::usagi_pkg::{ObjectRef, Package, Scope};
-use usagi_runtime::{ClassSource, Type, Value, Values};
+use usagi_runtime::usagi_pkg::{ObjectRef, Package, Property as Tag, Reading, Scope, StructRef};
+use usagi_runtime::{ClassSource, Layout, Property, Type, Value, Values};
 
 use crate::data::{Data, class_path};
 
@@ -115,7 +116,21 @@ pub struct Properties {
     /// As T3D: an object's `Begin Object` block, a class's
     /// `defaultproperties`.
     pub t3d: Vec<String>,
+    /// Its tags that no declaration reads, if it has any.
+    pub stored: Option<Stored>,
 }
+
+/// Tags no declaration reads, with their values worked out from the tags
+/// alone ([`usagi_runtime::tag_values`]).
+#[derive(Debug, Clone)]
+pub struct Stored {
+    pub values: Values,
+    /// Why each property's tags aren't read, by property.
+    pub why: Vec<String>,
+}
+
+/// The heading the stored tags are under.
+pub const STORED: &str = "(stored, not read)";
 
 impl Properties {
     /// The table's lines: properties grouped by category, categories and
@@ -146,49 +161,7 @@ impl Properties {
             if !shown {
                 continue;
             }
-            let value = |index: usize| self.values.get(i, index).expect("in the layout");
-            let mut rows = Vec::new();
-            if property.array_dim == 1 {
-                push_value(
-                    &mut rows,
-                    open,
-                    (i, Vec::new()),
-                    0,
-                    property.text_name().to_string(),
-                    &property.ty,
-                    value(0),
-                    Some(layer(0)),
-                );
-            } else {
-                // A static array: a row of its own, each element under it.
-                let path = (i, Vec::new());
-                let is_open = open.contains(&path);
-                rows.push(Row {
-                    path: path.clone(),
-                    depth: 0,
-                    name: property.text_name().to_string(),
-                    text: count(property.array_dim),
-                    layer: Some(if own { Layer::Own } else { self.base }),
-                    ty: None,
-                    value: None,
-                    parts: true,
-                    open: is_open,
-                });
-                if is_open {
-                    for index in 0..property.array_dim {
-                        push_value(
-                            &mut rows,
-                            open,
-                            (i, vec![index]),
-                            1,
-                            format!("[{}]", index),
-                            &property.ty,
-                            value(index),
-                            Some(layer(index)),
-                        );
-                    }
-                }
-            }
+            let rows = property_rows(open, i, property, &self.values, i, &layer, self.base);
             let label = category.clone().unwrap_or_else(|| "(none)".to_string());
             let key = (category.is_none(), label.to_lowercase());
             groups
@@ -203,8 +176,103 @@ impl Properties {
             lines.push(Line::Category(label));
             lines.extend(properties.into_iter().flatten().map(Line::Row));
         }
+        // The tags nothing reads, whatever the filter: they're all its own.
+        if let Some(stored) = &self.stored {
+            lines.push(Line::Category(STORED.to_string()));
+            let offset = layout.properties().len();
+            for (j, property) in stored.values.layout().properties().iter().enumerate() {
+                let rows = property_rows(
+                    open,
+                    offset + j,
+                    property,
+                    &stored.values,
+                    j,
+                    &|_| Layer::Own,
+                    Layer::Own,
+                );
+                lines.extend(rows.into_iter().map(Line::Row));
+            }
+        }
         lines
     }
+
+    /// The property a row's path starts with, and if it's a stored one,
+    /// why its tags aren't read.
+    pub fn property(&self, index: usize) -> (&Property, Option<&str>) {
+        let declared = self.values.layout().properties();
+        match declared.get(index) {
+            Some(property) => (property, None),
+            None => {
+                let stored = self.stored.as_ref().expect("a row's property");
+                let j = index - declared.len();
+                (
+                    &stored.values.layout().properties()[j],
+                    Some(stored.why[j].as_str()),
+                )
+            }
+        }
+    }
+}
+
+/// The rows of a property: its value's, or a static array's own row and
+/// its elements'. `path` is the rows' property index, `i` the property's
+/// in `values`; `layer` says where each element's value comes from, and
+/// `base` where the rest's do.
+#[allow(clippy::too_many_arguments)]
+fn property_rows(
+    open: &HashSet<Path>,
+    path: usize,
+    property: &Property,
+    values: &Values,
+    i: usize,
+    layer: &dyn Fn(usize) -> Layer,
+    base: Layer,
+) -> Vec<Row> {
+    let value = |index: usize| values.get(i, index).expect("in the layout");
+    let mut rows = Vec::new();
+    if property.array_dim == 1 {
+        push_value(
+            &mut rows,
+            open,
+            (path, Vec::new()),
+            0,
+            property.text_name().to_string(),
+            &property.ty,
+            value(0),
+            Some(layer(0)),
+        );
+    } else {
+        // A static array: a row of its own, each element under it.
+        let own = (0..property.array_dim).any(|index| layer(index) == Layer::Own);
+        let row_path = (path, Vec::new());
+        let is_open = open.contains(&row_path);
+        rows.push(Row {
+            path: row_path,
+            depth: 0,
+            name: property.text_name().to_string(),
+            text: count(property.array_dim),
+            layer: Some(if own { Layer::Own } else { base }),
+            ty: None,
+            value: None,
+            parts: true,
+            open: is_open,
+        });
+        if is_open {
+            for index in 0..property.array_dim {
+                push_value(
+                    &mut rows,
+                    open,
+                    (path, vec![index]),
+                    1,
+                    format!("[{}]", index),
+                    &property.ty,
+                    value(index),
+                    Some(layer(index)),
+                );
+            }
+        }
+    }
+    rows
 }
 
 /// How many elements an array has, as its row says.
@@ -386,10 +454,12 @@ pub fn class_properties(data: &Data, class: &Scope) -> Result<Properties, String
         base: Layer::Inherited,
         hidden: info.hidden_categories,
         t3d,
+        stored: None,
     })
 }
 
-/// An object's properties: its class's defaults, with its own tags.
+/// An object's properties: its class's defaults, with its own tags; and
+/// the tags no declaration reads, as they're stored.
 pub fn object_properties(data: &Data, object: &Scope) -> Result<Properties, String> {
     let package = &object.package;
     let export = &package.exports()[object.export];
@@ -398,50 +468,127 @@ pub fn object_properties(data: &Data, object: &Scope) -> Result<Properties, Stri
     }
     let title = package.reference(ObjectRef::Export(object.export));
     let class_name = class_path(package, object.export);
-    let class = data
+    let tags: Vec<Tag> = data
         .packages()
-        .resolve(package, export.class)
-        .ok_or_else(|| {
-            // `Core`'s intrinsic classes (`Package`, `IntProperty`, `Function`,
-            // ...) are declared in C++ alone.
-            if class_name.starts_with("Core.") {
-                format!(
-                    "its class, {}, is built into the engine: it has no properties",
-                    class_name
-                )
-            } else {
-                format!("its class, {}, can't be found", class_name)
-            }
-        })?;
-    let defaults = data.defaults.of(&class).ok_or_else(|| {
+        .properties(package, object.export)
+        .and_then(|tags| tags.collect::<Result<Vec<_>, _>>())
+        .map_err(|e| format!("{}'s properties can't be read: {}", title, e))?;
+    // Its class's defaults and the categories it hides, or why they can't
+    // be known.
+    let mut about = vec![format!("class {}", class_name)];
+    let unknown_defaults = || {
         format!(
             "the defaults of its class, {}, can't be worked out",
             class_name
         )
-    })?;
-    let mut values = Values::clone(&defaults);
-    data.classes
-        .apply(object, &mut values)
-        .ok_or_else(|| format!("{}'s properties can't be read", title))?;
-    let own = own_tags(package, object.export, &values);
-    let hidden = data
-        .classes
-        .class_info(&class)
-        .map(|info| info.hidden_categories)
-        .unwrap_or_default();
-    let mut about = vec![format!("class {}", class_name)];
+    };
+    let known = match data.packages().class_of(package, object.export) {
+        Some(StructRef::Script(class)) => data
+            .defaults
+            .of(&class)
+            .map(|defaults| {
+                let hidden = data
+                    .classes
+                    .class_info(&class)
+                    .map(|info| info.hidden_categories)
+                    .unwrap_or_default();
+                (defaults, hidden)
+            })
+            .ok_or_else(unknown_defaults),
+        Some(StructRef::Native(native)) => {
+            about[0].push_str(" (declared in C++)");
+            data.classes
+                .native_defaults(&data.defaults, package, &native)
+                .map(|defaults| {
+                    let hidden = native.hide_categories.iter().map(|c| c.to_string());
+                    (defaults, hidden.collect())
+                })
+                .ok_or_else(unknown_defaults)
+        }
+        // `Core`'s intrinsic classes (`Package`, `IntProperty`, `Function`,
+        // ...) are declared in C++ alone, with no properties.
+        None if class_name.starts_with("Core.") => Err(format!(
+            "its class, {}, is built into the engine: it has no properties",
+            class_name
+        )),
+        None => Err(format!("its class, {}, can't be found", class_name)),
+    };
     let flags = export.flags.names();
     if !flags.is_empty() {
         about.push(flags.join(" "));
     }
-    let name = package.name(export.object_name);
     let short_class = class_name.rsplit('.').next().unwrap_or_default();
+    let (values, defaults, hidden, unread) = match known {
+        Ok((defaults, hidden)) => {
+            let mut values = Values::clone(&defaults);
+            data.classes
+                .apply(object, &mut values)
+                .ok_or_else(|| format!("{}'s properties can't be read", title))?;
+            let unread: Vec<(Tag, &str)> = tags
+                .iter()
+                .filter(|tag| tag.reading != Reading::Declared)
+                .map(|tag| {
+                    let why = match (tag.reading, values.layout().find(&tag.name)) {
+                        (Reading::Skipped, Some(_)) => {
+                            "the engine skips this tag: it doesn't fit the property's declaration"
+                        }
+                        (Reading::Skipped, None) => {
+                            "the engine skips this tag: its class declares no such property"
+                        }
+                        _ => "this tag's declaration can't be read",
+                    };
+                    (tag.clone(), why)
+                })
+                .collect();
+            (values, Some(defaults), hidden, unread)
+        }
+        Err(why) => {
+            about.push(why);
+            about.extend(declaration(data, object));
+            let empty = Arc::new(Layout::new(short_class, Vec::new()));
+            let unread = tags
+                .iter()
+                .map(|tag| (tag.clone(), "its class's declarations aren't known"))
+                .collect();
+            (Values::zero(empty), None, Vec::new(), unread)
+        }
+    };
+    let own = tags
+        .iter()
+        .filter(|tag| tag.reading == Reading::Declared)
+        .filter_map(|tag| Some((values.layout().find(&tag.name)?, tag.array_index as usize)))
+        .collect();
+    let stored = (!unread.is_empty()).then(|| {
+        let tags: Vec<Tag> = unread.iter().map(|(tag, _)| tag.clone()).collect();
+        let values = usagi_runtime::tag_values("", package, &tags);
+        let why = values
+            .layout()
+            .properties()
+            .iter()
+            .map(|property| {
+                let (_, why) = unread
+                    .iter()
+                    .find(|(tag, _)| tag.name.eq_ignore_ascii_case(&property.name))
+                    .expect("a property for each tag");
+                why.to_string()
+            })
+            .collect();
+        Stored { values, why }
+    });
+    let name = package.name(export.object_name);
     let mut t3d = vec![format!("Begin Object Class={} Name={}", short_class, name)];
     t3d.extend(
-        text::export_properties(&values, Some(&defaults))
+        text::export_properties(&values, defaults.as_deref())
             .into_iter()
             .map(|line| format!("    {}", line)),
     );
+    if let Some(stored) = &stored {
+        t3d.extend(
+            text::export_properties(&stored.values, None)
+                .into_iter()
+                .map(|line| format!("    // not read: {}", line)),
+        );
+    }
     t3d.push("End Object".to_string());
     Ok(Properties {
         title,
@@ -451,21 +598,8 @@ pub fn object_properties(data: &Data, object: &Scope) -> Result<Properties, Stri
         base: Layer::Default,
         hidden,
         t3d,
+        stored,
     })
-}
-
-/// The elements an export's tags set.
-fn own_tags(package: &Package, export: usize, values: &Values) -> HashSet<(usize, usize)> {
-    let Ok(properties) = package.properties(export) else {
-        return HashSet::new();
-    };
-    properties
-        .flatten()
-        .filter_map(|tag| {
-            let property = values.layout().find(&tag.name)?;
-            Some((property, tag.array_index as usize))
-        })
-        .collect()
 }
 
 /// `CPF_` flags' names (`EPropertyFlags`, `Core/Inc/UnObjBas.h`).
@@ -514,11 +648,28 @@ pub fn property_flags(flags: u32) -> String {
     flags_text(&names, 0)
 }
 
-/// What's known of an object whose properties can't be worked out, which
-/// is often a declaration whose class is only in C++ (`IntProperty`,
-/// `Function`, `State`, ...): a property's declaration, and the object's
-/// tags as they're stored.
+/// What's known of an object whose properties can't be read: what
+/// [`declaration`] knows, and its tags as far as they can be read.
 pub fn fallback(data: &Data, object: &Scope) -> Vec<String> {
+    let package = &object.package;
+    let mut lines = declaration(data, object);
+    if let Ok(tags) = package.properties(object.export) {
+        let tags: Vec<String> = tags
+            .flatten()
+            .map(|tag| format!("    {}={}", tag.t3d_name(), package.t3d_value(&tag.value)))
+            .collect();
+        if !tags.is_empty() {
+            lines.push("tags, as stored:".to_string());
+            lines.extend(tags);
+        }
+    }
+    lines
+}
+
+/// What's known of an object whose class's properties aren't, which is
+/// often a declaration whose class is only in C++ (`IntProperty`,
+/// `Function`, `State`, ...): a group's size, or a property's declaration.
+pub fn declaration(data: &Data, object: &Scope) -> Vec<String> {
     let package = &object.package;
     let export = &package.exports()[object.export];
     let mut lines = Vec::new();
@@ -559,16 +710,6 @@ pub fn fallback(data: &Data, object: &Scope) -> Vec<String> {
             if let Some(comment) = &property.comment {
                 lines.push(format!("comment   {}", comment));
             }
-        }
-    }
-    if let Ok(tags) = package.properties(object.export) {
-        let tags: Vec<String> = tags
-            .flatten()
-            .map(|tag| format!("    {}={}", tag.t3d_name(), package.t3d_value(&tag.value)))
-            .collect();
-        if !tags.is_empty() {
-            lines.push("tags, as stored:".to_string());
-            lines.extend(tags);
         }
     }
     lines
@@ -731,6 +872,7 @@ mod tests {
             base: Layer::Default,
             hidden: vec!["hidden".into()],
             t3d: Vec::new(),
+            stored: None,
         }
     }
 
@@ -810,6 +952,33 @@ mod tests {
         assert_eq!(Filter::All.label(), "all");
     }
 
+    #[test]
+    fn stored_tags_come_last_whatever_the_filter() {
+        let mut properties = sample();
+        let layout = Arc::new(Layout::new("", vec![property("Odd", 2, false, None)]));
+        let mut values = Values::zero(layout);
+        values.set(0, 1, Value::Int(4));
+        properties.stored = Some(Stored {
+            values,
+            why: vec!["because".into()],
+        });
+        for filter in [Filter::Editable, Filter::Set, Filter::All] {
+            let lines = shown(&properties.lines(filter, &closed()));
+            assert_eq!(
+                lines[lines.len() - 2..],
+                [format!("[{}]", STORED), "+Odd=(2 elements) own".into()]
+            );
+        }
+        // Its elements, and which property a row is.
+        let open: HashSet<Path> = [(5, Vec::new())].into();
+        let lines = shown(&properties.lines(Filter::All, &open));
+        assert_eq!(lines[lines.len() - 2..], ["  [0]=0 own", "  [1]=4 own"]);
+        assert_eq!(properties.property(0).0.name, "Zed");
+        assert_eq!(properties.property(0).1, None);
+        let (odd, why) = properties.property(5);
+        assert_eq!((odd.name.as_str(), why), ("Odd", Some("because")));
+    }
+
     /// `Points`, an array of `Point { int X; int Pair[2]; }`, and `Where`,
     /// a lone `Point`, and `Empty`, an array with nothing in it.
     fn nested() -> Properties {
@@ -850,6 +1019,7 @@ mod tests {
             base: Layer::Default,
             hidden: Vec::new(),
             t3d: Vec::new(),
+            stored: None,
         }
     }
 

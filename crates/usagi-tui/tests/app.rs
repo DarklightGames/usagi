@@ -181,6 +181,8 @@ fn game(root: &Path) {
     materials.extend(element.clone());
     materials.extend(element);
     let mut tags = b.simple("Materials", ARRAY, &materials);
+    // A tag no class declares, which the engine skips.
+    tags.extend(b.simple("Stray", INT, &ints(&[5])));
     tags.push(0);
     let section = |first: u16, triangles: u16| StaticMeshSection {
         first_index: first,
@@ -296,6 +298,12 @@ fn game(root: &Path) {
         ..VertMesh::default()
     };
     b.set_data(vert, [vec![0], b.saved(vert_data)].concat());
+    // An object of a class that's nowhere, with a tag.
+    let mystery_class = b.import("Engine", "Class", engine, "Mystery");
+    let mystery = b.export(mystery_class, 0, "Puzzle");
+    let mut puzzle = b.simple("Size", INT, &ints(&[3]));
+    puzzle.push(0);
+    b.set_data(mystery, puzzle);
     // A terrain sector, lit by `Lamp`.
     let sector_class = b.import("Engine", "Class", engine, "TerrainSector");
     let sector = b.export(sector_class, 0, "TerrainSector3");
@@ -523,7 +531,7 @@ fn browsing_a_package() {
         .press(KeyCode::Down)
         .press(KeyCode::Enter);
     let screen = run.screen();
-    assert!(screen.contains("Engine (22 objects)"), "{}", screen);
+    assert!(screen.contains("Engine (23 objects)"), "{}", screen);
     assert!(screen.contains("Package'Engine'"));
     assert!(screen.contains("Light  Class"));
     // An object: its class's defaults, and its own values.
@@ -662,7 +670,7 @@ fn filtering_each_pane_on_its_own() {
         .press(KeyCode::Enter);
     let screen = run.screen();
     assert!(
-        screen.contains("Engine (22 objects) [filter: material]"),
+        screen.contains("Engine (23 objects) [filter: material]"),
         "{}",
         screen
     );
@@ -1126,4 +1134,70 @@ fn tabs_stay_as_they_were_left() {
     // Each tab of the screen keeps its own: a class's tabs in Classes.
     run.press(KeyCode::Char('2')).find("Light");
     assert!(run.shows("showing editable properties"));
+}
+
+#[test]
+fn a_native_class_s_properties() {
+    let mut run = Run::new();
+    run.press(KeyCode::Down)
+        .press(KeyCode::Down)
+        .press(KeyCode::Enter)
+        .find("Crate")
+        .press(KeyCode::Tab)
+        .press(KeyCode::Char(']'))
+        .press(KeyCode::Char(']'))
+        .press(KeyCode::Char(']'));
+    let screen = run.screen();
+    assert!(
+        screen.contains("class Engine.StaticMesh (declared in C++)"),
+        "{}",
+        screen
+    );
+    // Its declarations from C++, its defaults from its constructor, and
+    // its tags on top.
+    let row = |screen: &str, name: &str| {
+        screen
+            .lines()
+            .find(|l| l.contains(name))
+            .unwrap_or_else(|| panic!("{} in {}", name, screen))
+            .to_string()
+    };
+    let box_collision = row(&screen, "UseSimpleBoxColl");
+    assert!(
+        box_collision.contains("True") && box_collision.contains("default"),
+        "{}",
+        box_collision
+    );
+    let materials = row(&screen, "Materials");
+    assert!(
+        materials.contains("(2 elements)") && materials.contains("own"),
+        "{}",
+        materials
+    );
+    // The tag nothing declares, under its own heading, and why.
+    assert!(screen.contains("(stored, not read)"), "{}", screen);
+    let stray = row(&screen, "Stray");
+    assert!(stray.contains('5') && stray.contains("own"), "{}", stray);
+    run.find("Stray");
+    assert!(run.shows("its class declares no such property"));
+    run.find("Materials");
+    assert!(run.shows("declared by Engine.StaticMesh"));
+}
+
+#[test]
+fn an_object_whose_class_is_nowhere() {
+    let mut run = Run::new();
+    run.press(KeyCode::Down)
+        .press(KeyCode::Down)
+        .press(KeyCode::Enter)
+        .find("Puzzle");
+    let screen = run.screen();
+    assert!(
+        screen.contains("its class, Engine.Mystery, can't be found"),
+        "{}",
+        screen
+    );
+    assert!(screen.contains("(stored, not read)"), "{}", screen);
+    let size = screen.lines().find(|l| l.contains("Size")).unwrap();
+    assert!(size.contains('3') && size.contains("own"), "{}", size);
 }

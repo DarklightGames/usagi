@@ -1,0 +1,118 @@
+//! Classes and structs the engine declares in C++ alone: no package exports
+//! them, so a package's imports of them don't resolve, and their properties'
+//! declarations are made by the class's `StaticConstructor` when the engine
+//! starts. Without them, those properties' tags can't be read as the engine
+//! reads them.
+//!
+//! To add one, add it to [`NATIVE_CLASSES`], transcribed from its
+//! `StaticConstructor` and its `DECLARE_CLASS` (for the class it extends),
+//! citing where they are in the engine's source.
+
+use std::sync::{Arc, LazyLock};
+
+use crate::packages::{CPF_EDIT, CPF_EDIT_CONST_ARRAY, Decl, StructRef, Type};
+use crate::properties::Value;
+
+/// A class or struct declared in C++.
+#[derive(Debug, PartialEq)]
+pub struct NativeStruct {
+    /// `Engine.StaticMesh`; a struct's is its class's and its own
+    /// (`Engine.StaticMesh.StaticMeshMaterial`).
+    pub path: &'static str,
+    /// The class it extends, `Package.Class`; `None` for a struct.
+    pub superclass: Option<&'static str>,
+    /// Its own properties, in the order the engine goes through them (the
+    /// reverse of their declarations': `UStruct::AddCppProperty` adds each
+    /// to the front).
+    pub properties: Vec<Arc<Decl>>,
+    /// The defaults its `StaticConstructor` sets that aren't zero.
+    pub defaults: Vec<(&'static str, Value)>,
+    /// Its `HideCategories`.
+    pub hide_categories: &'static [&'static str],
+}
+
+impl NativeStruct {
+    /// Its name, the last part of its path.
+    pub fn name(&self) -> &'static str {
+        self.path.rsplit('.').next().expect("split gives one")
+    }
+}
+
+/// A property declared with `CPP_PROPERTY` and no category, as they all are.
+fn property(name: &str, flags: u32, ty: Type) -> Arc<Decl> {
+    Arc::new(Decl {
+        name: name.to_string(),
+        array_dim: 1,
+        flags,
+        category: "None".to_string(),
+        comment: None,
+        ty,
+    })
+}
+
+/// Every class declared in C++ alone that has properties, and the classes
+/// they extend.
+pub static NATIVE_CLASSES: LazyLock<Vec<Arc<NativeStruct>>> = LazyLock::new(|| {
+    // `UStaticMesh::StaticConstructor` (`Engine/Src/UnStaticMesh.cpp`).
+    let material = Arc::new(NativeStruct {
+        path: "Engine.StaticMesh.StaticMeshMaterial",
+        superclass: None,
+        properties: vec![
+            property("EnableCollision", CPF_EDIT, Type::Bool),
+            property(
+                "Material",
+                CPF_EDIT,
+                Type::Object {
+                    class: Some("Engine.Material".to_string()),
+                    meta_class: None,
+                },
+            ),
+        ],
+        defaults: Vec::new(),
+        hide_categories: &[],
+    });
+    let static_mesh = NativeStruct {
+        path: "Engine.StaticMesh",
+        // `DECLARE_CLASS(UStaticMesh,UPrimitive,...)`
+        // (`Engine/Inc/UnStaticMesh.h`).
+        superclass: Some("Engine.Primitive"),
+        properties: vec![
+            property(
+                "Materials",
+                CPF_EDIT | CPF_EDIT_CONST_ARRAY,
+                Type::Array(Box::new(Type::Struct(
+                    "StaticMeshMaterial".to_string(),
+                    Some(StructRef::Native(material)),
+                ))),
+            ),
+            property("UseVertexColor", CPF_EDIT, Type::Bool),
+            property("UseSimpleKarmaCollision", CPF_EDIT, Type::Bool),
+            property("UseSimpleBoxCollision", CPF_EDIT, Type::Bool),
+            property("UseSimpleLineCollision", CPF_EDIT, Type::Bool),
+        ],
+        defaults: vec![
+            ("UseSimpleBoxCollision", Value::Bool(true)),
+            ("UseSimpleKarmaCollision", Value::Bool(true)),
+        ],
+        hide_categories: &["Object"],
+    };
+    // `DECLARE_CLASS(UPrimitive,UObject,0,Engine)` (`Engine/Inc/UnPrim.h`):
+    // no properties of its own.
+    let primitive = NativeStruct {
+        path: "Engine.Primitive",
+        superclass: Some("Core.Object"),
+        properties: Vec::new(),
+        defaults: Vec::new(),
+        hide_categories: &[],
+    };
+    vec![Arc::new(static_mesh), Arc::new(primitive)]
+});
+
+/// The class declared in C++ alone at `path` (`Engine.StaticMesh`, in any
+/// case).
+pub fn native_class(path: &str) -> Option<Arc<NativeStruct>> {
+    NATIVE_CLASSES
+        .iter()
+        .find(|class| class.path.eq_ignore_ascii_case(path))
+        .cloned()
+}

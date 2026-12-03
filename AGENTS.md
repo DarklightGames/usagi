@@ -148,6 +148,7 @@ document, update the document in the same change.
 | `src/mesh.rs` | Skeletal meshes' and animations' native data (`SkeletalMesh` with its `LodMesh` and `Primitive`, `MeshAnimation`). |
 | `src/media.rs` | Textures', palettes', sounds' and sound groups' native data (`Texture`, `Mipmap`, `TextureFormat`, `Palette`, `Sound`, `SoundGroup`). |
 | `src/diff.rs` | Comparing two versions of a package (`diff`), for `pkg diff`. |
+| `src/native.rs` | Classes the engine declares in C++ alone (`NATIVE_CLASSES`: `StaticMesh` and its superclass), with their properties, structs and defaults, which `Packages` uses for a class no package exports (`StructRef::Native`). Add one with an entry, citing its `StaticConstructor`. |
 | `src/volatile.rs` | Properties whose saved value the engine never uses (`VOLATILE_PROPERTIES`), which `pkg diff` shows only with `--all`. Add one with a row in its table, citing where in the engine's source the value is worked out. |
 | `src/packages.rs` | `Packages`: finding packages by a game's `Paths`, resolving imports, and finding properties' declarations. |
 | `src/pattern.rs` | Object references and globs (`ObjectPattern`), and finding the objects they match. |
@@ -193,9 +194,10 @@ and on nothing else of ours; `usagi-core` depends on it.
 | `src/types.rs` | Properties' types and the layouts of classes and structs (`Type`, `Property`, `Layout`), with each property's category, comment and declaring class. |
 | `src/value.rs` | Values (`Value`, `Values`), compared as the engine compares them. |
 | `src/defaults.rs` | `ClassSource`, `ClassLibrary` and `Defaults`. |
-| `src/compiled.rs` | `CompiledClasses`: a set of packages as a `ClassSource`, with classes' layouts from their declarations and their own defaults from their tagged properties. |
+| `src/compiled.rs` | `CompiledClasses`: a set of packages as a `ClassSource`, with classes' layouts from their declarations and their own defaults from their tagged properties, and those of classes declared in C++ (`native_layout`, `native_defaults`). |
 | `src/class.rs` | `ClassInfo` (a class's flags, config name, hidden categories, ...) and `ClassIndex` (every class in some packages, and its subclasses). |
 | `src/text.rs`, `src/import.rs` | Values as text and from text. |
+| `src/tags.rs` | Values from tags alone (`tag_values`), for tags no declaration reads. |
 | `src/localization.rs` | `.int` files and an object's localized properties. |
 | `src/dumpint.rs` | A package's localization file, as DumpInt exports it (`dump_int`): which objects, and their values. |
 | `src/ini.rs` | UE2 `.ini` files (`Ini`), and how a mod's `Default.ini` changes the game's (`apply`, `sync_arrays`). |

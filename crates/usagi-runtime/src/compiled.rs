@@ -12,11 +12,12 @@ use std::sync::{Arc, RwLock};
 
 use usagi_pkg::Enum as EnumData;
 use usagi_pkg::{
-    Decl, ObjectRef, Package, Packages, PropertyType, Reading, Scope, Type as DeclType,
+    Decl, NativeStruct, ObjectRef, Package, Packages, PropertyType, Reading, Scope, StructRef,
+    Type as DeclType,
 };
 
 use crate::defaults::MAX_CHAIN;
-use crate::{ClassSource, Enum, Layout, ObjectPath, Property, Type, Value, Values};
+use crate::{ClassSource, Defaults, Enum, Layout, ObjectPath, Property, Type, Value, Values};
 
 /// Classes and structs read from a set of packages, with their layouts and
 /// enums worked out once and kept.
@@ -27,6 +28,8 @@ pub struct CompiledClasses {
     layouts: RwLock<HashMap<(String, usize), Option<Arc<Layout>>>>,
     /// Enums' values, by package (lowercase) and export.
     enums: RwLock<HashMap<(String, usize), Option<Arc<Enum>>>>,
+    /// Layouts of classes and structs declared in C++, by path.
+    natives: RwLock<HashMap<&'static str, Option<Arc<Layout>>>>,
 }
 
 impl ClassSource for CompiledClasses {
@@ -56,6 +59,7 @@ impl CompiledClasses {
             packages,
             layouts: RwLock::default(),
             enums: RwLock::default(),
+            natives: RwLock::default(),
         }
     }
 
@@ -81,6 +85,66 @@ impl CompiledClasses {
             .expect("lock")
             .insert(key, layout.clone());
         layout
+    }
+
+    /// The layout of a class or struct the engine declares in C++ (see
+    /// [`usagi_pkg::NATIVE_CLASSES`]): its own properties, then its
+    /// superclasses'. `None` if one of them can't be found or read.
+    pub fn native_layout(&self, native: &NativeStruct) -> Option<Arc<Layout>> {
+        if let Some(layout) = self.natives.read().expect("lock").get(native.path) {
+            return layout.clone();
+        }
+        let layout = self.read_native_layout(native).map(Arc::new);
+        self.natives
+            .write()
+            .expect("lock")
+            .insert(native.path, layout.clone());
+        layout
+    }
+
+    fn read_native_layout(&self, native: &NativeStruct) -> Option<Layout> {
+        let mut properties: Vec<Property> = native
+            .properties
+            .iter()
+            .map(|decl| self.property(decl, native.path, 0))
+            .collect();
+        // The table's classes don't loop.
+        if let Some(parent) = native.superclass {
+            let parent = match self.packages.find_class(parent)? {
+                StructRef::Script(scope) => self.class_layout(&scope, 0)?,
+                StructRef::Native(parent) => self.native_layout(&parent)?,
+            };
+            properties.extend(parent.properties().iter().cloned());
+        }
+        Some(Layout::new(native.name(), properties))
+    }
+
+    /// The defaults of a class the engine declares in C++: its
+    /// superclass's, with those its `StaticConstructor` sets. `package` is
+    /// where the values' objects are. `None` if they can't be known.
+    pub fn native_defaults<S: ClassSource<Class = Scope>>(
+        &self,
+        defaults: &Defaults<S>,
+        package: &Package,
+        native: &NativeStruct,
+    ) -> Option<Arc<Values>> {
+        let layout = self.native_layout(native)?;
+        let parent = native.superclass.expect("a class extends another");
+        let parent = match self
+            .packages
+            .find_class(parent)
+            .expect("its layout was found")
+        {
+            StructRef::Script(scope) => defaults.of(&scope)?,
+            StructRef::Native(parent) => self.native_defaults(defaults, package, &parent)?,
+        };
+        let mut values = Values::inherit(Arc::clone(&layout), &parent);
+        for (name, value) in &native.defaults {
+            let i = layout.find(name).expect("a default is of a property");
+            let ty = &layout.properties()[i].ty;
+            values.set(i, 0, self.object_value(package, ty, value));
+        }
+        Some(Arc::new(values))
     }
 
     fn read_layout(&self, scope: &Scope, depth: usize) -> Option<Layout> {
@@ -135,10 +199,16 @@ impl CompiledClasses {
             DeclType::Pointer => Type::Pointer,
             DeclType::Map => Type::Map,
             DeclType::Array(inner) => Type::Array(Box::new(self.object_type(inner, depth))),
-            DeclType::Struct(_, Some(scope)) => match self.class_layout(scope, depth + 1) {
-                Some(layout) => Type::Struct(layout),
-                None => Type::Unknown,
-            },
+            DeclType::Struct(_, Some(StructRef::Script(scope))) => {
+                match self.class_layout(scope, depth + 1) {
+                    Some(layout) => Type::Struct(layout),
+                    None => Type::Unknown,
+                }
+            }
+            DeclType::Struct(_, Some(StructRef::Native(native))) => Type::Struct(
+                self.native_layout(native)
+                    .expect("a struct declared in C++ extends nothing"),
+            ),
             DeclType::Struct(_, None) | DeclType::FixedArray(..) | DeclType::Unknown => {
                 Type::Unknown
             }
@@ -309,7 +379,7 @@ fn struct_of(layout: &Arc<Layout>, members: &[(&str, Value)]) -> Value {
 }
 
 /// An object reference in a package, by its class and path.
-fn object_path(package: &Package, object: ObjectRef) -> Option<ObjectPath> {
+pub(crate) fn object_path(package: &Package, object: ObjectRef) -> Option<ObjectPath> {
     package
         .object_class_name(object)
         .zip(package.full_path(object))

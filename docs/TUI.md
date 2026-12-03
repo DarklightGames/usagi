@@ -88,10 +88,21 @@ categories), **set** (its own tags only) and **all**. `t` shows the object
 as T3D instead (`Begin Object` with what differs from its class, or a
 class's `defaultproperties`).
 
-An object whose class is built into the engine, with no properties in a
-package (`Core.Package` for a group, `IntProperty`, `Function`, ...), shows
-what's known of it instead: a group's object count; a property's type,
-flags, category and comment; and its tags as they're stored.
+An object whose class is declared in C++ (`Engine.StaticMesh`; see
+[PACKAGE_FORMAT.md](PACKAGE_FORMAT.md#classes-declared-in-c)) has its
+properties from usagi's table of them, as any other's: `class
+Engine.StaticMesh (declared in C++)`.
+
+Tags no declaration reads come last, under **(stored, not read)**, in every
+filter: those the engine skips (no such property, or a tag that doesn't
+fit its declaration), and all of an object's whose class can't be found.
+Their types are worked out from the tags (`usagi_runtime::tag_values`), so
+they open and follow references as the others do, and under the table
+says why each isn't read. T3D lists them as `// not read:` comments. An
+object whose class is built into the engine, with no properties in a
+package (`Core.Package` for a group, `IntProperty`, `Function`, ...), also
+shows what's known of it: a group's object count, or a property's type,
+flags, category and comment.
 
 ### Text
 

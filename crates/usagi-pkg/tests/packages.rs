@@ -12,7 +12,7 @@ use usagi_pkg::archive::{FString, NameRef};
 const CPF_COMMENT_STRING: u32 = 0x0200_0000;
 use usagi_pkg::{
     Decl, Enum, Field, Lookup, ObjectRef, Package, Packages, Property, PropertyDecl, PropertyKind,
-    Scope, SearchPath, Type, Value,
+    Scope, SearchPath, StructRef, Type, Value,
 };
 
 /// How many levels of `struct Deep { var Deep Inner; }` the test nests.
@@ -720,7 +720,10 @@ fn finding_declarations() {
     assert_eq!(ty("Fixed"), Type::FixedArray(Box::new(Type::Int), 2));
     assert_eq!(
         ty("Pos"),
-        Type::Struct("Point".to_string(), Some(scope(&base, "Point")))
+        Type::Struct(
+            "Point".to_string(),
+            Some(StructRef::Script(scope(&base, "Point")))
+        )
     );
     assert_eq!(ty("Where"), Type::Struct("Vector".to_string(), None));
     assert_eq!(ty("Broken"), Type::Array(Box::new(Type::Unknown)));

@@ -755,40 +755,46 @@ struct SectionMaterial {
     collides: Option<bool>,
 }
 
-/// A static mesh's materials, by section, from its `Materials` tag: an
-/// array of structs, each with a `Material` and `EnableCollision`. The
-/// engine declares these properties in C++ (`UStaticMesh::StaticConstructor`),
-/// so they're in no package; their tags are read as they're stored.
-fn static_mesh_materials(scope: &Scope) -> Vec<SectionMaterial> {
-    use usagi_runtime::usagi_pkg::Value;
+/// A static mesh's materials, by section, from its `Materials`: an array
+/// of structs, each with a `Material` and `EnableCollision`, read by their
+/// declarations (made in C++, by `UStaticMesh::StaticConstructor`). A
+/// member that isn't stored is zero: no material, and no collision.
+fn static_mesh_materials(data: &Data, scope: &Scope) -> Vec<SectionMaterial> {
+    use usagi_runtime::usagi_pkg::{Reading, Value};
     let package = &scope.package;
-    let Ok(tags) = package.properties(scope.export) else {
+    let Ok(tags) = data.packages().properties(package, scope.export) else {
         return Vec::new();
     };
     let Some(materials) = tags
         .flatten()
-        .find(|t| t.name.eq_ignore_ascii_case("Materials"))
+        .find(|t| t.reading == Reading::Declared && t.name.eq_ignore_ascii_case("Materials"))
     else {
         return Vec::new();
     };
-    let Value::StructArray(elements) = materials.value else {
+    let Value::List(elements) = materials.value else {
         return Vec::new();
     };
     elements
         .iter()
-        .map(|members| {
-            let member = |name: &str| members.iter().find(|m| m.name.eq_ignore_ascii_case(name));
+        .map(|element| {
+            let members: &[_] = match element {
+                Value::Struct(members) => members,
+                _ => &[],
+            };
+            let member = |name: &str| {
+                members
+                    .iter()
+                    .find(|m| m.name.eq_ignore_ascii_case(name))
+                    .map(|m| &m.value)
+            };
             SectionMaterial {
-                reference: member("Material").and_then(|m| match m.value {
-                    Value::Object(object) => {
-                        Some((package.reference(object), package.full_path(object)))
+                reference: match member("Material") {
+                    Some(Value::Object(object)) if *object != ObjectRef::Null => {
+                        Some((package.reference(*object), package.full_path(*object)))
                     }
                     _ => None,
-                }),
-                collides: member("EnableCollision").and_then(|m| match m.value {
-                    Value::Bool(b) => Some(b),
-                    _ => None,
-                }),
+                },
+                collides: Some(matches!(member("EnableCollision"), Some(Value::Bool(true)))),
             }
         })
         .collect()
@@ -799,7 +805,7 @@ pub fn static_mesh(data: &Data, scope: &Scope, filter: Filter) -> Result<Tabbed,
     let mesh: StaticMesh = read(scope)?;
     let package = Arc::clone(&scope.package);
     let mesh = Arc::new(mesh);
-    let materials = Arc::new(static_mesh_materials(scope));
+    let materials = Arc::new(static_mesh_materials(data, scope));
     let triangles: usize = mesh
         .sections
         .iter()

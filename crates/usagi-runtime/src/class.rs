@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use usagi_pkg::{ObjectRef, Package, Packages, Scope};
+use usagi_pkg::{ObjectRef, Packages, Scope};
 
 use crate::CompiledClasses;
 
@@ -104,20 +104,8 @@ impl CompiledClasses {
     /// package by the packages' search paths. `None` if there's no such
     /// package or class.
     pub fn find_class(&self, path: &str) -> Option<Scope> {
-        let (package, name) = path.split_once('.')?;
-        let package = self.packages().get(package)?;
-        let export = class_export(&package, name)?;
-        Some(Scope { package, export })
+        self.packages().class_scope(path)
     }
-}
-
-/// The export in `package` that's the top-level class named `name`.
-fn class_export(package: &Package, name: &str) -> Option<usize> {
-    package.exports().iter().position(|export| {
-        export.class == ObjectRef::Null
-            && export.outer == ObjectRef::Null
-            && package.name(export.object_name).eq_ignore_ascii_case(name)
-    })
 }
 
 /// A class in a [`ClassIndex`].

@@ -566,6 +566,35 @@ package or a superclass can't be read, it guesses as above. This reads every
 class's defaults in UT2004's, Red Orchestra's and Darkest Hour's `.u` files
 (15,147 classes) to their last byte.
 
+### Classes declared in C++
+
+Some classes are in no package: the engine declares them in C++ alone
+(`IMPLEMENT_CLASS` with no `.uc` file), and makes their properties'
+declarations in the class's `StaticConstructor` when it starts. A
+package's import of one (`Engine.StaticMesh`) resolves to no export.
+usagi keeps those it needs in a table (`NATIVE_CLASSES`, in
+`crates/usagi-pkg/src/native.rs`), transcribed from the engine's source:
+each class's superclass (from its `DECLARE_CLASS`), its properties and
+structs, the defaults its `StaticConstructor` sets, and its hidden
+categories. A class a package exports is used before the table's.
+
+The constructor declares each property with `CPP_PROPERTY` and no category;
+`UStruct::AddCppProperty` adds each to the front of the class's
+`Children`, so the engine goes through them in the reverse of the order
+they're declared in, which is the order a struct's members are in binary.
+
+| Class | Extends | Properties |
+|---|---|---|
+| `Engine.StaticMesh` (`UStaticMesh::StaticConstructor`, `Engine/Src/UnStaticMesh.cpp`) | `Engine.Primitive` | `UseSimpleLineCollision`, `UseSimpleBoxCollision` (default true), `UseSimpleKarmaCollision` (default true), `UseVertexColor` (bools, `CPF_Edit`), and `Materials` (`CPF_Edit`, `CPF_EditConstArray`), an array of `StaticMeshMaterial`: `Material` (a `Material`) and `EnableCollision` (a bool). It hides `Object`. |
+| `Engine.Primitive` (`Engine/Inc/UnPrim.h`) | `Core.Object` | none |
+
+In UT2004's source, `UStaticMesh` is the only class saved in packages
+that's declared this way and has properties; the others with a
+`StaticConstructor` that declares some are subsystems, drivers, clients
+and factories, whose settings are in `.ini` files. Every one of Red
+Orchestra's 19,642 static meshes' tags and Killing Floor's 4,963 are read
+by these declarations, with none skipped.
+
 ### A class's defaults
 
 A class's tagged properties are only what it changes. The loader starts the

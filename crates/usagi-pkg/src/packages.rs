@@ -9,10 +9,18 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
 use crate::class::PropertyKind;
+use crate::native::{NativeStruct, native_class};
 use crate::{ObjectRef, Package, Result};
 
 /// `RF_Public`: other packages can import the object.
 const RF_PUBLIC: u32 = 0x0000_0004;
+
+/// `CPF_Edit`: the property can be changed in the editor.
+pub(crate) const CPF_EDIT: u32 = 0x0000_0001;
+
+/// `CPF_EditConstArray`: the editor can't add or remove a dynamic array's
+/// elements.
+pub(crate) const CPF_EDIT_CONST_ARRAY: u32 = 0x0000_0040;
 
 /// `CPF_Native`: the property isn't stored; C++ serializes it.
 pub(crate) const CPF_NATIVE: u32 = 0x0000_1000;
@@ -80,6 +88,14 @@ impl std::hash::Hash for Scope {
     }
 }
 
+/// A class or struct whose properties are declared: one a package exports,
+/// or one the engine declares in C++ alone.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StructRef {
+    Script(Scope),
+    Native(Arc<NativeStruct>),
+}
+
 /// A property's type, with what it refers to resolved.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Type {
@@ -103,7 +119,7 @@ pub enum Type {
     Array(Box<Type>),
     FixedArray(Box<Type>, i32),
     /// A struct, by name, and its declaration if it was found.
-    Struct(String, Option<Scope>),
+    Struct(String, Option<StructRef>),
     /// A type whose declaration couldn't be read.
     Unknown,
 }
@@ -355,6 +371,73 @@ impl Packages {
         }
     }
 
+    /// The class whose properties an export's tagged properties are, as
+    /// [`scope_of`](Packages::scope_of) finds it, or else one the engine
+    /// declares in C++ alone. `None` if the class can't be found.
+    pub fn class_of(&self, package: &Arc<Package>, export: usize) -> Option<StructRef> {
+        if let Some(scope) = self.scope_of(package, export) {
+            return Some(StructRef::Script(scope));
+        }
+        // An import, since `scope_of` finds an export or a class itself.
+        let path = package
+            .full_path(package.exports()[export].class)
+            .expect("an import has a path");
+        native_class(&path).map(StructRef::Native)
+    }
+
+    /// The class at `path` (`Engine.Actor`, in any case): the one its
+    /// package exports, or else one the engine declares in C++ alone.
+    pub fn find_class(&self, path: &str) -> Option<StructRef> {
+        self.class_scope(path)
+            .map(StructRef::Script)
+            .or_else(|| native_class(path).map(StructRef::Native))
+    }
+
+    /// The class at `path` (`Engine.Actor`, in any case) that its package
+    /// exports, found by the search paths.
+    pub fn class_scope(&self, path: &str) -> Option<Scope> {
+        let (package, name) = path.split_once('.')?;
+        let package = self.get(package)?;
+        let export = package.exports().iter().position(|export| {
+            export.class == ObjectRef::Null
+                && export.outer == ObjectRef::Null
+                && package.name(export.object_name).eq_ignore_ascii_case(name)
+        })?;
+        Some(Scope { package, export })
+    }
+
+    /// The declaration of the property named `name` (in any case) in a
+    /// class or struct or its superclasses, nearest first.
+    pub fn find_in(&self, structure: &StructRef, name: &str) -> Lookup {
+        let native = match structure {
+            StructRef::Script(scope) => return self.find_property(scope, name),
+            StructRef::Native(native) => native,
+        };
+        if let Some(decl) = native
+            .properties
+            .iter()
+            .find(|d| d.name.eq_ignore_ascii_case(name))
+        {
+            return Lookup::Found(Arc::clone(decl));
+        }
+        // The table's classes don't loop.
+        match native.superclass.map(|path| self.find_class(path)) {
+            None => Lookup::Missing,
+            Some(Some(parent)) => self.find_in(&parent, name),
+            Some(None) => Lookup::Unknown,
+        }
+    }
+
+    /// The properties of a struct, as
+    /// [`struct_properties`](Packages::struct_properties) gives them. A
+    /// struct declared in C++ extends none.
+    pub fn struct_properties_in(&self, structure: &StructRef) -> Option<Vec<Arc<Decl>>> {
+        match structure {
+            StructRef::Script(scope) => self.struct_properties(scope),
+            StructRef::Native(native) => Some(native.properties.clone()),
+        }
+    }
+
     /// The declaration of the property named `name` (in any case) in
     /// `scope` or its superclasses, nearest first.
     pub fn find_property(&self, scope: &Scope, name: &str) -> Lookup {
@@ -502,7 +585,7 @@ impl Packages {
                     .object_name(*structure)
                     .unwrap_or_default()
                     .to_string(),
-                self.resolve(package, *structure),
+                self.resolve(package, *structure).map(StructRef::Script),
             ),
         }
     }

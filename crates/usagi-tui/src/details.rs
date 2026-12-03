@@ -701,7 +701,7 @@ impl ObjectDetails {
         let (Some(row), Ok(properties)) = (self.selected_row(), &self.properties) else {
             return;
         };
-        let property = &properties.values.layout().properties()[row.path.0];
+        let (property, unread) = properties.property(row.path.0);
         let ty = match (&row.ty, row.depth) {
             (Some(ty), _) => type_name(ty),
             // A static array.
@@ -720,6 +720,12 @@ impl ObjectDetails {
             lines.push(TextLine::from(about));
             if let Some(comment) = &property.comment {
                 lines.push(TextLine::styled(comment.clone(), DIM));
+            }
+            if let Some(why) = unread {
+                lines.push(TextLine::styled(
+                    format!("as stored, with its type from its tag: {}", why),
+                    DIM,
+                ));
             }
         } else {
             lines.push(TextLine::from(about));

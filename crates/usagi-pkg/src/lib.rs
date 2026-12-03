@@ -45,6 +45,7 @@ mod geometry;
 mod karma;
 mod media;
 mod mesh;
+mod native;
 mod package;
 mod packages;
 mod pattern;
@@ -90,8 +91,9 @@ pub use mesh::{
     RawIndexBuffer, SkelMeshSection, SkeletalMesh, SkinPoint, SkinVertexStream, StaticLodModel,
     Triangle, VertInfluence, WeightIndex,
 };
+pub use native::{NATIVE_CLASSES, NativeStruct, native_class};
 pub use package::{Package, package_name};
-pub use packages::{Decl, Lookup, Packages, Scope, SearchPath, Type};
+pub use packages::{Decl, Lookup, Packages, Scope, SearchPath, StructRef, Type};
 pub use pattern::ObjectPattern;
 pub use properties::{
     Properties, Property, PropertyType, Reading, TAGGED_STRUCTS_LICENSEE_VERSION, Value,

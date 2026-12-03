@@ -12,7 +12,7 @@
 
 use std::sync::Arc;
 
-use crate::packages::{Decl, Lookup, Packages, Scope, Type};
+use crate::packages::{Decl, Lookup, Packages, StructRef, Type};
 use crate::reader::Reader;
 use crate::{Error, ObjectRef, Package, Result};
 
@@ -223,7 +223,7 @@ pub struct Properties<'a> {
     start: usize,
     done: bool,
     /// Where the properties' declarations are, if they're read by them.
-    schema: Option<(&'a Packages, Scope)>,
+    schema: Option<(&'a Packages, StructRef)>,
 }
 
 impl Properties<'_> {
@@ -248,10 +248,10 @@ impl Iterator for Properties<'_> {
         if self.done {
             return None;
         }
-        let schema = self
-            .schema
-            .as_ref()
-            .map(|(packages, scope)| Schema { packages, scope });
+        let schema = self.schema.as_ref().map(|(packages, structure)| Schema {
+            packages,
+            structure,
+        });
         let property = read_property(self.package, &mut self.reader, 0, schema)
             .map_err(data_error)
             .transpose();
@@ -442,7 +442,7 @@ fn read_property(
     let lookup = schema.map(|schema| {
         (
             schema,
-            schema.packages.find_property(schema.scope, property_name),
+            schema.packages.find_in(schema.structure, property_name),
         )
     });
     let (declared, reading) = match &lookup {
@@ -559,7 +559,7 @@ struct Tag<'n> {
 #[derive(Clone, Copy)]
 struct Schema<'s> {
     packages: &'s Packages,
-    scope: &'s Scope,
+    structure: &'s StructRef,
 }
 
 /// The value as many bytes as the tag says, decoded as well as the tag
@@ -702,7 +702,10 @@ fn typed_value(
                 return Ok(None);
             }
             if tagged {
-                let schema = scope.as_ref().map(|scope| Schema { packages, scope });
+                let schema = scope.as_ref().map(|structure| Schema {
+                    packages,
+                    structure,
+                });
                 let mut properties = Vec::new();
                 while let Some(property) = read_property(package, r, depth + 1, schema)? {
                     properties.push(property);
@@ -714,7 +717,7 @@ fn typed_value(
                 let Some(scope) = scope else {
                     return Ok(None);
                 };
-                let Some(decls) = packages.struct_properties(scope) else {
+                let Some(decls) = packages.struct_properties_in(scope) else {
                     return Ok(None);
                 };
                 let mut properties = Vec::new();
@@ -804,7 +807,9 @@ impl Packages {
         export: usize,
     ) -> Result<Properties<'a>> {
         let mut properties = package.properties(export)?;
-        properties.schema = self.scope_of(package, export).map(|scope| (self, scope));
+        properties.schema = self
+            .class_of(package, export)
+            .map(|structure| (self, structure));
         Ok(properties)
     }
 }

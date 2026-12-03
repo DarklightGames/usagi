@@ -151,6 +151,13 @@ A class, read from its package:
 - its defaults: from its package (`Defaults` over the packages, as now),
   then its config and localization.
 
+A class the engine declares in C++ alone, which no package exports
+(`Engine.StaticMesh`), has its layout and defaults from `usagi-pkg`'s table
+of them (`NATIVE_CLASSES`): `CompiledClasses::native_layout` and
+`native_defaults`, its superclass's defaults with those its
+`StaticConstructor` sets. *Done.* Tags no declaration reads have values
+worked out from the tags alone (`tag_values`), to show what's stored.
+
 A class's path, superclass, `within` class, flags, config name and hidden
 categories are its `ClassInfo` (`CompiledClasses::class_info`). An object
 or class property's classes are paths as the package's tables name them, so
