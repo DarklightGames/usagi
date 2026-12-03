@@ -130,6 +130,7 @@ macro_rules! lints {
                         | Lint::UnassignedObjectLocal
                         | Lint::UnassignedBoolCondition
                         | Lint::UnassignedOutArgument
+                        | Lint::DefaultAsOutArgument
                         | Lint::RedundantDefaultProperty
                         | Lint::UnusedFunction
                         | Lint::UnusedVariable
@@ -243,6 +244,8 @@ lints! {
         "A loop whose body always leaves it, so it never goes round again."),
     UncheckedSpawn = ("S022", "unchecked-spawn", Suspicious, Warning, Never,
         "The result of `Spawn` or `DynamicLoadObject` used without checking it for `None`. Opt-in."),
+    DefaultAsOutArgument = ("S023", "default-as-out-argument", Suspicious, Warning, Never,
+        "A `default.X` passed as an `out` argument, which may change the class's default. Opt-in."),
     // Performance
     ActorIteratorInPerFrameFunction = ("P001", "actor-iterator-in-per-frame-function", Performance, Warning, Never,
         "`foreach AllActors`/`DynamicActors` in a function called every frame, such as `Tick`."),
