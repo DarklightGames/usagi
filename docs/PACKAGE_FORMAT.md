@@ -587,6 +587,8 @@ they're declared in, which is the order a struct's members are in binary.
 |---|---|---|
 | `Engine.StaticMesh` (`UStaticMesh::StaticConstructor`, `Engine/Src/UnStaticMesh.cpp`) | `Engine.Primitive` | `UseSimpleLineCollision`, `UseSimpleBoxCollision` (default true), `UseSimpleKarmaCollision` (default true), `UseVertexColor` (bools, `CPF_Edit`), and `Materials` (`CPF_Edit`, `CPF_EditConstArray`), an array of `StaticMeshMaterial`: `Material` (a `Material`) and `EnableCollision` (a bool). It hides `Object`. |
 | `Engine.Primitive` (`Engine/Inc/UnPrim.h`) | `Core.Object` | none |
+| `Engine.Mesh` (`Engine/Inc/UnMesh.h`), `Engine.LodMesh` (`UnLodMesh.h`), `Engine.SkeletalMesh` (`UnSkeletalMesh.h`) | `Engine.Primitive`, `Engine.Mesh`, `Engine.LodMesh` | none |
+| `Engine.Font` (`Engine/Inc/UnTex.h`) | `Core.Object` | none |
 
 In UT2004's source, `UStaticMesh` is the only class saved in packages
 that's declared this way and has properties; the others with a

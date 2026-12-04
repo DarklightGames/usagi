@@ -105,7 +105,29 @@ pub static NATIVE_CLASSES: LazyLock<Vec<Arc<NativeStruct>>> = LazyLock::new(|| {
         defaults: Vec::new(),
         hide_categories: &[],
     };
-    vec![Arc::new(static_mesh), Arc::new(primitive)]
+    // Classes with no properties of their own, which scripts name as types:
+    // none has a `StaticConstructor` (`Engine/Src/UnFont.cpp`,
+    // `UnMesh.cpp`, `UnLodMesh.cpp`, `UnSkeletalMesh.cpp`).
+    let bare = |path, superclass| NativeStruct {
+        path,
+        superclass: Some(superclass),
+        properties: Vec::new(),
+        defaults: Vec::new(),
+        hide_categories: &[],
+    };
+    vec![
+        Arc::new(static_mesh),
+        Arc::new(primitive),
+        // `DECLARE_CLASS(UMesh,UPrimitive,0,Engine)` (`Engine/Inc/UnMesh.h`).
+        Arc::new(bare("Engine.Mesh", "Engine.Primitive")),
+        // `DECLARE_CLASS(ULodMesh,UMesh,...)` (`Engine/Inc/UnLodMesh.h`).
+        Arc::new(bare("Engine.LodMesh", "Engine.Mesh")),
+        // `DECLARE_CLASS(USkeletalMesh,ULodMesh,...)`
+        // (`Engine/Inc/UnSkeletalMesh.h`).
+        Arc::new(bare("Engine.SkeletalMesh", "Engine.LodMesh")),
+        // `DECLARE_CLASS(UFont,UObject,0,Engine)` (`Engine/Inc/UnTex.h`).
+        Arc::new(bare("Engine.Font", "Core.Object")),
+    ]
 });
 
 /// The class declared in C++ alone at `path` (`Engine.StaticMesh`, in any
