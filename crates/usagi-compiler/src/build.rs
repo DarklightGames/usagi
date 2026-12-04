@@ -196,6 +196,8 @@ pub struct Builder<'a> {
     paths: HashMap<String, ObjectRef>,
     /// Whether what's in the editor is what `packages` has for the package.
     synced: bool,
+    /// Whether something a type can name was added since the last write.
+    types_dirty: bool,
     /// Whether a class that can't be built is left out (and said so on
     /// stderr), not an error: for sources that aren't what the packages
     /// were compiled from.
@@ -238,6 +240,7 @@ impl<'a> Builder<'a> {
             editor,
             paths: HashMap::new(),
             synced: false,
+            types_dirty: true,
             lenient: false,
             visible,
             classes: std::collections::HashSet::new(),
@@ -328,7 +331,27 @@ impl<'a> Builder<'a> {
         Ok(self.editor)
     }
 
+    /// The package as it was last written, which is enough when nothing it
+    /// looks up was added since.
+    fn env_stale(&self) -> Env {
+        Env::with_visible(Arc::clone(&self.packages), self.visible.clone())
+    }
+
+    /// The package as it is, if `fresh`; else as it was last written.
+    fn env_if(&mut self, fresh: bool) -> Result<Env> {
+        if fresh {
+            self.types_dirty = false;
+            self.env()
+        } else {
+            Ok(self.env_stale())
+        }
+    }
+
+    #[track_caller]
     fn env(&mut self) -> Result<Env> {
+        if !self.synced && std::env::var("USAGI_BUILD_TRACE").is_ok() {
+            eprintln!("SYNCAT {}", std::panic::Location::caller().line());
+        }
         self.sync()?;
         Ok(Env::with_visible(
             Arc::clone(&self.packages),
@@ -341,6 +364,7 @@ impl<'a> Builder<'a> {
         if self.synced {
             return Ok(());
         }
+        let t0 = std::time::Instant::now();
         let bytes = self
             .editor
             .to_bytes(&self.packages)
@@ -348,8 +372,17 @@ impl<'a> Builder<'a> {
         let mut package = Package::from_bytes(&bytes)
             .map_err(|e| crate::CompileError(format!("can't read {}: {e}", self.name)))?;
         package.name = self.name.clone();
+        let t1 = std::time::Instant::now();
         self.packages.add(package);
         self.synced = true;
+        if std::env::var("USAGI_BUILD_TRACE").is_ok() {
+            eprintln!(
+                "sync: write {:?} read+add {:?} bytes {}",
+                t1 - t0,
+                t1.elapsed(),
+                bytes.len()
+            );
+        }
         Ok(())
     }
 
@@ -715,6 +748,7 @@ impl<'a> Builder<'a> {
                 self.declarations(parent_source, parent_object, &parent_record)?;
             }
         }
+        self.types_dirty = true;
         let class_path = self.editor_path(object);
         let class_name = class_path.rsplit('.').next().unwrap_or("").to_string();
         // The class's fields, first first: a new field goes to the front,
@@ -726,6 +760,7 @@ impl<'a> Builder<'a> {
         for statement in &program.statements {
             match &statement.data {
                 ProgramStatement::ConstDeclaration(c) => {
+                    self.types_dirty = true;
                     let header = const_header(&source.text, &c.data)?;
                     let class_ref = self.core("Const")?;
                     let (added, _) = self.add_field(
@@ -742,10 +777,12 @@ impl<'a> Builder<'a> {
                 }
                 ProgramStatement::EnumDeclaration(e) => {
                     let added = self.declare_enum(object, &e.data)?;
+                    self.types_dirty = true;
                     fields.insert(0, added);
                 }
                 ProgramStatement::StructDeclaration(s) => {
                     let added = self.declare_struct(program, object, &s.data)?;
+                    self.types_dirty = true;
                     fields.insert(0, added);
                 }
                 ProgramStatement::FunctionDeclaration(f) => {
@@ -789,15 +826,17 @@ impl<'a> Builder<'a> {
                     match ty {
                         Type::Enum(e) => {
                             let added = self.declare_enum(object, &e.data)?;
+                            self.types_dirty = true;
                             fields.insert(0, added);
                         }
                         Type::Struct(st) => {
                             let added = self.declare_struct(program, object, &st.data)?;
+                            self.types_dirty = true;
                             fields.insert(0, added);
                         }
                         _ => {}
                     }
-                    let env = self.env()?;
+                    let env = self.env_if(self.types_dirty)?;
                     let class = env.class(&class_path)?;
                     let headers = variable_headers(
                         &class_name,
@@ -941,7 +980,7 @@ impl<'a> Builder<'a> {
         Vec<Added>,
         Option<Arc<usagi_pkg::FunctionDecl>>,
     )> {
-        let env = self.env()?;
+        let env = self.env_if(self.types_dirty || state.is_some())?;
         let class = env.class(class_path)?;
         let inherited = crate::declare::inherited_flags(
             &env,
@@ -1028,7 +1067,7 @@ impl<'a> Builder<'a> {
             .map_err(|e| crate::CompileError(e.to_string()))?;
         // Its parameters, then its return value.
         let mut children: Vec<Added> = Vec::new();
-        let env = self.env()?;
+        let env = self.env_stale();
         let class = env.class(class_path)?;
         let mut types: Vec<(&Type, bool, i32)> = Vec::new();
         for a in &declaration.arguments {
@@ -1065,6 +1104,7 @@ impl<'a> Builder<'a> {
         }
         // A delegate's property.
         let delegate = if header.flags & FUNC_DELEGATE != 0 {
+            self.types_dirty = true;
             let vh = crate::declare::delegate_variable(&header.friendly_name);
             let delegate_class = self.core("DelegateProperty")?;
             let category = self.name_ref("None");
@@ -1280,6 +1320,30 @@ impl<'a> Builder<'a> {
                 }
             }
         }
+        // Every function's locals first, so that one write of the package
+        // serves the whole class.
+        for item in &mut work.items {
+            match item {
+                Item::Function(function) => self.inherit_net(function)?,
+                Item::State(state) => {
+                    for function in &mut state.functions {
+                        self.inherit_net(function)?;
+                    }
+                }
+            }
+        }
+        let env = self.env()?;
+        let class = env.class(&class_path)?;
+        for item in &mut work.items {
+            match item {
+                Item::Function(function) => self.add_locals(source, &env, &class, function)?,
+                Item::State(state) => {
+                    for function in &mut state.functions {
+                        self.add_locals(source, &env, &class, function)?;
+                    }
+                }
+            }
+        }
         self.synced = false;
         for item in &mut work.items {
             match item {
@@ -1376,7 +1440,49 @@ impl<'a> Builder<'a> {
                 f.flags |= net;
                 f.rep_offset.get_or_insert(0xFFFF);
             });
-            self.synced = false;
+        }
+        Ok(())
+    }
+
+    /// A function's locals, which follow its parameters.
+    fn add_locals(
+        &mut self,
+        source: &Source,
+        env: &Env,
+        class: &Scope,
+        work: &mut FnWork<'a>,
+    ) -> Result<()> {
+        let program = &source.program;
+        let Some(body) = &work.declaration.body else {
+            return Ok(());
+        };
+        for statement in &body.statements {
+            let usagi_core::ast::FunctionBodyStatement::LocalDeclaration(local) = statement else {
+                continue;
+            };
+            let mut constant = |n: &str| const_value(program, env, class, n);
+            let headers = crate::declare::names_to_headers(
+                &local.names,
+                0,
+                None,
+                false,
+                false,
+                &mut constant,
+            )?;
+            for (header, name) in headers.iter().zip(&local.names) {
+                let (added, _) = self.property(
+                    env,
+                    class,
+                    work.added.object,
+                    header,
+                    &local.type_,
+                    name.data.size.is_some(),
+                )?;
+                work.children.push(added);
+                chain(&work.children);
+                let first = work.children[0].object;
+                work.slot.with(|f| f.structure.children = first);
+            }
         }
         Ok(())
     }
@@ -1389,43 +1495,7 @@ impl<'a> Builder<'a> {
         state: Option<&str>,
         work: &mut FnWork<'a>,
     ) -> Result<Vec<String>> {
-        self.inherit_net(work)?;
         let declaration = work.declaration;
-        let program = &source.program;
-        // Its locals follow its parameters.
-        if let Some(body) = &declaration.body {
-            for statement in &body.statements {
-                let usagi_core::ast::FunctionBodyStatement::LocalDeclaration(local) = statement
-                else {
-                    continue;
-                };
-                let env = self.env()?;
-                let class = env.class(class_path)?;
-                let mut constant = |n: &str| const_value(program, &env, &class, n);
-                let headers = crate::declare::names_to_headers(
-                    &local.names,
-                    0,
-                    None,
-                    false,
-                    false,
-                    &mut constant,
-                )?;
-                for (header, name) in headers.iter().zip(&local.names) {
-                    let (added, _) = self.property(
-                        &env,
-                        &class,
-                        work.added.object,
-                        header,
-                        &local.type_,
-                        name.data.size.is_some(),
-                    )?;
-                    work.children.push(added);
-                    chain(&work.children);
-                    let first = work.children[0].object;
-                    work.slot.with(|f| f.structure.children = first);
-                }
-            }
-        }
         let name = &declaration.name.string;
         let env = self.env()?;
         let class = env.class(class_path)?;

@@ -169,11 +169,13 @@ fn built_package_is_the_same_as_uccs() {
             Source { text, program }
         })
         .collect();
+    let started = std::time::Instant::now();
     let editor = Builder::new(Arc::clone(&packages), &name, visible)
         .expect("a builder")
         .lenient()
         .build(&sources)
         .unwrap_or_else(|e| panic!("building failed: {e}"));
+    eprintln!("built in {:?}", started.elapsed());
     let bytes = editor.to_bytes(&packages).expect("the package writes");
     if let Ok(path) = std::env::var("USAGI_BUILD_SAVE") {
         std::fs::write(path, &bytes).unwrap();
