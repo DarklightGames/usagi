@@ -215,21 +215,31 @@ it is, and a package being written will add what it hasn't got.
 and compares it with the compiled package's, listing what differs and what
 isn't compiled yet, by frequency.
 
-Compiled so far, identical to UCC's: constants (including `const`
-names and enum tags), `self`, variables (local, member, of another object,
-struct members, array elements and `.Length`, `default.`, `static.`),
-calls (final, virtual, native, through a context, `Spawn`'s return class,
-an iterator's second parameter taking the first's class), primitive and
-class casts, `ArrayCount`, operators with UCC's overload choice
+Compiled so far, identical to UCC's: constants (including `const` names,
+local `const`s, enum tags, `vect(...)`, `rot(...)` and object constants such
+as `Texture'Pkg.Name'`), `self`, variables (local, member, of another
+object, struct members, array elements and `.Length`, `default.`,
+`static.`), calls (final, virtual, native, delegates, through a context,
+`super(Class).F()`, `Spawn`'s return class, an iterator's second parameter
+taking the first's class), `new`, primitive, struct, enum, class and
+`class<>` casts, `ArrayCount`, operators with UCC's overload choice
 (`ConversionCost`, implicit casts, `skip` parameters, struct `==`/`!=`),
 assignments, `return` (popping iterators), `if`/`else if`/`else`, `while`,
 `do`/`until`, `for`, `foreach`, `switch`/`case`/`default`, `break`,
 `continue` and `assert`. Struct sizes (`Env::struct_size`) follow
-`UProperty::Link`.
+`UProperty::Link`. An expression with no error tag (inside parentheses)
+doesn't fail on a type mismatch, as `CompileExpr` returns -1 for it, and a
+dynamic array's element type keeps only `CPF_PropagateToArrayInner`'s flags.
+A call's arguments end at the first `EX_EndFunctionParms`, which a delegate
+call's own is.
 
-On four of the Darkest Hour mod's packages (302 functions), 273 are the
-same, and 17 aren't compiled yet.
+On the Darkest Hour mod's packages, 3,504 of 3,523 functions in
+`DH_Engine`, `DH_Interface` and `DH_Guns` are the same; the rest of those
+and the other packages tried (`DH_Vehicles`, `DH_Weapons`, `DH_Effects`,
+`DH_Equipment`, ...) are 98 to 99% the same. What differs is mostly the
+oracle's own limits (objects the compiled package doesn't import) and
+source that isn't the source of the compiled package.
 
-Not yet: `vect(...)`/`rot(...)` constants and casts to structs, delegates,
-`super(Class).F()`, `goto` and labels, states, `new`, native classes as
-object types (`Engine.Mesh`), `EX_DebugInfo` and line numbers.
+Not yet: classes `within` another (an outer's members), `goto` and labels,
+states, `EX_DebugInfo` and line numbers, and the rest of what the
+[wishlist](WISHLIST.md) and the stages after function bodies hold.

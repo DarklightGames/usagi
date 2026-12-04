@@ -335,3 +335,62 @@ impl Ty {
         Ok(element * self.array_dim)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use usagi_pkg::Packages;
+
+    use super::*;
+
+    fn env() -> Env {
+        Env::new(Arc::new(Packages::new(Vec::new())))
+    }
+
+    #[test]
+    fn identical_types_cost_nothing_and_conversions_cost_more() {
+        let env = env();
+        let (int, float, byte, string) = (
+            Ty::of(Kind::Int),
+            Ty::of(Kind::Float),
+            Ty::of(Kind::Byte),
+            Ty::of(Kind::Str),
+        );
+        assert_eq!(int.cost(&int, &env), 0);
+        // Widening is cheap, to float dearer, narrowing dearest.
+        assert_eq!(int.cost(&byte, &env), 101);
+        assert_eq!(float.cost(&int, &env), 103);
+        assert_eq!(byte.cost(&int, &env), 104);
+        // Nothing converts to a string by itself.
+        assert_eq!(string.cost(&int, &env), NO_CONVERSION);
+    }
+
+    #[test]
+    fn an_out_parameter_takes_only_an_exact_l_value() {
+        let env = env();
+        let out = Ty {
+            flags: CPF_OUT_PARM,
+            ..Ty::of(Kind::Int)
+        };
+        assert_eq!(out.cost(&Ty::of(Kind::Int), &env), NO_CONVERSION);
+        assert_eq!(out.cost(&out, &env), 0);
+        assert!(!out.matches(&Ty::of(Kind::Int), false, &env));
+    }
+
+    #[test]
+    fn sizes_follow_the_engines_table() {
+        let env = env();
+        assert_eq!(Ty::of(Kind::Byte).size(&env).unwrap(), 1);
+        assert_eq!(Ty::of(Kind::Float).size(&env).unwrap(), 4);
+        assert_eq!(Ty::of(Kind::Delegate).size(&env).unwrap(), 8);
+        // Strings have no entry in the table.
+        assert_eq!(Ty::of(Kind::Str).size(&env).unwrap(), 0);
+        let array = Ty {
+            array_dim: 3,
+            ..Ty::of(Kind::Int)
+        };
+        assert_eq!(array.size(&env).unwrap(), 12);
+        assert!(Ty::of(Kind::Struct).size(&env).is_err());
+    }
+}

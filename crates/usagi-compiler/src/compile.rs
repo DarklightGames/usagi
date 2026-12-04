@@ -1220,7 +1220,7 @@ impl Compiler<'_> {
             .find(|(n, _)| n.eq_ignore_ascii_case(name))
         {
             let value = value.clone();
-            return self.constant(value, &Ty::of(Kind::None));
+            return self.constant(value, required);
         }
         // A local or a parameter, then a member of the class.
         if let Some(local) = self
@@ -1764,7 +1764,32 @@ impl Compiler<'_> {
 
     /// The token that calls a function (`EmitStackNodeLinkFunction`), before
     /// its arguments.
-    fn function_call(&mut self, function: &FunctionDecl, force_final: bool, args: Frag) -> Expr {
+    ///
+    /// The arguments are the tokens up to the first `EX_EndFunctionParms`,
+    /// as the engine reads them: one that a delegate's call ends with
+    /// ends this call's arguments, and this call's own comes after.
+    fn function_call(&mut self, function: &FunctionDecl, force_final: bool, args: Frag) -> Frag {
+        // With this call's own end, which the call doesn't list.
+        let mut args = args;
+        args.push(Expr::EndFunctionParms);
+        let end = args
+            .iter()
+            .position(|e| *e == Expr::EndFunctionParms)
+            .expect("the end just pushed");
+        let mut spill = args.split_off(end);
+        spill.remove(0);
+        let expr = self.function_call_expr(function, force_final, args);
+        let mut frag = vec![expr];
+        frag.extend(spill);
+        frag
+    }
+
+    fn function_call_expr(
+        &mut self,
+        function: &FunctionDecl,
+        force_final: bool,
+        args: Frag,
+    ) -> Expr {
         let is_final = function.flags & FUNC_FINAL != 0 || force_final;
         let call = Call {
             args,
@@ -1892,8 +1917,8 @@ impl Compiler<'_> {
             frag.push(Expr::EndFunctionParms);
             return Ok((frag, ty));
         }
-        let expr = self.function_call(function, force_final, compiled);
-        Ok((vec![expr], ty))
+        let frag = self.function_call(function, force_final, compiled);
+        Ok((frag, ty))
     }
 
     /// An operator applied to one or two operands: chooses the overload
@@ -2057,10 +2082,10 @@ impl Compiler<'_> {
             }
             args.extend(frag);
         }
-        let expr = self.function_call(&best, true, args);
+        let frag = self.function_call(&best, true, args);
         let ty = self.env.ty_of(&ret)?.without_out();
         Ok(Typed {
-            frag: vec![expr],
+            frag,
             ty,
             konst: None,
         })
@@ -2240,4 +2265,47 @@ fn string_contents(literal: &str) -> String {
         }
     }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_string_literal_loses_its_quotes_and_backslashes() {
+        assert_eq!(string_contents(r#""a\"b\\c""#), r#"a"b\c"#);
+        assert_eq!(string_contents(r#""""#), "");
+    }
+
+    #[test]
+    fn constants_are_read_from_their_text() {
+        assert!(matches!(parse_const(" true "), Ok(Const::Bool(true))));
+        assert!(matches!(parse_const("none"), Ok(Const::NoObject)));
+        assert!(matches!(parse_const("-0x10"), Ok(Const::Int(-16))));
+        assert!(matches!(parse_const("12"), Ok(Const::Int(12))));
+        assert!(matches!(parse_const("1.5"), Ok(Const::Float(f)) if f == 1.5));
+        assert!(matches!(parse_const("'Name'"), Ok(Const::Name(n)) if n == "Name"));
+        assert!(matches!(parse_const("\"text\""), Ok(Const::Str(s)) if s == "text"));
+        assert!(
+            matches!(parse_const("vect( 1, 2.5, -3 )"), Ok(Const::Vector(v)) if v == [1.0, 2.5, -3.0])
+        );
+        assert!(matches!(parse_const("rot(1, 2, 3)"), Ok(Const::Rotator(r)) if r == [1, 2, 3]));
+        assert!(parse_const("vect(1, 2)").is_err());
+        assert!(parse_const("rot(1, x, 3)").is_err());
+        assert!(parse_const("garbage").is_err());
+    }
+
+    #[test]
+    fn a_node_takes_its_operands_first_and_spills_the_rest() {
+        // A bool variable is two tokens: the second comes after the node.
+        let frag = node(
+            1,
+            vec![vec![Expr::BoolVariable, Expr::SelfObject]],
+            |mut s| Expr::Return(Box::new(s.remove(0))),
+        );
+        assert_eq!(
+            frag,
+            vec![Expr::Return(Box::new(Expr::BoolVariable)), Expr::SelfObject]
+        );
+    }
 }

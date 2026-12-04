@@ -53,7 +53,15 @@ impl OracleLinker {
 impl OracleLinker {
     fn find_in_group(&self, path: &str) -> Option<ObjectRef> {
         let lower = path.to_lowercase();
-        let (package, name) = lower.split_once('.')?;
+        // A bare name is found in any package.
+        let Some((package, name)) = lower.split_once('.') else {
+            let suffix = format!(".{lower}");
+            return self
+                .objects
+                .iter()
+                .find(|(full, _)| full.ends_with(&suffix))
+                .map(|(_, object)| *object);
+        };
         let (prefix, suffix) = (format!("{package}."), format!(".{name}"));
         self.objects
             .iter()
@@ -168,22 +176,25 @@ fn check_package(game: &Game, source: &Path, package_name: &str, tally: &mut Tal
                     if &exprs == expected && linker.missing.is_empty() {
                         tally.same += 1;
                     } else {
-                        let (ours, theirs) = (format!("{exprs:?}"), format!("{expected:?}"));
-                        let at = ours
-                            .bytes()
-                            .zip(theirs.bytes())
-                            .take_while(|(a, b)| a == b)
-                            .count();
-                        let window = |text: &str| {
-                            let from = at.saturating_sub(120);
-                            let to = (at + 160).min(text.len());
-                            text.get(from..to).unwrap_or("").to_string()
+                        // The first token that differs, and how the two
+                        // lists differ in length.
+                        let at = exprs
+                            .iter()
+                            .zip(expected.iter())
+                            .position(|(a, b)| a != b)
+                            .unwrap_or(exprs.len().min(expected.len()));
+                        let show = |list: &Vec<Expr>| {
+                            let end = (at + 1).min(list.len());
+                            let text = format!("{:?}", &list[at.min(list.len())..end]);
+                            text.chars().take(600).collect::<String>()
                         };
                         tally.different.push(format!(
-                            "{label}: differs (missing {:?})\n  ours:     ...{}\n  expected: ...{}",
+                            "{label}: differs at token {at} of {}/{} (missing {:?})\n  ours:     {}\n  expected: {}",
+                            exprs.len(),
+                            expected.len(),
                             linker.missing,
-                            window(&ours),
-                            window(&theirs)
+                            show(&exprs),
+                            show(expected)
                         ));
                     }
                 }
