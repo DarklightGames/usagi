@@ -167,6 +167,16 @@ categories are its `ClassInfo` (`CompiledClasses::class_info`). An object
 or class property's classes are paths as the package's tables name them, so
 reading a layout loads no other package for them.
 
+A class's functions are read by `CompiledClasses::find_functions` (by name,
+through its superclasses, nearest first; an operator by its symbol, with its
+overloads) and `find_state_functions`: each a `usagi_pkg::FunctionDecl` with
+its parameters, return value, flags, native number and operator precedence,
+which a compiler checks calls against. `CompiledClasses::operators` gives the
+operators a class can use as an `OperatorTable`, in the order UCC looks at
+them (the class's own, then each superclass's), each with its symbol, kind
+(binary, prefix or postfix), precedence and overloads; `precedence` is that
+of the last overload, as UCC takes it.
+
 ### Objects
 
 An object is a class, a name, an outer and its values. Each element of each

@@ -100,6 +100,31 @@ impl CompiledClasses {
         })
     }
 
+    /// The functions called `name` (in any case; an operator is called by
+    /// its symbol, `==`) that `class` and its superclasses declare,
+    /// nearest first: what a call is checked against, with each one's
+    /// parameters, return value, flags, native number and operator
+    /// precedence. Overloaded operators are several. `None` if a class on
+    /// the way can't be read.
+    pub fn find_functions(
+        &self,
+        class: &Scope,
+        name: &str,
+    ) -> Option<Vec<std::sync::Arc<usagi_pkg::FunctionDecl>>> {
+        self.packages().find_functions(class, name)
+    }
+
+    /// The same for the functions of the state `state`, in `class` or its
+    /// superclasses.
+    pub fn find_state_functions(
+        &self,
+        class: &Scope,
+        state: &str,
+        name: &str,
+    ) -> Option<Vec<std::sync::Arc<usagi_pkg::FunctionDecl>>> {
+        self.packages().find_state_functions(class, state, name)
+    }
+
     /// The class at `path` (`Engine.Actor`, in any case), found in its
     /// package by the packages' search paths. `None` if there's no such
     /// package or class.

@@ -327,3 +327,27 @@ fn the_index_of_script_packages() {
     assert!(index.find("Loops.LoopA").is_some());
     assert_eq!(index.classes().len(), 7);
 }
+
+#[test]
+fn functions_are_found_from_the_classes_packages() {
+    let dir = TempDir::new().unwrap();
+    let mut b = Builder::new();
+    let base = b.export(0, 0, "Base");
+    let param = b.property(base, "A", PropertyKind::Int, 1, 0x80, 0);
+    let tick = b.function(base, "Tick", "Tick", param, 0, 0, 0, 0);
+    let idle = b.state(base, "Idle", tick, 0);
+    let plus = b.function(base, "Add_IntInt", "+", param, idle, 0x1000, 146, 20);
+    set_class(&mut b, base, 0, plus, ClassData::default());
+    b.write(dir.path(), "Fn.u");
+    let classes = CompiledClasses::new(Arc::new(Packages::new(vec![SearchPath::from_pattern(
+        dir.path(),
+        "*.u",
+    )])));
+    let base = classes.find_class("Fn.Base").unwrap();
+    let found = classes.find_functions(&base, "+").unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].native, 146);
+    assert_eq!(found[0].operator_precedence, 20);
+    let found = classes.find_state_functions(&base, "Idle", "Tick").unwrap();
+    assert_eq!(found[0].arguments().count(), 1);
+}

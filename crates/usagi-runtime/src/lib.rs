@@ -18,6 +18,7 @@ pub mod game;
 pub mod import;
 pub mod ini;
 pub mod localization;
+mod operators;
 mod tags;
 pub mod text;
 mod types;
@@ -32,6 +33,7 @@ pub use compiled::CompiledClasses;
 pub use defaults::{ClassLibrary, ClassSource, Defaults, MAX_CHAIN, NoLibrary};
 pub use dumpint::{IntDump, dump_int};
 pub use game::Game;
+pub use operators::{Operator, OperatorKind, OperatorTable};
 pub use tags::{TagError, changed_tags, tag_values};
 pub use types::{
     CPF_CACHE, CPF_CONFIG, CPF_EDIT, CPF_EDIT_CONST, CPF_EXPORT_OBJECT, CPF_GLOBAL_CONFIG,
