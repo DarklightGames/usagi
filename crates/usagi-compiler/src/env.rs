@@ -24,6 +24,9 @@ pub struct Env {
     /// The constants, enums and structs of each package, by lowercase
     /// package name.
     members: RwLock<HashMap<String, Arc<HashMap<(usize, String), usize>>>>,
+    /// Packages every class sees, besides those its package imports: with
+    /// `FindObject( ANY_PACKAGE, ... )` UCC finds any loaded package's.
+    visible: Vec<String>,
 }
 
 impl Env {
@@ -31,6 +34,17 @@ impl Env {
         Env {
             packages,
             members: RwLock::new(HashMap::new()),
+            visible: Vec::new(),
+        }
+    }
+
+    /// An environment where the classes of `visible` can be named from any
+    /// class (the packages a package being built was given to compile
+    /// against).
+    pub fn with_visible(packages: Arc<Packages>, visible: Vec<String>) -> Env {
+        Env {
+            visible,
+            ..Env::new(packages)
         }
     }
 
@@ -493,6 +507,11 @@ impl Env {
 
     fn visible_packages_of(&self, package: &Arc<usagi_pkg::Package>) -> Vec<String> {
         let mut packages = vec![package.name.clone()];
+        for n in &self.visible {
+            if !packages.iter().any(|p| p.eq_ignore_ascii_case(n)) {
+                packages.push(n.clone());
+            }
+        }
         for import in package.imports() {
             if import.outer == ObjectRef::Null {
                 let n = package.name(import.object_name).to_string();

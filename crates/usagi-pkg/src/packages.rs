@@ -273,8 +273,22 @@ impl Packages {
     }
 
     /// Adds a package that has been read, in place of any of the same name.
+    /// What was worked out about the one it replaces is forgotten.
     pub fn add(&self, package: Package) -> Arc<Package> {
         let package = Arc::new(package);
+        let name = package.name.to_lowercase();
+        self.structs
+            .write()
+            .expect("lock")
+            .retain(|(owner, _), _| *owner != name);
+        self.functions
+            .write()
+            .expect("lock")
+            .retain(|(owner, _), _| *owner != name);
+        self.resolved
+            .write()
+            .expect("lock")
+            .retain(|(owner, _), _| *owner != name);
         self.loaded
             .write()
             .expect("lock")

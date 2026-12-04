@@ -333,6 +333,26 @@ impl PackageEditor {
         Ok(())
     }
 
+    /// Sets the flags of an export (a class that turns out to be native, as
+    /// its declaration is read after the export is added).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unwritable`] if `export` isn't an export of the package.
+    pub fn set_flags(&mut self, export: ObjectRef, flags: ObjectFlags) -> Result<()> {
+        let ObjectRef::Export(index) = export else {
+            return Err(Error::Unwritable(format!(
+                "only an export has flags, not object {}",
+                export.raw()
+            )));
+        };
+        let entry = self.tables.exports.get_mut(index).ok_or_else(|| {
+            Error::Unwritable(format!("there's no export {index} to set the flags of"))
+        })?;
+        entry.flags = flags;
+        Ok(())
+    }
+
     /// Adds an export with no data (a package, or a group).
     pub fn add_empty(
         &mut self,

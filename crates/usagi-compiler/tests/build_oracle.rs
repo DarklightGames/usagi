@@ -1,0 +1,175 @@
+//! A package built from source, compared object by object with the one UCC
+//! wrote. Ignored unless `USAGI_ORACLE_MOD` and `USAGI_ORACLE_SOURCE` are
+//! set as for `oracle.rs`; `USAGI_BUILD_PACKAGE` is the package (default
+//! `DH_Artillery`) and `USAGI_BUILD_VISIBLE` the packages it may name, in
+//! order.
+mod support;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use usagi_compiler::{Builder, Source};
+use usagi_core::source::decode;
+use usagi_pkg::{ObjectRef, Package};
+use usagi_runtime::game::Game;
+
+fn source_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            source_files(&path, out);
+        } else if path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("uc"))
+        {
+            out.push(path);
+        }
+    }
+    out.sort();
+}
+
+/// Every object of a package by lowercase path: its class, what it
+/// extends, its flags and its data, all in text with references as paths.
+fn objects(package: &Package) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    for i in 0..package.exports().len() {
+        let Some(path) = package.full_path(ObjectRef::Export(i)) else {
+            continue;
+        };
+        let e = &package.exports()[i];
+        let class = package
+            .full_path(e.class)
+            .unwrap_or_else(|| "Core.Class".into());
+        let text = format!(
+            "{} | super {} | flags {:#x}\n    {}",
+            class,
+            package.full_path(e.super_struct).unwrap_or_default(),
+            e.flags.0,
+            support::describe::describe(package, i)
+        );
+        // Names have the spelling their first use gave them (table order
+        // isn't built yet), so case is left out.
+        map.insert(path.to_lowercase(), text.to_lowercase());
+    }
+    map
+}
+
+#[test]
+#[ignore = "needs a compiled mod, see the module's documentation"]
+fn built_package_is_the_same_as_uccs() {
+    let (Ok(mod_dir), Ok(source)) = (
+        std::env::var("USAGI_ORACLE_MOD"),
+        std::env::var("USAGI_ORACLE_SOURCE"),
+    ) else {
+        panic!("set USAGI_ORACLE_MOD and USAGI_ORACLE_SOURCE");
+    };
+    let name = std::env::var("USAGI_BUILD_PACKAGE").unwrap_or("DH_Artillery".into());
+    // The packages before it in the mod's `EditPackages`.
+    let ini = std::fs::read_dir(Path::new(&mod_dir).join("System"))
+        .expect("the mod's system folder")
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| {
+            p.extension().is_some_and(|e| e.eq_ignore_ascii_case("ini"))
+                && !p.to_string_lossy().to_lowercase().contains("user")
+                && !p.to_string_lossy().to_lowercase().contains("default")
+        })
+        .expect("the mod's ini");
+    let ini = decode(&std::fs::read(ini).expect("ini"));
+    let mut visible: Vec<String> = Vec::new();
+    for line in ini.lines() {
+        if let Some(package) = line.trim().strip_prefix("EditPackages=") {
+            if package.eq_ignore_ascii_case(&name) {
+                break;
+            }
+            visible.push(package.to_string());
+        }
+    }
+    let game = Game::find(Path::new(&mod_dir)).expect("a game");
+    let packages = Arc::new(game.packages());
+    let compiled = packages.get(&name).expect("the compiled package");
+    let theirs = objects(&compiled);
+    let mut files = Vec::new();
+    source_files(&Path::new(&source).join(&name).join("Classes"), &mut files);
+    let precedences = usagi_core::Precedences::stock();
+    let sources: Vec<Source> = files
+        .iter()
+        .map(|file| {
+            let text = decode(&std::fs::read(file).expect("source"));
+            let program = usagi_core::parse_program_with_precedences(
+                &text,
+                &Default::default(),
+                &precedences,
+            )
+            .expect("it parses")
+            .program;
+            Source { text, program }
+        })
+        .collect();
+    let editor = Builder::new(Arc::clone(&packages), &name, visible)
+        .expect("a builder")
+        .build(&sources)
+        .unwrap_or_else(|e| panic!("building failed: {e}"));
+    let bytes = editor.to_bytes(&packages).expect("the package writes");
+    if let Ok(path) = std::env::var("USAGI_BUILD_SAVE") {
+        std::fs::write(path, &bytes).unwrap();
+    }
+    let mut ours = Package::from_bytes(&bytes).expect("it reads");
+    ours.name = name.clone();
+    if let Ok(class) = std::env::var("USAGI_BUILD_CHAIN") {
+        println!("OURS   {}", support::describe::chain(&ours, &class).join(" "));
+        println!("THEIRS {}", support::describe::chain(&compiled, &class).join(" "));
+    }
+    let ours = objects(&ours);
+    // Only what the source makes: no defaults yet, so objects UCC makes
+    // beyond declarations (and the code in them) are left out.
+    let mut same = 0;
+    let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
+    let mut shown = 0;
+    for (path, text) in &ours {
+        match theirs.get(path) {
+            Some(t) if t == text => same += 1,
+            Some(t) => {
+                let kind = text.split(" | ").next().unwrap().to_string();
+                *kinds.entry(format!("different {kind}")).or_default() += 1;
+                if shown < 400 {
+                    shown += 1;
+                    let at = text
+                        .bytes()
+                        .zip(t.bytes())
+                        .position(|(a, b)| a != b)
+                        .unwrap_or(0)
+                        .saturating_sub(60);
+                    let cut = |s: &str| s.replace('\n', " ").chars().skip(at).take(260).collect::<String>();
+                    println!("{path}\n  ours:   {}\n  theirs: {}", cut(text), cut(t));
+                }
+            }
+            None => {
+                let kind = text.split(" | ").next().unwrap().to_string();
+                *kinds.entry(format!("only ours {kind}")).or_default() += 1;
+                if shown < 400 {
+                    shown += 1;
+                    println!("only ours: {path}");
+                }
+            }
+        }
+    }
+    for (path, text) in &theirs {
+        if !ours.contains_key(path) {
+            let kind = text.split(" | ").next().unwrap().to_string();
+            *kinds.entry(format!("only theirs {kind}")).or_default() += 1;
+        }
+    }
+    println!(
+        "{same} the same of {} ours / {} theirs",
+        ours.len(),
+        theirs.len()
+    );
+    for (kind, n) in kinds {
+        println!("  {n:5} {kind}");
+    }
+}

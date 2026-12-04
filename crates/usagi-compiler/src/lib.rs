@@ -8,6 +8,7 @@
 //! the same code can be linked into a package being written or checked
 //! against one UCC wrote.
 
+mod build;
 mod compile;
 mod declare;
 mod env;
@@ -15,6 +16,7 @@ mod import;
 mod link;
 mod types;
 
+pub use build::{Builder, Source};
 pub use compile::{
     Replicated, Replication, StateCode, compile_function, compile_replication, compile_state,
     compile_state_function,
