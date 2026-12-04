@@ -766,12 +766,18 @@ impl Compiler<'_> {
             offset: 0,
             condition: Box::new(s.remove(0)),
         }));
-        self.enter(NestKind::For);
-        self.block(&f.body)?;
-        let next = self.pos;
         let Some(post) = &f.post else {
             bail!("'For': Bad command or expression");
         };
+        // UCC compiles the increment before the body and drops the code
+        // (`PerformRetry( ForRetry, 1, 0 )`), then again after it.
+        let (out, pos) = (self.out.len(), self.pos);
+        self.affector(post)?;
+        self.out.truncate(out);
+        self.pos = pos;
+        self.enter(NestKind::For);
+        self.block(&f.body)?;
+        let next = self.pos;
         self.affector(post)?;
         self.push(vec![Expr::Jump(
             u16::try_from(start).expect("code smaller than 64 KiB"),
@@ -1057,6 +1063,7 @@ impl Compiler<'_> {
     /// in the class's context.
     fn static_delegate(&mut self, operand: &AstNode<Expression>, name: &str) -> Result<Typed> {
         let object = self.expr(operand, &Ty::of(Kind::None), None, None)?;
+        self.depend(&object.ty);
         let (class, class_context) = match (&object.ty.class, &object.ty.meta) {
             (Some(Cls::Class), Some(meta)) => (meta.clone(), true),
             _ => (self.context_class(&object.ty)?, false),
@@ -1261,6 +1268,7 @@ impl Compiler<'_> {
             return self.default_variable(&class, name);
         };
         let object = self.expr(operand, &Ty::of(Kind::None), None, None)?;
+        self.depend(&object.ty);
         match (&object.ty.class, &object.ty.meta) {
             (Some(Cls::Class), Some(meta)) => {
                 let meta = meta.clone();
@@ -1616,6 +1624,26 @@ impl Compiler<'_> {
         self.linker.object(path)
     }
 
+    /// A dependency of the class on the class of the object whose member
+    /// `.` reaches (`AddDependency( PropertyClass, 0 )`), and for a class
+    /// object on the class it limits to as well.
+    fn depend(&mut self, ty: &Ty) {
+        match (&ty.class, &ty.meta) {
+            (Some(Cls::Class), meta) => {
+                self.linker.depend("Core.Class");
+                if let Some(meta) = meta {
+                    let path = self.env.path(meta);
+                    self.linker.depend(&path);
+                }
+            }
+            (Some(class), _) => {
+                let path = self.env.cls_path(class);
+                self.linker.depend(&path);
+            }
+            _ => {}
+        }
+    }
+
     /// `operand.name`: a tag of an enum, a dynamic array's length, a
     /// member of a struct, or a member of an object.
     fn member(
@@ -1649,6 +1677,7 @@ impl Compiler<'_> {
         if object.ty.kind == Kind::Struct && object.ty.array_dim == 1 {
             return self.struct_member(object, name);
         }
+        self.depend(&object.ty);
         let class = self.context_class(&object.ty)?;
         let member = self.field(&class, name, true, required)?;
         self.context(object, member, false)
@@ -1916,6 +1945,7 @@ impl Compiler<'_> {
                 if object.ty.array_dim == 0 {
                     return self.dynamic_array_method(object, &target.string, arguments);
                 }
+                self.depend(&object.ty);
                 let class = self.context_class(&object.ty)?;
                 let function = self.function_in(&class, &target.string)?;
                 let (frag, ty) = self.call_function(&function, arguments, false, &target.string)?;
@@ -1932,6 +1962,7 @@ impl Compiler<'_> {
                     return self.static_call(&class, &target.string, arguments);
                 };
                 let object = self.expr(operand, &Ty::of(Kind::None), None, None)?;
+                self.depend(&object.ty);
                 match (&object.ty.class, &object.ty.meta) {
                     (Some(Cls::Class), Some(meta)) => {
                         let meta = meta.clone();

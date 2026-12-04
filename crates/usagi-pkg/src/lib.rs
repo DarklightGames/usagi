@@ -38,6 +38,7 @@ macro_rules! fields {
 pub mod archive;
 mod bsp;
 mod class;
+mod crc;
 pub mod diff;
 mod edit;
 mod editor;
@@ -73,6 +74,7 @@ pub use class::{
     Class, Const, Dependency, Enum, Field, Function, PropertyDecl, PropertyKind, State, StateFrame,
     Struct, TextBuffer,
 };
+pub use crc::str_crc;
 pub use edit::set_package_flags;
 pub use editor::PackageEditor;
 pub use error::{Error, Result};

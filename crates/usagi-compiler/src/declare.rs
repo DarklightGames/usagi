@@ -1232,3 +1232,97 @@ pub fn package_imports(env: &Env, class: &Scope) -> Vec<String> {
     }
     imports
 }
+
+/// The names the engine fixes the indices of for the events it sends
+/// (`NAME_PROBEMIN` to `NAME_PROBEMAX`, `Core/Inc/UnNames.h`): a state's
+/// probe and ignore masks have a bit for each, by its index less 300.
+const PROBE_NAMES: [(u32, &str); 63] = [
+    (301, "Destroyed"),
+    (302, "GainedChild"),
+    (303, "LostChild"),
+    (304, "Created"),
+    (305, "Probe5"),
+    (306, "Trigger"),
+    (307, "UnTrigger"),
+    (308, "Timer"),
+    (309, "HitWall"),
+    (310, "Falling"),
+    (311, "Landed"),
+    (312, "PhysicsVolumeChange"),
+    (313, "Touch"),
+    (314, "UnTouch"),
+    (315, "Bump"),
+    (316, "BeginState"),
+    (317, "EndState"),
+    (318, "BaseChange"),
+    (319, "Attach"),
+    (320, "Detach"),
+    (321, "ActorEntered"),
+    (322, "ActorLeaving"),
+    (323, "ZoneChange"),
+    (324, "AnimEnd"),
+    (325, "EndedRotation"),
+    (326, "InterpolateEnd"),
+    (327, "EncroachingOn"),
+    (328, "EncroachedBy"),
+    (329, "NotifyTurningInPlace"),
+    (330, "HeadVolumeChange"),
+    (331, "PostTouch"),
+    (332, "PawnEnteredVolume"),
+    (333, "MayFall"),
+    (334, "CheckDirectionChange"),
+    (335, "PawnLeavingVolume"),
+    (336, "Tick"),
+    (337, "PlayerTick"),
+    (338, "ModifyVelocity"),
+    (339, "CheckMovementTransition"),
+    (340, "SeePlayer"),
+    (341, "EnemyNotVisible"),
+    (342, "HearNoise"),
+    (343, "UpdateEyeHeight"),
+    (344, "SeeMonster"),
+    (345, "SeeFriend"),
+    (346, "SpecialHandling"),
+    (347, "BotDesireability"),
+    (348, "NotifyBump"),
+    (349, "NotifyPhysicsVolumeChange"),
+    (350, "AIHearSound"),
+    (351, "NotifyHeadVolumeChange"),
+    (352, "NotifyLanded"),
+    (353, "NotifyHitWall"),
+    (354, "PostNetReceive"),
+    (355, "PreBeginPlay"),
+    (356, "BeginPlay"),
+    (357, "PostBeginPlay"),
+    (358, "Probe58"),
+    (359, "PhysicsChangedFor"),
+    (360, "ActorEnteredVolume"),
+    (361, "ActorLeavingVolume"),
+    (362, "PrepareForMove"),
+    (363, "All"),
+];
+
+/// The bit of a probe function in a state's masks, by name.
+pub fn probe_bit(name: &str) -> Option<u64> {
+    PROBE_NAMES
+        .iter()
+        .find(|(_, n)| n.eq_ignore_ascii_case(name))
+        .map(|(index, _)| 1u64 << (index - 300))
+}
+
+/// The probe mask of a class or state (`PostParse`): the probe functions it
+/// defines, and those of the class or state it extends (`inherited`).
+pub fn probe_mask<'a>(
+    functions: impl IntoIterator<Item = &'a FunctionDeclaration>,
+    inherited: u64,
+) -> u64 {
+    let mut mask = inherited;
+    for function in functions {
+        if function.body.is_some() {
+            if let Some(bit) = probe_bit(&function.name.string) {
+                mask |= bit;
+            }
+        }
+    }
+    mask
+}

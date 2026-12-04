@@ -13,4 +13,9 @@ pub trait Linker {
 
     /// The reference to the name `name`.
     fn name(&mut self, name: &str) -> NameRef;
+
+    /// Notes that the code uses a member of an object of class `class`
+    /// (`UClass::AddDependency`, shallow), once for each use, in the order
+    /// UCC meets them. The class record lists them.
+    fn depend(&mut self, _class: &str) {}
 }

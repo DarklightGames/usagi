@@ -28,6 +28,7 @@ struct OracleLinker {
     package: Arc<Package>,
     objects: HashMap<String, ObjectRef>,
     missing: Vec<String>,
+    depends: Vec<String>,
 }
 
 impl OracleLinker {
@@ -49,6 +50,7 @@ impl OracleLinker {
             package,
             objects,
             missing: Vec::new(),
+            depends: Vec::new(),
         }
     }
 }
@@ -74,6 +76,10 @@ impl OracleLinker {
 }
 
 impl Linker for OracleLinker {
+    fn depend(&mut self, class: &str) {
+        self.depends.push(class.to_string());
+    }
+
     fn object(&mut self, path: &str) -> ObjectRef {
         match self.objects.get(&path.to_lowercase()) {
             Some(object) => *object,
@@ -186,6 +192,37 @@ fn check_package(game: &Game, source: &Path, package_name: &str, tally: &mut Tal
                     c.state.state_flags
                 ),
                 pk.full_path(c.state.structure.field.super_field),
+            );
+            let st = &c.state.structure;
+            let tb = |o: ObjectRef| -> String {
+                match o {
+                    ObjectRef::Export(i) => {
+                        let (tb, _) = pk
+                            .read_native::<usagi_pkg::TextBuffer>(i, pk.native_start(i).unwrap())
+                            .unwrap();
+                        format!(
+                            "pos {} top {} len {} flags {:?} name {}",
+                            tb.pos,
+                            tb.top,
+                            tb.text.text().len(),
+                            pk.exports()[i].flags,
+                            pk.name(pk.exports()[i].object_name)
+                        )
+                    }
+                    other => format!("{other:?}"),
+                }
+            };
+            eprintln!(
+                "CLASSREC {path}: line {} text_pos {} friendly {} sflags {:?} script {} script_text [{}] children {:?} next {:?} exportflags {:?}",
+                st.line,
+                st.text_pos,
+                pk.name(st.friendly_name.0 as usize),
+                st.struct_flags,
+                st.script.exprs.len(),
+                tb(st.script_text),
+                st.children,
+                st.field.next,
+                pk.exports()[class.export].flags,
             );
         }
         // The class's variables.
@@ -555,6 +592,7 @@ fn check_package(game: &Game, source: &Path, package_name: &str, tally: &mut Tal
                 None => tally.same += 1,
             }
         }
+        let mut deps: HashMap<String, Vec<String>> = HashMap::new();
         // Every function with a body: the class's, then each state's.
         let mut jobs: Vec<(Option<String>, &usagi_core::ast::FunctionDeclaration)> = Vec::new();
         for statement in &parsed.program.statements {
@@ -586,7 +624,12 @@ fn check_package(game: &Game, source: &Path, package_name: &str, tally: &mut Tal
                 .read_native::<State>(scope.export, package.native_start(scope.export).unwrap())
                 .expect("the state");
             let mut linker = OracleLinker::new(Arc::clone(&package));
-            match compile_state(&env, &mut linker, &class, state, &text) {
+            let result = compile_state(&env, &mut linker, &class, state, &text);
+            deps.insert(
+                format!("state {}", state.name.string.to_lowercase()),
+                std::mem::take(&mut linker.depends),
+            );
+            match result {
                 Ok(code) => {
                     let expected = &compiled.structure.script.exprs;
                     if &code.exprs == expected
@@ -730,6 +773,14 @@ fn check_package(game: &Game, source: &Path, package_name: &str, tally: &mut Tal
                     &text,
                 ),
             };
+            deps.insert(
+                format!(
+                    "fn {} {}",
+                    state.as_deref().unwrap_or("").to_lowercase(),
+                    declaration.name.string.to_lowercase()
+                ),
+                std::mem::take(&mut linker.depends),
+            );
             match result {
                 Ok(exprs) => {
                     let expected: &Vec<Expr> = &compiled.structure.script.exprs;
@@ -770,6 +821,120 @@ fn check_package(game: &Game, source: &Path, package_name: &str, tally: &mut Tal
                         tally.different.push(format!("{label}: error: {full}"));
                     }
                 }
+            }
+        }
+        // The class's dependencies: itself and its superclass, then the
+        // classes whose members the code reaches, in the order UCC compiles
+        // it: a class's functions and states from the last declared back, a
+        // state's functions, then its code.
+        {
+            let label = format!("{path} (dependencies)");
+            let has_replication = parsed
+                .program
+                .statements
+                .iter()
+                .any(|s| matches!(s.data, ProgramStatement::ReplicationBlock(_)));
+            let mut ours: Vec<String> = vec![path.clone()];
+            if let Some(parent) = env.superclass(&class) {
+                ours.push(env.path(&parent));
+            }
+            for statement in parsed.program.statements.iter().rev() {
+                match &statement.data {
+                    ProgramStatement::FunctionDeclaration(f) => {
+                        let key = format!("fn  {}", f.data.name.string.to_lowercase());
+                        ours.extend(deps.get(&key).cloned().unwrap_or_default());
+                    }
+                    ProgramStatement::StateDeclaration(state) => {
+                        let name = state.name.string.to_lowercase();
+                        for inner in state.statements.iter().rev() {
+                            if let StateStatement::FunctionDeclaration(f) = inner {
+                                let key =
+                                    format!("fn {name} {}", f.data.name.string.to_lowercase());
+                                ours.extend(deps.get(&key).cloned().unwrap_or_default());
+                            }
+                        }
+                        ours.extend(
+                            deps.get(&format!("state {name}"))
+                                .cloned()
+                                .unwrap_or_default(),
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            let (record, _) = class.package.class(class.export).unwrap();
+            let theirs: Vec<String> = record
+                .dependencies
+                .iter()
+                .map(|d| package.full_path(d.class).unwrap_or_default())
+                .collect();
+            // The checksum of each one's script text: from the source if the
+            // class is among it, else from the package that holds it.
+            let crc_of = |dep: &str| -> u32 {
+                if dep.eq_ignore_ascii_case("core.class") {
+                    return 0;
+                }
+                // The text of a class of a package that's already compiled is
+                // the one it saved, whatever the source says now.
+                if let Some(scope) = packages.class_scope(dep) {
+                    let (record, _) = scope.package.class(scope.export).unwrap();
+                    if let ObjectRef::Export(i) = record.state.structure.script_text {
+                        let (tb, _) = scope
+                            .package
+                            .read_native::<usagi_pkg::TextBuffer>(
+                                i,
+                                scope.package.native_start(i).unwrap(),
+                            )
+                            .unwrap();
+                        return usagi_pkg::str_crc(&tb.text.text());
+                    }
+                }
+                let (pkg, name) = dep.split_once('.').unwrap();
+                let file = source.join(pkg).join("Classes").join(format!("{name}.uc"));
+                match std::fs::read(&file) {
+                    Ok(bytes) => {
+                        usagi_pkg::str_crc(&usagi_compiler::class_text(&decode(&bytes)).script_text)
+                    }
+                    Err(_) => 0,
+                }
+            };
+            for (i, d) in record.dependencies.iter().enumerate() {
+                let dep = package.full_path(d.class).unwrap_or_default();
+                let deep = u32::from(i < 2);
+                // The class itself: its own text, as this source gives it.
+                let crc = if i == 0 {
+                    usagi_pkg::str_crc(&usagi_compiler::class_text(&text).script_text)
+                } else {
+                    crc_of(&dep)
+                };
+                if d.deep != deep || d.script_text_crc != crc {
+                    tally.different.push(format!(
+                        "{label}: dependency {i} {dep}: deep {deep} / {}, checksum {crc} / {}",
+                        d.deep, d.script_text_crc
+                    ));
+                    break;
+                }
+            }
+            let lower = |v: &[String]| v.iter().map(|s| s.to_lowercase()).collect::<Vec<_>>();
+            if has_replication {
+                // Replication conditions come first; not yet compiled.
+            } else if lower(&ours) == lower(&theirs) {
+                tally.same += 1;
+            } else {
+                let at = ours
+                    .iter()
+                    .zip(&theirs)
+                    .position(|(a, b)| !a.eq_ignore_ascii_case(b))
+                    .unwrap_or(ours.len().min(theirs.len()));
+                tally.different.push(format!(
+                    "{label}: differs at {at} of {}/{}: {:?} / {:?}\n  ours:   {:?}\n  theirs: {:?}",
+                    ours.len(),
+                    theirs.len(),
+                    ours.get(at),
+                    theirs.get(at),
+                    &ours[at.saturating_sub(3)..(at + 4).min(ours.len())],
+                    &theirs[at.saturating_sub(3)..(at + 4).min(theirs.len())]
+                ));
             }
         }
         let _ = StateStatement::ConstDeclaration;
@@ -1128,6 +1293,78 @@ fn check_class(
     {
         return Some(format!("within {within_ours:?} / {within_theirs:?}"));
     }
+    // Its state's record: the probe functions it defines, and that of the
+    // class it extends; nothing ignored, no label table.
+    let defined = program.statements.iter().filter_map(|s| match &s.data {
+        ProgramStatement::FunctionDeclaration(f) => Some(&f.data),
+        _ => None,
+    });
+    let inherited = parent_probe(env, class);
+    let probe = usagi_compiler::probe_mask(defined, inherited);
+    if probe != record.state.probe_mask
+        || record.state.ignore_mask != u64::MAX
+        || record.state.label_table_offset != 0xFFFF
+        || record.state.state_flags != 0
+    {
+        return Some(format!(
+            "state {probe:#x} / {:#x}, {:#x}, {:#x}, {:#x}",
+            record.state.probe_mask,
+            record.state.ignore_mask,
+            record.state.label_table_offset,
+            record.state.state_flags
+        ));
+    }
+    // Its text and its place in the package.
+    let st = &record.state.structure;
+    let imported = usagi_compiler::class_text(text);
+    let text_of = |o: ObjectRef| -> Option<String> {
+        match o {
+            ObjectRef::Export(i) => {
+                let (tb, _) = pk
+                    .read_native::<usagi_pkg::TextBuffer>(i, pk.native_start(i).unwrap())
+                    .ok()?;
+                if tb.pos != 0 || tb.top != 0 {
+                    return Some(format!("<pos {} top {}>", tb.pos, tb.top));
+                }
+                Some(tb.text.text())
+            }
+            _ => None,
+        }
+    };
+    if let Ok(dir) = std::env::var("USAGI_DUMP_TEXT") {
+        if text_of(st.script_text).as_deref() != Some(imported.script_text.as_str()) {
+            std::fs::write(format!("{dir}/{}.stored", declaration.name.string), text_of(st.script_text).unwrap_or_default()).unwrap();
+            std::fs::write(format!("{dir}/{}.ours", declaration.name.string), &imported.script_text).unwrap();
+        }
+    }
+    if text_of(st.script_text).as_deref() != Some(imported.script_text.as_str()) {
+        return Some("script text".to_string());
+    }
+    if !pk
+        .name(st.friendly_name.0 as usize)
+        .eq_ignore_ascii_case(&declaration.name.string)
+        || st.struct_flags.unwrap_or(0) != 0
+    {
+        return Some("record".to_string());
+    }
+    let has_replication = program
+        .statements
+        .iter()
+        .any(|s| matches!(s.data, ProgramStatement::ReplicationBlock(_)));
+    if !has_replication && (st.line != -1 || st.text_pos != -1 || !st.script.exprs.is_empty()) {
+        return Some("replication record".to_string());
+    }
+    // `RF_Public | RF_Standalone | RF_LoadForClient | ...`, and `RF_Native`.
+    let flags = pk.exports()[class.export].flags.0;
+    let expected = 0x000F_0004
+        | if header.native || native {
+            0x0400_0000
+        } else {
+            0
+        };
+    if flags != expected {
+        return Some(format!("object flags {expected:#x} / {flags:#x}"));
+    }
     let imports: Vec<String> = record.package_imports.iter().map(|n| name(*n)).collect();
     let ours = usagi_compiler::package_imports(env, class);
     // Names are case-insensitive, and which spelling is saved is for the
@@ -1138,4 +1375,12 @@ fn check_class(
     }
     let _ = packages;
     None
+}
+
+/// The probe mask of the class `class` extends.
+fn parent_probe(env: &Env, class: &usagi_pkg::Scope) -> u64 {
+    env.superclass(class).map_or(0, |p| {
+        let (pr, _) = p.package.class(p.export).unwrap();
+        pr.state.probe_mask
+    })
 }
