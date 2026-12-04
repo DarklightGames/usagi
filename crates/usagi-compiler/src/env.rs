@@ -1,8 +1,9 @@
 //! The compiled packages the code is compiled against.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, RwLock};
 
-use usagi_pkg::{Decl, Enum, ObjectRef, Packages, Scope, StructRef, Type};
+use usagi_pkg::{Const, Decl, Enum, ObjectRef, Packages, Scope, StructRef, Type};
 
 use crate::types::{Cls, Kind, Ty};
 use crate::{Result, bail};
@@ -14,11 +15,17 @@ const MAX_CHAIN: usize = 64;
 /// which declare the classes, their variables and functions.
 pub struct Env {
     pub packages: Arc<Packages>,
+    /// The constants, enums and structs of each package, by lowercase
+    /// package name.
+    members: RwLock<HashMap<String, Arc<HashMap<(usize, String), usize>>>>,
 }
 
 impl Env {
     pub fn new(packages: Arc<Packages>) -> Env {
-        Env { packages }
+        Env {
+            packages,
+            members: RwLock::new(HashMap::new()),
+        }
     }
 
     /// The class at `path` (`Engine.Actor`).
@@ -162,6 +169,12 @@ pub enum Field {
     /// A property, and the class that declares it.
     Property(Scope, Arc<Decl>),
     Function(Arc<usagi_pkg::FunctionDecl>),
+    /// A constant (`const X = 5;`): its value as source text.
+    Const(String),
+    /// An enum, by its export.
+    Enum(Scope),
+    /// A struct, by its export.
+    Struct(Scope),
 }
 
 impl Env {
@@ -188,6 +201,20 @@ impl Env {
             if let Some(function) = functions.iter().find(|f| f.name.eq_ignore_ascii_case(name)) {
                 return Ok(Some(Field::Function(Arc::clone(function))));
             }
+            if let Some(export) = self.member(&scope, name) {
+                let found = Scope {
+                    package: Arc::clone(&scope.package),
+                    export,
+                };
+                match scope.package.class_name(&scope.package.exports()[export]) {
+                    "Const" => {
+                        let (value, _) = self.read::<Const>(&found)?;
+                        return Ok(Some(Field::Const(value.value.text())));
+                    }
+                    "Enum" => return Ok(Some(Field::Enum(found))),
+                    _ => return Ok(Some(Field::Struct(found))),
+                }
+            }
             current = self.superclass(&scope);
         }
         Ok(None)
@@ -210,11 +237,150 @@ impl Env {
     }
 
     /// The class named `name` (`FindObject<UClass>( ANY_PACKAGE, ... )`),
-    /// found in the packages of `class`'s dependencies.
+    /// found in `from`'s package and the packages it imports from.
     pub fn find_class_by_name(&self, from: &Scope, name: &str) -> Result<Scope> {
         let name = name.rsplit('.').next().unwrap_or(name);
+        for package in self.visible_packages(from) {
+            if let Some(scope) = self.packages.class_scope(&format!("{package}.{name}")) {
+                return Ok(scope);
+            }
+        }
+        bail!("Class '{name}' not found")
+    }
+
+    /// The class at `path`, where `Core.Class` and the classes the engine
+    /// declares in C++ alone are allowed.
+    pub fn cls(&self, path: &str) -> Result<Cls> {
+        if path.eq_ignore_ascii_case("core.class") {
+            return Ok(Cls::Class);
+        }
+        match self.packages.find_class(path) {
+            Some(StructRef::Script(scope)) => Ok(Cls::Script(scope)),
+            Some(StructRef::Native(native)) => Ok(Cls::Native(native)),
+            None => bail!("can't find class '{path}'"),
+        }
+    }
+
+    /// The path of a class (`Engine.Actor`).
+    pub fn cls_path(&self, class: &Cls) -> String {
+        match class {
+            Cls::Class => "Core.Class".to_string(),
+            Cls::Script(scope) => self.path(scope),
+            Cls::Native(native) => native.path.to_string(),
+        }
+    }
+
+    /// A class's superclass. `Core.Class` extends `Core.Object`, through
+    /// classes the packages don't export, which this skips.
+    pub fn cls_superclass(&self, class: &Cls) -> Option<Cls> {
+        match class {
+            Cls::Class => self.cls("Core.Object").ok(),
+            Cls::Script(scope) => self.superclass(scope).map(Cls::Script),
+            Cls::Native(native) => native.superclass.and_then(|path| self.cls(path).ok()),
+        }
+    }
+
+    /// Whether `class` is `parent` or extends it.
+    pub fn cls_is_child_of(&self, class: &Cls, parent: &Cls) -> bool {
+        let mut current = Some(class.clone());
+        for _ in 0..MAX_CHAIN {
+            let Some(class) = current else {
+                return false;
+            };
+            if class == *parent {
+                return true;
+            }
+            current = self.cls_superclass(&class);
+        }
+        false
+    }
+}
+
+/// The kinds of export a class has that aren't properties or functions.
+const MEMBER_CLASSES: [&str; 3] = ["Const", "Enum", "Struct"];
+
+impl Env {
+    /// Reads the native data of an export.
+    pub fn read<T: usagi_pkg::archive::Serialize>(&self, scope: &Scope) -> Result<(T, usize)> {
+        let package = &scope.package;
+        let start = match package.native_start(scope.export) {
+            Ok(start) => start,
+            Err(e) => bail!("can't read '{}': {e}", self.path(scope)),
+        };
+        match package.read_native::<T>(scope.export, start) {
+            Ok(value) => Ok(value),
+            Err(e) => bail!("can't read '{}': {e}", self.path(scope)),
+        }
+    }
+
+    /// The export of the constant, enum or struct called `name` that
+    /// `class` declares itself.
+    fn member(&self, class: &Scope, name: &str) -> Option<usize> {
+        let index = self.members(&class.package);
+        index
+            .get(&(class.export, name.to_ascii_lowercase()))
+            .copied()
+    }
+
+    /// The constants, enums and structs of every class in a package, by the
+    /// class's export and their names in lowercase.
+    fn members(&self, package: &Arc<usagi_pkg::Package>) -> Arc<HashMap<(usize, String), usize>> {
+        let key = package.name.to_ascii_lowercase();
+        if let Some(index) = self.members.read().expect("lock").get(&key) {
+            return Arc::clone(index);
+        }
+        let mut index = HashMap::new();
+        for (i, export) in package.exports().iter().enumerate() {
+            if let ObjectRef::Export(outer) = export.outer {
+                if MEMBER_CLASSES.contains(&package.class_name(export)) {
+                    index.insert(
+                        (outer, package.name(export.object_name).to_ascii_lowercase()),
+                        i,
+                    );
+                }
+            }
+        }
+        let index = Arc::new(index);
+        self.members
+            .write()
+            .expect("lock")
+            .insert(key, Arc::clone(&index));
+        index
+    }
+
+    /// The enum called `name` (`FindObject<UEnum>( ANY_PACKAGE, ... )`),
+    /// in `from`'s package and the packages it imports from.
+    pub fn find_enum_by_name(&self, from: &Scope, name: &str) -> Option<Scope> {
+        let name = name.to_ascii_lowercase();
+        for package in self.visible_packages(from) {
+            let Some(package) = self.packages.get(&package) else {
+                continue;
+            };
+            let members = self.members(&package);
+            let mut found: Vec<usize> = members
+                .iter()
+                .filter(|((_, member), export)| {
+                    *member == name && package.class_name(&package.exports()[**export]) == "Enum"
+                })
+                .map(|(_, &export)| export)
+                .collect();
+            found.sort_unstable();
+            if let Some(&export) = found.first() {
+                return Some(Scope { package, export });
+            }
+        }
+        None
+    }
+
+    /// The properties of a struct, its superclass's after its own.
+    pub fn struct_members(&self, structure: &StructRef) -> Option<Vec<Arc<Decl>>> {
+        self.packages.struct_properties_in(structure)
+    }
+
+    /// The packages a class's code can refer to: its own, and those its
+    /// package imports from.
+    fn visible_packages(&self, from: &Scope) -> Vec<String> {
         let package = &from.package;
-        // The class's own package, then the packages it imports from.
         let mut packages = vec![package.name.clone()];
         for import in package.imports() {
             if import.outer == ObjectRef::Null {
@@ -224,43 +390,77 @@ impl Env {
                 }
             }
         }
-        for package in packages {
-            if let Some(scope) = self.packages.class_scope(&format!("{package}.{name}")) {
-                return Ok(scope);
-            }
-        }
-        bail!("Class '{name}' not found")
+        packages
     }
 }
 
+/// `PROPERTY_ALIGNMENT`.
+const ALIGNMENT: usize = 4;
+
+fn align(offset: usize, to: usize) -> usize {
+    offset.div_ceil(to) * to
+}
+
 impl Env {
-    /// The class at `path`, where `Core.Class` is allowed.
-    pub fn cls(&self, path: &str) -> Result<Cls> {
-        if path.eq_ignore_ascii_case("core.class") {
-            Ok(Cls::Class)
-        } else {
-            self.class(path).map(Cls::Script)
+    /// The size of a struct in memory (`UStruct::PropertiesSize`): its
+    /// superclass's, then each property at its offset, as
+    /// `UProperty::Link` places them.
+    pub fn struct_size(&self, structure: &Scope) -> Result<usize> {
+        let mut size = match self.superclass(structure) {
+            Some(parent) => align(self.struct_size(&parent)?, 4),
+            None => 0,
+        };
+        let Some(properties) = self.packages.own_properties(structure) else {
+            bail!("can't read the members of '{}'", self.path(structure));
+        };
+        // The offset and mask of the last bool, which the next may share.
+        let mut last_bool: Option<(usize, u32)> = None;
+        for property in properties {
+            let dim = usize::try_from(property.array_dim.max(1)).unwrap_or(1);
+            let (element, alignment, is_bool) = match &property.ty {
+                Type::Byte(_) => (1, 1, false),
+                Type::Int | Type::Float | Type::Name | Type::Object { .. } | Type::Pointer => {
+                    (4, 4, false)
+                }
+                Type::Bool => (4, 4, true),
+                Type::Delegate => (8, 4, false),
+                Type::Str | Type::Array(_) | Type::Map => (12, ALIGNMENT, false),
+                Type::FixedArray(..) | Type::Unknown => {
+                    bail!("can't size a member of '{}'", self.path(structure))
+                }
+                Type::Struct(_, Some(StructRef::Script(inner))) => {
+                    let element = self.struct_size(inner)?;
+                    (
+                        element,
+                        if element == 2 {
+                            2
+                        } else if element >= 4 {
+                            4
+                        } else {
+                            1
+                        },
+                        false,
+                    )
+                }
+                Type::Struct(..) => bail!("can't size a native struct"),
+            };
+            let offset = match (is_bool, last_bool) {
+                (true, Some((offset, mask))) if mask.checked_shl(1).is_some_and(|m| m != 0) => {
+                    last_bool = Some((offset, mask << 1));
+                    offset
+                }
+                (true, _) => {
+                    let offset = align(size, 4);
+                    last_bool = Some((offset, 1));
+                    offset
+                }
+                (false, _) => {
+                    last_bool = None;
+                    align(size, alignment)
+                }
+            };
+            size = offset + element * dim;
         }
-    }
-
-    /// A class's superclass. `Core.Class` extends `Core.Object`, through
-    /// classes the packages don't export, which this skips.
-    pub fn cls_superclass(&self, class: &Cls) -> Option<Cls> {
-        match class {
-            Cls::Class => self.class("Core.Object").ok().map(Cls::Script),
-            Cls::Script(scope) => self.superclass(scope).map(Cls::Script),
-        }
-    }
-
-    /// Whether `class` is `parent` or extends it.
-    pub fn cls_is_child_of(&self, class: &Cls, parent: &Cls) -> bool {
-        match (class, parent) {
-            (Cls::Class, Cls::Class) => true,
-            (Cls::Script(c), Cls::Script(p)) => self.is_child_of(c, p),
-            (Cls::Class, parent) => self
-                .cls_superclass(&Cls::Class)
-                .is_some_and(|object| self.cls_is_child_of(&object, parent)),
-            (Cls::Script(_), Cls::Class) => false,
-        }
+        Ok(align(size, 4))
     }
 }

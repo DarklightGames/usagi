@@ -14,7 +14,7 @@ use usagi_core::ast::{
     NumericLiteral,
 };
 use usagi_pkg::script::{Call, Context, Expr};
-use usagi_pkg::{FunctionDecl, ObjectRef, Scope};
+use usagi_pkg::{FunctionDecl, ObjectRef, Scope, StructRef};
 
 use crate::env::{Env, Field};
 use crate::link::Linker;
@@ -29,6 +29,9 @@ use crate::{Result, bail};
 const FUNC_FINAL: u32 = 0x0000_0001;
 const FUNC_PRE_OPERATOR: u32 = 0x0000_0010;
 const FUNC_NATIVE: u32 = 0x0000_0400;
+const FUNC_STATIC: u32 = 0x0000_2000;
+/// `CPF_PropagateFromStruct`: `CPF_Const | CPF_Native | CPF_Transient`.
+const PROPAGATE_FROM_STRUCT: u32 = 0x0000_0002 | 0x0000_1000 | 0x0000_2000;
 const FUNC_OPERATOR: u32 = 0x0000_1000;
 
 /// The tokens an expression is written as, in order. Almost always one
@@ -393,7 +396,124 @@ impl Compiler<'_> {
             Expression::Identifier(name) => self.identifier(&name.string, required, hint),
             Expression::Call { operand, arguments } => self.call(operand, arguments),
             Expression::MemberAccess { operand, target } => self.member(operand, &target.string),
+            Expression::ArrayAccess { operand, argument } => self.array_element(operand, argument),
+            Expression::DefaultAccess { operand, target } => {
+                self.default_access(operand.as_deref(), &target.string)
+            }
+            Expression::Cast { type_, operand } => self.primitive_cast(type_, operand),
             other => bail!("not yet compiled: {}", expression_name(other)),
+        }
+    }
+
+    /// `int(x)`, `float(x)`...: an explicit conversion between basic types.
+    fn primitive_cast(
+        &mut self,
+        to: &usagi_core::ast::Type,
+        operand: &AstNode<Expression>,
+    ) -> Result<Typed> {
+        use usagi_core::ast::{PodType, Type as AstType};
+        let kind = match to {
+            AstType::Pod(PodType::Byte) => Kind::Byte,
+            AstType::Pod(PodType::Int) => Kind::Int,
+            AstType::Pod(PodType::Bool) => Kind::Bool,
+            AstType::Pod(PodType::Float) => Kind::Float,
+            AstType::Pod(PodType::Name) => Kind::Name,
+            AstType::Pod(PodType::String) => Kind::Str,
+            _ => bail!("not yet compiled: a cast to a struct"),
+        };
+        self.convert_to(Ty::of(kind), operand)
+    }
+
+    /// An explicit conversion of `operand` to `to`.
+    fn convert_to(&mut self, to: Ty, operand: &AstNode<Expression>) -> Result<Typed> {
+        let from = self.expr(operand, &Ty::of(Kind::None), Some("'conversion'"), None)?;
+        if from.ty.kind == Kind::None {
+            bail!("conversion: Bad or missing expression");
+        }
+        if to.conversion(&from.ty, self.env) == 0xFF {
+            if to.kind == from.ty.kind {
+                bail!("No need to cast '{:?}' to itself", to.kind);
+            }
+            bail!("Can't convert '{:?}' to '{:?}'", from.ty.kind, to.kind);
+        }
+        let cast = to.cast_token(&from.ty, self.env);
+        let frag = node(1, vec![from.frag], |mut s| Expr::PrimitiveCast {
+            cast,
+            expr: Box::new(s.remove(0)),
+        });
+        Ok(Typed {
+            frag,
+            ty: to,
+            konst: None,
+        })
+    }
+
+    /// `array[index]`.
+    fn array_element(
+        &mut self,
+        operand: &AstNode<Expression>,
+        index: &AstNode<Expression>,
+    ) -> Result<Typed> {
+        let array = self.core(operand, &Ty::of(Kind::None), None)?;
+        if array.ty.array_dim == 1 {
+            bail!("'[' on something that isn't an array");
+        }
+        let dynamic = array.ty.array_dim == 0;
+        let index = self.expr(index, &Ty::of(Kind::Int), Some("array index"), None)?;
+        let frag = node(2, vec![index.frag, array.frag], |mut s| {
+            let array = Box::new(s.pop().expect("two slots"));
+            let index = Box::new(s.pop().expect("two slots"));
+            if dynamic {
+                Expr::DynArrayElement { index, array }
+            } else {
+                Expr::ArrayElement { index, array }
+            }
+        });
+        let mut ty = array.ty;
+        ty.array_dim = 1;
+        Ok(Typed {
+            frag,
+            ty,
+            konst: None,
+        })
+    }
+
+    /// `default.Name`, `object.default.Name` and `Class'X'.default.Name`.
+    fn default_access(
+        &mut self,
+        operand: Option<&AstNode<Expression>>,
+        name: &str,
+    ) -> Result<Typed> {
+        let Some(operand) = operand else {
+            let class = self.class.clone();
+            return self.default_variable(&class, name);
+        };
+        let object = self.expr(operand, &Ty::of(Kind::None), None, None)?;
+        match (&object.ty.class, &object.ty.meta) {
+            (Some(Cls::Class), Some(meta)) => {
+                let meta = meta.clone();
+                let member = self.default_variable(&meta, name)?;
+                self.context(object, member, true)
+            }
+            _ => {
+                let class = self.context_class(&object.ty)?;
+                let member = self.default_variable(&class, name)?;
+                self.context(object, member, false)
+            }
+        }
+    }
+
+    /// The default value of a variable (`EX_DefaultVariable`).
+    fn default_variable(&mut self, class: &Scope, name: &str) -> Result<Typed> {
+        match self.env.find_field(class, name)? {
+            Some(Field::Property(declared_in, decl)) => {
+                let ty = self.env.ty_of(&decl)?;
+                let path = format!("{}.{}", self.env.path(&declared_in), decl.name);
+                let variable = Expr::DefaultVariable(self.object(&path));
+                Ok(variable_token(variable, ty))
+            }
+            Some(_) => bail!("'{name}' isn't a variable"),
+            None => bail!("Unknown variable '{name}'"),
         }
     }
 
@@ -405,7 +525,7 @@ impl Compiler<'_> {
                 NumericLiteral::Integer(i) => Const::Int(i),
                 NumericLiteral::Float(f) => Const::Float(f),
             },
-            Literal::String(s) => Const::Str(s.clone()),
+            Literal::String(s) => Const::Str(string_contents(s)),
             Literal::Name(n) => Const::Name(n.trim_matches('\'').to_string()),
             Literal::Object { type_, reference } => {
                 if !type_.string.eq_ignore_ascii_case("class") {
@@ -437,7 +557,11 @@ impl Compiler<'_> {
                     Expr::UnicodeStringConst(s.encode_utf16().collect())
                 }
             }
-            Const::Name(n) => Expr::NameConst(self.linker.name(n)),
+            Const::Name(n) => {
+                // An empty name is `None`.
+                let name = if n.is_empty() { "None" } else { n.as_str() };
+                Expr::NameConst(self.linker.name(name))
+            }
             Const::NoObject => Expr::NoObject,
             Const::Class(path) => {
                 let class = self.env.find_class_by_name(&self.class, path)?;
@@ -537,17 +661,25 @@ impl Compiler<'_> {
         self.field(&class, name, true)
     }
 
-    /// A variable of `class` or its superclasses (`CompileFieldExpr`).
+    /// A variable or constant of `class` or its superclasses
+    /// (`CompileFieldExpr`).
     fn field(&mut self, class: &Scope, name: &str, concrete: bool) -> Result<Typed> {
+        let _ = concrete;
         match self.env.find_field(class, name)? {
             Some(Field::Property(declared_in, decl)) => {
-                let _ = concrete;
                 let ty = self.env.ty_of(&decl)?;
                 let path = format!("{}.{}", self.env.path(&declared_in), decl.name);
                 let variable = Expr::InstanceVariable(self.object(&path));
                 Ok(variable_token(variable, ty))
             }
-            Some(Field::Function(_)) => bail!("'{name}' is a function"),
+            Some(Field::Const(text)) => {
+                let konst = parse_const(&text)?;
+                self.constant(konst, &Ty::of(Kind::None))
+            }
+            Some(Field::Function(_)) => bail!("not yet compiled: '{name}' as a delegate"),
+            Some(Field::Enum(_)) | Some(Field::Struct(_)) => {
+                bail!("'{name}' is a type, not a value")
+            }
             None => bail!("Unknown identifier '{name}'"),
         }
     }
@@ -556,12 +688,136 @@ impl Compiler<'_> {
         self.linker.object(path)
     }
 
-    /// `object.member`, where the member is a variable.
+    /// `operand.name`: a tag of an enum, a dynamic array's length, a
+    /// member of a struct, or a member of an object.
     fn member(&mut self, operand: &AstNode<Expression>, name: &str) -> Result<Typed> {
+        // `Enum.Tag`.
+        if let Expression::Identifier(owner) = &operand.data {
+            if self.is_enum_name(&owner.string)? {
+                return self.enum_tag(&owner.string, name);
+            }
+        }
         let object = self.expr(operand, &Ty::of(Kind::None), None, None)?;
+        if object.ty.array_dim == 0 {
+            if name.eq_ignore_ascii_case("length") {
+                let frag = node(1, vec![object.frag], |mut s| {
+                    Expr::DynArrayLength(Box::new(s.remove(0)))
+                });
+                let mut ty = Ty::of(Kind::Int);
+                ty.flags |= CPF_OUT_PARM;
+                return Ok(Typed {
+                    frag,
+                    ty,
+                    konst: None,
+                });
+            }
+            bail!("Invalid property or function call on a dynamic array");
+        }
+        if object.ty.kind == Kind::Struct && object.ty.array_dim == 1 {
+            return self.struct_member(object, name);
+        }
         let class = self.context_class(&object.ty)?;
         let member = self.field(&class, name, true)?;
-        self.context(object, member)
+        self.context(object, member, false)
+    }
+
+    /// A member of a struct (`EX_StructMember`).
+    fn struct_member(&mut self, object: Typed, name: &str) -> Result<Typed> {
+        let Some(structure) = object.ty.structure.clone() else {
+            bail!("a struct of an unknown kind");
+        };
+        let Some(members) = self.env.struct_members(&structure) else {
+            bail!("can't read the members of a struct");
+        };
+        let Some(member) = members
+            .iter()
+            .find(|d| d.name.eq_ignore_ascii_case(name))
+            .cloned()
+        else {
+            bail!(
+                "Unknown member '{name}' in struct '{}'",
+                self.env.struct_name(&structure)
+            );
+        };
+        let StructRef::Script(owner) = &structure else {
+            bail!("not yet compiled: a member of a native struct");
+        };
+        // The member's own struct, if it's one of a parent's.
+        let declared_in = self.struct_declaring(owner, &member.name)?;
+        let mut ty = self.env.ty_of(&member)?;
+        let original = object.ty.flags;
+        ty.flags = original | (ty.flags & PROPAGATE_FROM_STRUCT);
+        let path = format!("{}.{}", self.env.path(&declared_in), member.name);
+        let property = self.object(&path);
+        let mut frag = Vec::new();
+        if ty.kind == Kind::Bool {
+            frag.push(Expr::BoolVariable);
+        }
+        frag.extend(node(1, vec![object.frag], |mut s| Expr::StructMember {
+            property,
+            expr: Box::new(s.remove(0)),
+        }));
+        Ok(Typed {
+            frag,
+            ty,
+            konst: None,
+        })
+    }
+
+    /// The struct, `structure` or one it extends, that declares `name`.
+    fn struct_declaring(&mut self, structure: &Scope, name: &str) -> Result<Scope> {
+        let mut current = Some(structure.clone());
+        while let Some(scope) = current {
+            if let Some(own) = self.env.packages.own_properties(&scope) {
+                if own.iter().any(|d| d.name.eq_ignore_ascii_case(name)) {
+                    return Ok(scope);
+                }
+            }
+            current = self.env.superclass(&scope);
+        }
+        bail!("Unknown member '{name}'")
+    }
+
+    /// Whether `name` is an enum, and not something nearer that hides it.
+    fn is_enum_name(&mut self, name: &str) -> Result<bool> {
+        if self
+            .function
+            .parameters
+            .iter()
+            .chain(self.function.locals.iter())
+            .any(|d| d.name.eq_ignore_ascii_case(name))
+        {
+            return Ok(false);
+        }
+        Ok(matches!(
+            self.env.find_field(&self.class, name)?,
+            Some(Field::Enum(_))
+        ))
+    }
+
+    /// `Enum.Tag`.
+    fn enum_tag(&mut self, enumeration: &str, tag: &str) -> Result<Typed> {
+        let Some(Field::Enum(scope)) = self.env.find_field(&self.class, enumeration)? else {
+            bail!("Unknown enum '{enumeration}'");
+        };
+        let names = self.env.enum_names(&scope)?;
+        let index = if tag.eq_ignore_ascii_case("enumcount") {
+            names.len()
+        } else {
+            match names.iter().position(|n| n.eq_ignore_ascii_case(tag)) {
+                Some(index) => index,
+                None => bail!("Missing enum tag after '{enumeration}'"),
+            }
+        };
+        let ty = Ty {
+            enumeration: Some(scope),
+            ..Ty::of(Kind::Byte)
+        };
+        Ok(Typed {
+            frag: vec![Expr::ByteConst(index as u8)],
+            ty,
+            konst: Some(Const::Byte(index as u8)),
+        })
     }
 
     /// The class whose members `.` reaches in an object of type `ty`.
@@ -573,11 +829,10 @@ impl Compiler<'_> {
         }
     }
 
-    /// An object context (`EX_Context`) around a member.
-    fn context(&mut self, object: Typed, member: Typed) -> Result<Typed> {
-        let Some(size) = member.ty.size() else {
-            bail!("not yet compiled: a context with a struct");
-        };
+    /// An object context (`EX_Context`, or `EX_ClassContext` for the
+    /// default values and static functions of a class) around a member.
+    fn context(&mut self, object: Typed, member: Typed, class_context: bool) -> Result<Typed> {
+        let size = member.ty.size(self.env)?;
         let size = u8::try_from(size).map_err(|_| {
             crate::CompileError("Context expression: Variable is too large".to_string())
         })?;
@@ -587,23 +842,27 @@ impl Compiler<'_> {
         let frag = node(2, vec![object.frag, member.frag], |mut s| {
             let expr = s.pop().expect("two slots");
             let object = s.pop().expect("two slots");
-            Expr::Context(Context {
+            let context = Context {
                 object: Box::new(object),
                 skip,
                 size,
                 expr: Box::new(expr),
-            })
+            };
+            if class_context {
+                Expr::ClassContext(context)
+            } else {
+                Expr::Context(context)
+            }
         });
-        let mut ty = member.ty;
-        ty.flags &= !0;
         Ok(Typed {
             frag,
-            ty,
+            ty: member.ty,
             konst: None,
         })
     }
 
-    /// A call: `F(...)`, `object.F(...)` or `super.F(...)`.
+    /// A call: `F(...)`, `object.F(...)`, `super.F(...)`, a cast to a
+    /// class or an enum, or a method of a dynamic array.
     fn call(
         &mut self,
         operand: &AstNode<Expression>,
@@ -611,6 +870,9 @@ impl Compiler<'_> {
     ) -> Result<Typed> {
         match &operand.data {
             Expression::Identifier(name) => {
+                if let Some(cast) = self.cast(&name.string, arguments)? {
+                    return Ok(cast);
+                }
                 let class = self.class.clone();
                 let function = self.function_in(&class, &name.string)?;
                 let (frag, ty) = self.call_function(&function, arguments, false, &name.string)?;
@@ -640,6 +902,9 @@ impl Compiler<'_> {
                     }
                 }
                 let object = self.expr(owner, &Ty::of(Kind::None), None, None)?;
+                if object.ty.array_dim == 0 {
+                    return self.dynamic_array_method(object, &target.string, arguments);
+                }
                 let class = self.context_class(&object.ty)?;
                 let function = self.function_in(&class, &target.string)?;
                 let (frag, ty) = self.call_function(&function, arguments, false, &target.string)?;
@@ -648,16 +913,192 @@ impl Compiler<'_> {
                     ty,
                     konst: None,
                 };
-                self.context(object, member)
+                self.context(object, member, false)
+            }
+            Expression::StaticAccess { operand, target } => {
+                let Some(operand) = operand else {
+                    let class = self.class.clone();
+                    return self.static_call(&class, &target.string, arguments);
+                };
+                let object = self.expr(operand, &Ty::of(Kind::None), None, None)?;
+                match (&object.ty.class, &object.ty.meta) {
+                    (Some(Cls::Class), Some(meta)) => {
+                        let meta = meta.clone();
+                        let member = self.static_call(&meta, &target.string, arguments)?;
+                        self.context(object, member, true)
+                    }
+                    _ => {
+                        let class = self.context_class(&object.ty)?;
+                        let member = self.static_call(&class, &target.string, arguments)?;
+                        self.context(object, member, false)
+                    }
+                }
             }
             other => bail!("not yet compiled: a call of {}", expression_name(other)),
         }
+    }
+
+    /// A call of a static function.
+    fn static_call(
+        &mut self,
+        class: &Scope,
+        name: &str,
+        arguments: &AstNode<ExpressionList>,
+    ) -> Result<Typed> {
+        let function = self.function_in(class, name)?;
+        if function.flags & FUNC_STATIC == 0 {
+            bail!("Function '{name}' is not static");
+        }
+        let (frag, ty) = self.call_function(&function, arguments, false, name)?;
+        Ok(Typed {
+            frag,
+            ty,
+            konst: None,
+        })
+    }
+
+    /// `array.Insert(index, count)` and `array.Remove(index, count)`.
+    fn dynamic_array_method(
+        &mut self,
+        array: Typed,
+        name: &str,
+        arguments: &AstNode<ExpressionList>,
+    ) -> Result<Typed> {
+        let insert = name.eq_ignore_ascii_case("insert");
+        if !insert && !name.eq_ignore_ascii_case("remove") {
+            bail!("Invalid property or function call on a dynamic array");
+        }
+        let tag = if insert {
+            "'insert(...)'"
+        } else {
+            "'remove(...)'"
+        };
+        let mut operands = arguments.expressions.iter();
+        let (Some(Some(index)), Some(Some(count)), None) =
+            (operands.next(), operands.next(), operands.next())
+        else {
+            bail!("{tag}: expecting two arguments");
+        };
+        let int = Ty::of(Kind::Int);
+        let index = self.expr(index, &int, Some(tag), None)?;
+        let count = self.expr(count, &int, Some(tag), None)?;
+        self.got_affector = true;
+        let frag = node(3, vec![array.frag, index.frag, count.frag], |mut s| {
+            let count = Box::new(s.pop().expect("three slots"));
+            let index = Box::new(s.pop().expect("three slots"));
+            let array = Box::new(s.pop().expect("three slots"));
+            if insert {
+                Expr::DynArrayInsert {
+                    array,
+                    index,
+                    count,
+                }
+            } else {
+                Expr::DynArrayRemove {
+                    array,
+                    index,
+                    count,
+                }
+            }
+        });
+        Ok(Typed {
+            frag,
+            ty: Ty::of(Kind::None),
+            konst: None,
+        })
+    }
+
+    /// `Name(expression)`, if `Name` is a class or an enum: a cast
+    /// (`CompileDynamicCast`).
+    fn cast(&mut self, name: &str, arguments: &AstNode<ExpressionList>) -> Result<Option<Typed>> {
+        let [Some(argument)] = arguments.expressions.as_slice() else {
+            return Ok(None);
+        };
+        // `ArrayCount(array)`: the number of elements, as a constant.
+        if name.eq_ignore_ascii_case("arraycount") {
+            let array = self.core(argument, &Ty::of(Kind::None), None)?;
+            if array.ty.array_dim <= 1 {
+                bail!("ArrayCount argument is not an array");
+            }
+            return self
+                .constant(Const::Int(array.ty.array_dim), &Ty::of(Kind::None))
+                .map(Some);
+        }
+        // `int(x)`, `string(x)`...
+        let kind = match name.to_ascii_lowercase().as_str() {
+            "byte" => Some(Kind::Byte),
+            "int" => Some(Kind::Int),
+            "bool" => Some(Kind::Bool),
+            "float" => Some(Kind::Float),
+            "name" => Some(Kind::Name),
+            "string" | "button" => Some(Kind::Str),
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            return self.convert_to(Ty::of(kind), argument).map(Some);
+        }
+        if let Ok(dest) = self.env.find_class_by_name(&self.class, name) {
+            let object = self.env.cls("Core.Object")?;
+            let required = Ty {
+                class: Some(object),
+                ..Ty::of(Kind::Object)
+            };
+            let token = self.expr(argument, &required, None, None)?;
+            let to = Cls::Script(dest.clone());
+            let from = token.ty.class.clone();
+            if from
+                .as_ref()
+                .is_none_or(|from| self.env.cls_is_child_of(from, &to))
+            {
+                bail!(
+                    "Cast from '{}' to '{}' is unnecessary",
+                    from.map_or("None".to_string(), |c| self.env.cls_path(&c)),
+                    name
+                );
+            }
+            if let Some(from) = &from {
+                if !self.env.cls_is_child_of(&to, from) {
+                    bail!(
+                        "Cast from '{}' to '{}' will always fail",
+                        self.env.cls_path(from),
+                        name
+                    );
+                }
+            }
+            let class = {
+                let path = self.env.path(&dest);
+                self.object(&path)
+            };
+            let frag = node(1, vec![token.frag], |mut s| Expr::DynamicCast {
+                class,
+                expr: Box::new(s.remove(0)),
+            });
+            return Ok(Some(Typed {
+                frag,
+                ty: self.env.object_of(dest),
+                konst: None,
+            }));
+        }
+        if let Some(enumeration) = self.env.find_enum_by_name(&self.class, name) {
+            let token = self.expr(argument, &Ty::of(Kind::Byte), None, None)?;
+            let ty = Ty {
+                enumeration: Some(enumeration),
+                ..Ty::of(Kind::Byte)
+            };
+            return Ok(Some(Typed {
+                frag: token.frag,
+                ty,
+                konst: None,
+            }));
+        }
+        Ok(None)
     }
 
     fn function_in(&mut self, class: &Scope, name: &str) -> Result<Arc<FunctionDecl>> {
         match self.env.find_field(class, name)? {
             Some(Field::Function(function)) => Ok(function),
             Some(Field::Property(..)) => bail!("'{name}' is a variable, not a function"),
+            Some(_) => bail!("'{name}' isn't a function"),
             None => bail!("Unknown function '{name}'"),
         }
     }
@@ -819,6 +1260,46 @@ impl Compiler<'_> {
             }
         }
         let Some(best) = best.filter(|_| best_match != NO_CONVERSION) else {
+            // Two structs of a kind are compared as they are.
+            if let (true, Some(left), Some(right)) = (matches!(symbol, "==" | "!="), &left, &right)
+            {
+                if left.ty.kind == Kind::Struct
+                    && right.ty.kind == Kind::Struct
+                    && left.ty.structure.is_some()
+                    && left.ty.structure == right.ty.structure
+                {
+                    let StructRef::Script(scope) = left.ty.structure.clone().expect("a struct")
+                    else {
+                        bail!("not yet compiled: comparing native structs");
+                    };
+                    let path = self.env.path(&scope);
+                    let structure = self.object(&path);
+                    let equal = symbol == "==";
+                    let (left, right) = (left.frag.clone(), right.frag.clone());
+                    let frag = node(2, vec![left, right], |mut s| {
+                        let right = Box::new(s.pop().expect("two slots"));
+                        let left = Box::new(s.pop().expect("two slots"));
+                        if equal {
+                            Expr::StructCmpEq {
+                                structure,
+                                left,
+                                right,
+                            }
+                        } else {
+                            Expr::StructCmpNe {
+                                structure,
+                                left,
+                                right,
+                            }
+                        }
+                    });
+                    return Ok(Typed {
+                        frag,
+                        ty: Ty::of(Kind::Bool),
+                        konst: None,
+                    });
+                }
+            }
             if any_left && !any_right {
                 bail!("Right type is incompatible with '{symbol}'");
             } else if any_right && !any_left {
@@ -974,3 +1455,61 @@ fn expression_name(e: &Expression) -> &'static str {
 
 #[allow(dead_code)]
 fn unused(_: &Identifier, _: &MonadicVerb) {}
+
+/// A constant's value from the text of its declaration (`UConst::Value`).
+fn parse_const(text: &str) -> Result<Const> {
+    let text = text.trim();
+    if text.eq_ignore_ascii_case("true") {
+        return Ok(Const::Bool(true));
+    }
+    if text.eq_ignore_ascii_case("false") {
+        return Ok(Const::Bool(false));
+    }
+    if text.eq_ignore_ascii_case("none") {
+        return Ok(Const::NoObject);
+    }
+    if let Some(inner) = text.strip_prefix('"').and_then(|t| t.strip_suffix('"')) {
+        return Ok(Const::Str(inner.to_string()));
+    }
+    if let Some(inner) = text.strip_prefix('\'').and_then(|t| t.strip_suffix('\'')) {
+        return Ok(Const::Name(inner.to_string()));
+    }
+    let digits = text.trim_start_matches(['+', '-']);
+    if let Some(hex) = digits
+        .strip_prefix("0x")
+        .or_else(|| digits.strip_prefix("0X"))
+    {
+        if let Ok(value) = i64::from_str_radix(hex, 16) {
+            let value = if text.starts_with('-') { -value } else { value };
+            return Ok(Const::Int(value as i32));
+        }
+    }
+    if text.contains('.') {
+        if let Ok(value) = text.parse::<f32>() {
+            return Ok(Const::Float(value));
+        }
+    } else if let Ok(value) = text.parse::<i32>() {
+        return Ok(Const::Int(value));
+    }
+    bail!("not yet compiled: the constant {text}")
+}
+
+/// The text of a string literal: without its quotes, and with each `\`
+/// taken as quoting the character after it (`GetToken` reads a string a
+/// character at a time, and keeps what follows a backslash as it is).
+fn string_contents(literal: &str) -> String {
+    let inner = literal.strip_prefix('"').unwrap_or(literal);
+    let inner = inner.strip_suffix('"').unwrap_or(inner);
+    let mut text = String::new();
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            if let Some(next) = chars.next() {
+                text.push(next);
+            }
+        } else {
+            text.push(c);
+        }
+    }
+    text
+}

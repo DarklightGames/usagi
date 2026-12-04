@@ -153,9 +153,22 @@ fn check_package(game: &Game, source: &Path, package_name: &str, tally: &mut Tal
                     if &exprs == expected && linker.missing.is_empty() {
                         tally.same += 1;
                     } else {
+                        let (ours, theirs) = (format!("{exprs:?}"), format!("{expected:?}"));
+                        let at = ours
+                            .bytes()
+                            .zip(theirs.bytes())
+                            .take_while(|(a, b)| a == b)
+                            .count();
+                        let window = |text: &str| {
+                            let from = at.saturating_sub(120);
+                            let to = (at + 160).min(text.len());
+                            text.get(from..to).unwrap_or("").to_string()
+                        };
                         tally.different.push(format!(
-                            "{label}: differs (missing {:?})\n  ours:     {:?}\n  expected: {:?}",
-                            linker.missing, exprs, expected
+                            "{label}: differs (missing {:?})\n  ours:     ...{}\n  expected: ...{}",
+                            linker.missing,
+                            window(&ours),
+                            window(&theirs)
                         ));
                     }
                 }

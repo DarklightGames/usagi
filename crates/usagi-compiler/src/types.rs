@@ -1,9 +1,12 @@
 //! Types as UCC checks them (`FPropertyBase`, `Editor/Src/UnScrCom.h`), and
 //! what converting one to another costs (`GetConversion`, `ConversionCost`).
 
-use usagi_pkg::{Scope, StructRef};
+use std::sync::Arc;
+
+use usagi_pkg::{NativeStruct, Scope, StructRef};
 
 use crate::env::Env;
+use crate::{Result, bail};
 
 /// `CPF_Const`, `CPF_OptionalParm`, `CPF_OutParm`, `CPF_SkipParm`,
 /// `CPF_ReturnParm`, `CPF_CoerceParm` (`Core/Inc/UnObjBas.h`).
@@ -39,6 +42,8 @@ pub enum Cls {
     /// `Core.Class`, the class of classes.
     Class,
     Script(Scope),
+    /// A class the engine declares in C++ alone (`Engine.StaticMesh`).
+    Native(Arc<NativeStruct>),
 }
 
 /// A type (`FPropertyBase`): what an expression is, or what a place wants.
@@ -313,16 +318,20 @@ impl Ty {
 
     /// The size of a value in memory, as UCC writes it after a context
     /// (`FPropertyBase::GetSize`). Its table has no entry for strings and
-    /// pointers, which are 0. `None` for a struct, whose size comes from its
-    /// properties.
-    pub fn size(&self) -> Option<i32> {
+    /// pointers, which are 0.
+    pub fn size(&self, env: &Env) -> Result<i32> {
         let element = match self.kind {
             Kind::Byte => 1,
             Kind::Int | Kind::Bool | Kind::Float | Kind::Object | Kind::Name => 4,
             Kind::Delegate => 8,
-            Kind::Struct => return None,
+            Kind::Struct => match &self.structure {
+                Some(StructRef::Script(scope)) => {
+                    i32::try_from(env.struct_size(scope)?).unwrap_or(i32::MAX)
+                }
+                _ => bail!("can't size a native struct"),
+            },
             Kind::None | Kind::Str | Kind::Pointer => 0,
         };
-        Some(element * self.array_dim)
+        Ok(element * self.array_dim)
     }
 }
