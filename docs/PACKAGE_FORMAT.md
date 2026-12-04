@@ -1255,10 +1255,17 @@ is copied.
 
 The summary's last generation gets the new name and export counts, as
 `SavePackage` does (`Core/Src/UnObj.cpp`: `Generations.Last()`), and the GUID
-is kept (`PackageEditor::summary` can change it). A name that's added has the
+is a new one, as the engine saves a package with (`appCreateGuid`, a random
+version 4 GUID: `Guid::generate`), which is what tells a game that the package
+has changed. `PackageEditor::keep_guid` keeps the original's, and
+`PackageEditor::summary` can set any. A name that's added has the
 flags `RF_Public` and the three `RF_LoadFor*`. A package needs its name set
 (`Package::name`, which a package read from a file has): `Packages` keeps what
 it works out about classes by it.
+
+`PackageEditor::save` writes the file, compressed if its extension is `.uz2`:
+to a file beside it first (`<path>.usagi-tmp`), then moved over `path`, so a
+failure leaves `path` as it was.
 
 Checked on all 701 packages: each with a name added reads back with the same
 names, imports, and exports (classes, outers, names and flags) and writing

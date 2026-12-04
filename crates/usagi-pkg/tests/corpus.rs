@@ -500,6 +500,7 @@ fn packages_are_edited_and_written() {
             Arc::new(Package::read(path).unwrap())
         };
         let mut editor = PackageEditor::new(package.clone());
+        editor.keep_guid();
         let name = editor.name("UsagiCorpusTestName");
         let result = editor.to_bytes(&packages).and_then(|bytes| {
             // `Packages` keeps what it works out by package name.
@@ -513,7 +514,9 @@ fn packages_are_edited_and_written() {
                     (a.class, a.super_struct, a.outer, a.object_name, a.flags)
                         == (b.class, b.super_struct, b.outer, b.object_name, b.flags)
                 });
-            let again = PackageEditor::new(Arc::new(written)).to_bytes(&packages)?;
+            let mut again = PackageEditor::new(Arc::new(written));
+            again.keep_guid();
+            let again = again.to_bytes(&packages)?;
             Ok((same_objects, again == bytes))
         });
         match result {

@@ -193,6 +193,41 @@ pub struct Guid {
     pub d: u32,
 }
 
+impl Guid {
+    /// A new random GUID (version 4, as `CoCreateGuid` makes, which is what
+    /// `appCreateGuid` calls in `Core/Src/UnVcWin32.cpp`), from the
+    /// standard library's per-process random keys and the time.
+    pub fn generate() -> Guid {
+        use std::collections::hash_map::RandomState;
+        use std::hash::{BuildHasher, Hasher};
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let word = |salt: u64| {
+            let mut hasher = RandomState::new().build_hasher();
+            hasher.write_u64(salt);
+            hasher.write_u64(COUNTER.fetch_add(1, Ordering::Relaxed));
+            hasher.write_u128(
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |d| d.as_nanos()),
+            );
+            hasher.finish()
+        };
+        let (x, y) = (word(0), word(1));
+        Guid {
+            a: x as u32,
+            // `Data2`, then `Data3` in the high half, whose top nibble is
+            // the version.
+            b: (x >> 32) as u32 & 0x0FFF_FFFF | 0x4000_0000,
+            // `Data4`: its first byte's top two bits are the variant.
+            c: y as u32 & 0xFFFF_FF3F | 0x0000_0080,
+            d: (y >> 32) as u32,
+        }
+    }
+}
+
 /// Formats the GUID as the engine does (`FGuid::String`): 32 upper-case
 /// hex digits.
 impl fmt::Display for Guid {

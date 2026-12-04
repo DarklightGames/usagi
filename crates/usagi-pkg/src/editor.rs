@@ -9,11 +9,13 @@
 //! is made for the offset it gets. What can't be written again is refused
 //! ([`Error::Unwritable`]), never copied.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::tables::Tables;
 use crate::{
-    Error, Export, Import, NameEntry, ObjectFlags, ObjectRef, Package, Packages, Result, Summary,
+    Error, Export, Guid, Import, NameEntry, ObjectFlags, ObjectRef, Package, Packages, Result,
+    Summary, uz2,
 };
 
 /// The flags of a name the editor adds: `RF_Public` and the three
@@ -53,12 +55,23 @@ impl PackageEditor {
     pub fn new(package: Arc<Package>) -> PackageEditor {
         let tables = package.tables().clone();
         let data = (0..tables.exports.len()).map(Data::Original).collect();
+        let mut summary = package.summary.clone();
+        summary.guid = Guid::generate();
         PackageEditor {
-            summary: package.summary.clone(),
+            summary,
             package,
             tables,
             data,
         }
+    }
+
+    /// Keeps the package's GUID, rather than the new one it's given. The
+    /// engine makes a new one each time it saves a package, which is what
+    /// tells a game that a package has changed (a client that has the old
+    /// one needs the new). Keep it only for a package that's not to be told
+    /// from the original.
+    pub fn keep_guid(&mut self) {
+        self.summary.guid = self.package.summary.guid;
     }
 
     /// The package being changed, as it was.
@@ -220,7 +233,8 @@ impl PackageEditor {
     /// their declarations are in, as for [`Packages::resave`]).
     ///
     /// The last generation in the summary gets the new counts, as
-    /// `UObject::SavePackage` does; the GUID is kept.
+    /// `UObject::SavePackage` does. The GUID is the new one from
+    /// [`PackageEditor::new`] (see [`PackageEditor::keep_guid`]).
     ///
     /// # Errors
     ///
@@ -293,6 +307,31 @@ impl PackageEditor {
         out.extend_from_slice(&imports);
         out.extend_from_slice(&exports);
         Ok(out)
+    }
+
+    /// Writes the package to `path`, compressed if its extension is `.uz2`
+    /// (as the engine decides). It's written to a file beside it first and
+    /// moved over `path` when that's done, so `path` is never left half
+    /// written; if anything fails, `path` is as it was.
+    ///
+    /// # Errors
+    ///
+    /// As [`PackageEditor::to_bytes`], and [`Error::Io`] if the file can't
+    /// be written.
+    pub fn save(&self, packages: &Packages, path: &Path) -> Result<()> {
+        let mut bytes = self.to_bytes(packages)?;
+        if crate::edit::is_uz2(path) {
+            bytes = uz2::compress(&bytes);
+        }
+        let mut temporary = path.as_os_str().to_owned();
+        temporary.push(".usagi-tmp");
+        let temporary = PathBuf::from(temporary);
+        std::fs::write(&temporary, &bytes)
+            .and_then(|_| std::fs::rename(&temporary, path))
+            .inspect_err(|_| {
+                let _ = std::fs::remove_file(&temporary);
+            })?;
+        Ok(())
     }
 
     fn name_of(&self, name: usize) -> &str {

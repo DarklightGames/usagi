@@ -65,7 +65,8 @@ fn mips(package: &Package, export: usize) -> Vec<Vec<u8>> {
 #[test]
 fn a_package_that_isnt_changed_is_written_as_it_was() {
     let package = package();
-    let editor = PackageEditor::new(package.clone());
+    let mut editor = PackageEditor::new(package.clone());
+    editor.keep_guid();
     let bytes = editor.to_bytes(&packages()).unwrap();
     // Only the summary's last generation is different: the engine saves it
     // with the counts (the test's package has zeros).
@@ -75,10 +76,9 @@ fn a_package_that_isnt_changed_is_written_as_it_was() {
     assert_eq!(written.imports(), package.imports());
     assert_eq!(written.exports(), package.exports());
     // And once it has them, writing is the identity.
-    let again = PackageEditor::new(Arc::new(written))
-        .to_bytes(&packages())
-        .unwrap();
-    assert_eq!(again, bytes);
+    let mut editor = PackageEditor::new(Arc::new(written));
+    editor.keep_guid();
+    assert_eq!(editor.to_bytes(&packages()).unwrap(), bytes);
 }
 
 #[test]
@@ -107,10 +107,9 @@ fn adding_a_name_moves_the_data_and_what_is_in_it() {
     );
     assert_eq!(mips(&written, 0), mips(&package, 0));
     // What was written is what's read as it was written: again, no changes.
-    let again = PackageEditor::new(Arc::new(written))
-        .to_bytes(&packages())
-        .unwrap();
-    assert_eq!(again, bytes);
+    let mut again = PackageEditor::new(Arc::new(written));
+    again.keep_guid();
+    assert_eq!(again.to_bytes(&packages()).unwrap(), bytes);
 }
 
 #[test]
@@ -198,8 +197,77 @@ fn the_last_generation_gets_the_new_counts() {
     let last = written.summary.generations.last().unwrap();
     assert_eq!(last.name_count as usize, written.names().len());
     assert_eq!(last.export_count as usize, written.exports().len());
-    // The GUID stays.
-    assert_eq!(written.summary.guid, editor.package().summary.guid);
+}
+
+#[test]
+fn a_package_gets_a_new_guid_unless_it_keeps_its_own() {
+    let package = package();
+    let mut editor = PackageEditor::new(package.clone());
+    let new = editor.summary.guid;
+    assert_ne!(new, package.summary.guid);
+    // A version 4 GUID, of the variant Windows makes.
+    assert_eq!(new.b >> 28, 4);
+    assert_eq!(new.c & 0xC0, 0x80);
+    let written = Package::from_bytes(&editor.to_bytes(&packages()).unwrap()).unwrap();
+    assert_eq!(written.summary.guid, new);
+    // Another editor, another GUID.
+    assert_ne!(PackageEditor::new(package.clone()).summary.guid, new);
+    editor.keep_guid();
+    assert_eq!(editor.summary.guid, package.summary.guid);
+    assert!(Arc::ptr_eq(editor.package(), &package));
+}
+
+#[test]
+fn a_package_is_saved_to_a_file_as_it_is_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut editor = PackageEditor::new(package());
+    editor.name("Saved");
+    let path = dir.path().join("Out.utx");
+    editor.save(&packages(), &path).unwrap();
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        editor.to_bytes(&packages()).unwrap()
+    );
+    // Compressed, by the extension, and over a file that's there.
+    let compressed = dir.path().join("Out.utx.uz2");
+    std::fs::write(&compressed, b"old").unwrap();
+    editor.save(&packages(), &compressed).unwrap();
+    let on_disk = std::fs::read(&compressed).unwrap();
+    let bytes = usagi_pkg::uz2::decompress(&on_disk).unwrap();
+    assert_eq!(bytes, editor.to_bytes(&packages()).unwrap());
+    // Nothing else is left in the folder.
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+}
+
+#[test]
+fn a_package_that_cant_be_saved_leaves_the_file_as_it_was() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Out.utx");
+    std::fs::write(&path, b"old").unwrap();
+    // Not writable: nothing is written.
+    let mut editor = PackageEditor::new(package());
+    editor.summary.file_version = 60;
+    assert!(matches!(
+        editor.save(&packages(), &path),
+        Err(Error::Unwritable(_))
+    ));
+    assert_eq!(std::fs::read(&path).unwrap(), b"old");
+    // The folder isn't there.
+    let editor = PackageEditor::new(package());
+    let missing = dir.path().join("Nowhere").join("Out.utx");
+    assert!(matches!(
+        editor.save(&packages(), &missing),
+        Err(Error::Io(_))
+    ));
+    // The path is a folder: it can't be replaced, and the temporary file
+    // is removed.
+    let folder = dir.path().join("Folder.utx");
+    std::fs::create_dir(&folder).unwrap();
+    assert!(matches!(
+        editor.save(&packages(), &folder),
+        Err(Error::Io(_))
+    ));
+    assert!(!dir.path().join("Folder.utx.usagi-tmp").exists());
 }
 
 #[test]
