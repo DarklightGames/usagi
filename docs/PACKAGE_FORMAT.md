@@ -590,7 +590,7 @@ they're declared in, which is the order a struct's members are in binary.
 | `Engine.Mesh` (`Engine/Inc/UnMesh.h`), `Engine.LodMesh` (`UnLodMesh.h`), `Engine.SkeletalMesh` (`UnSkeletalMesh.h`) | `Engine.Primitive`, `Engine.Mesh`, `Engine.LodMesh` | none |
 | `Engine.Font` (`Engine/Inc/UnTex.h`) | `Core.Object` | none |
 | `Engine.Viewport` (`Engine/Inc/UnCamera.h`) | `Engine.Player`, which a package exports | none |
-| `Core.Field`, `Core.Enum` (`Core/Inc/UnClass.h`) | `Core.Object`, `Core.Field` | none |
+| `Core.Field`, `Core.Enum` (`Core/Inc/UnClass.h`), `Core.Property` (`Core/Inc/UnType.h`) | `Core.Object`, `Core.Field`, `Core.Field` | none |
 
 In UT2004's source, `UStaticMesh` is the only class saved in packages
 that's declared this way and has properties; the others with a

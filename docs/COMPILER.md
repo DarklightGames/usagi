@@ -286,8 +286,18 @@ at least one and at most 255; a struct's `STRUCT_` flags come from its
 modifiers and, for `STRUCT_Long`, from the struct it extends, and its
 members follow the rules of variables (an editable member's category is the
 struct's name, and a member of an auto-instanced class gets the inline and
-export flags). Not yet: a struct's extended struct's members and layout, and
-a `cppstruct` text.
+export flags; a `pointer` member is transient, as `UPointerProperty::Link`
+makes it). Also checked: the struct it extends (`struct_parent`, by name or
+`Class.Name`, against the compiled super), its record (friendly name, no
+line, no script text), its C++ text, and its size in memory
+(`struct_size`, with the layout `UProperty::Link` gives: bools share a word,
+struct members align by their size, and the extended struct's size comes
+first), against the size worked out from the compiled members. Types of
+structs from other classes are by path, since a bare name is ambiguous.
+The oracle finds no difference in the mod packages, and in the game's own
+packages (compiled against themselves) only types that don't resolve yet
+(`Color`, `Level`, `Matrix`, ... : classes and structs of the package being
+declared that no earlier package holds).
 
 What whole-package parity needs, from reading `UObject::SavePackage`
 (`Core/Src/UnObj.cpp`) and `GetVarType`:

@@ -457,6 +457,10 @@ pub fn variable_headers(
         if auto_instanced(&name.string) {
             flags |= CPF_EDIT_INLINE | CPF_EXPORT_OBJECT;
         }
+        // `UPointerProperty::Link` makes it transient.
+        if name.string.eq_ignore_ascii_case("pointer") {
+            flags |= CPF_TRANSIENT;
+        }
     }
     names_to_headers(
         &declaration.names,
@@ -538,9 +542,12 @@ pub enum VarType {
     Object(String),
     /// A class (`class<Meta>`), by its meta class's name.
     Class(String),
+    /// A struct: its path, or its name if it's declared in the same file.
     Struct(String),
     /// A dynamic array.
     Array(Box<VarType>),
+    /// A native pointer.
+    Pointer,
 }
 
 /// Finds what `ty` names, from `class`: first a class of that name in any
@@ -573,6 +580,9 @@ pub fn resolve_type(env: &Env, class: &Scope, ty: &Type) -> Result<VarType> {
             if name.string.eq_ignore_ascii_case("class") {
                 return Ok(VarType::Class("Object".to_string()));
             }
+            if name.string.eq_ignore_ascii_case("pointer") {
+                return Ok(VarType::Pointer);
+            }
             // `Class.Member`: an enum or struct of another class.
             let (owner, member) = match name.string.split_once('.') {
                 Some((owner, member)) => (Some(owner), member),
@@ -592,7 +602,7 @@ pub fn resolve_type(env: &Env, class: &Scope, ty: &Type) -> Result<VarType> {
             }
             match env.find_field(&scope, member)? {
                 Some(Field::Enum(scope)) => VarType::Byte(Some(last_segment(&env.path(&scope)))),
-                Some(Field::Struct(scope)) => VarType::Struct(last_segment(&env.path(&scope))),
+                Some(Field::Struct(scope)) => VarType::Struct(env.path(&scope)),
                 _ => bail!("Unrecognized type '{}'", name.string),
             }
         }
@@ -612,14 +622,120 @@ pub fn variable_types(
     class: &Scope,
     declaration: &usagi_core::ast::VarDeclaration,
 ) -> Vec<Result<VarType>> {
-    declaration
-        .names
+    types_of_names(env, class, &declaration.type_, &declaration.names)
+}
+
+fn types_of_names(
+    env: &Env,
+    class: &Scope,
+    ty: &Type,
+    names: &[usagi_core::ast::AstNode<usagi_core::ast::VarName>],
+) -> Vec<Result<VarType>> {
+    names
         .iter()
-        .map(|name| match (&declaration.type_, &name.data.size) {
+        .map(|name| match (ty, &name.data.size) {
             (Type::Array(inner), Some(_)) => resolve_type(env, class, inner),
             (ty, _) => resolve_type(env, class, ty),
         })
         .collect()
+}
+
+/// The type of each member of a struct, in order.
+pub fn struct_member_types(
+    env: &Env,
+    class: &Scope,
+    declaration: &usagi_core::ast::StructDeclaration,
+) -> Vec<Result<VarType>> {
+    declaration
+        .members
+        .iter()
+        .flat_map(|m| types_of_names(env, class, &m.data.type_, &m.data.names))
+        .collect()
+}
+
+/// A variable as `UProperty::Link` places it. `local_struct` gives the
+/// size of a struct declared in the same file that isn't in a package yet.
+pub fn layout_item(
+    env: &Env,
+    ty: &VarType,
+    dim: i32,
+    local_struct: &dyn Fn(&str) -> Option<usize>,
+) -> Result<crate::env::LayoutItem> {
+    use crate::env::LayoutItem;
+    let dim = usize::try_from(dim.max(1)).unwrap_or(1);
+    Ok(match ty {
+        VarType::Byte(_) => LayoutItem::new(1, 1, dim),
+        VarType::Int
+        | VarType::Float
+        | VarType::Name
+        | VarType::Object(_)
+        | VarType::Class(_)
+        | VarType::Pointer => LayoutItem::new(4, 4, dim),
+        VarType::Bool => LayoutItem::bool(dim),
+        VarType::Str | VarType::Array(_) => LayoutItem::new(12, 4, dim),
+        VarType::Struct(name) => {
+            let size = match local_struct(name) {
+                Some(size) => size,
+                // By path: the class that declares it, then its name.
+                None => match name.rsplit_once('.') {
+                    Some((owner, member)) => {
+                        let Some(owner) = env.packages.class_scope(owner) else {
+                            bail!("Unrecognized type '{name}'");
+                        };
+                        match env.find_field(&owner, member)? {
+                            Some(crate::env::Field::Struct(scope)) => env.struct_size(&scope)?,
+                            _ => bail!("Unrecognized type '{name}'"),
+                        }
+                    }
+                    None => bail!("Unrecognized type '{name}'"),
+                },
+            };
+            LayoutItem::of_struct(size, dim)
+        }
+    })
+}
+
+/// The size of a struct in memory, as `UProperty::Link` works it out:
+/// the size of the struct it extends (`parent_size`), then its members.
+pub fn struct_size(
+    env: &Env,
+    parent_size: usize,
+    header: &StructHeader,
+    types: &[Result<VarType>],
+    local_struct: &dyn Fn(&str) -> Option<usize>,
+) -> Result<usize> {
+    let mut items = Vec::new();
+    for (member, ty) in header.members.iter().zip(types) {
+        let ty = ty.clone()?;
+        items.push(layout_item(env, &ty, member.array_dim, local_struct)?);
+    }
+    Ok(crate::env::layout_size(parent_size, &items))
+}
+
+/// The struct a `struct X extends Y` names: `Y` in scope, or `Class.Y`.
+pub fn struct_parent(
+    env: &Env,
+    class: &Scope,
+    declaration: &usagi_core::ast::StructDeclaration,
+) -> Result<Option<Scope>> {
+    let Some(parent) = &declaration.parent else {
+        return Ok(None);
+    };
+    let (owner, member) = match parent.string.split_once('.') {
+        Some((owner, member)) => (Some(owner), member),
+        None => (None, parent.string.as_str()),
+    };
+    let scope = match owner {
+        Some(owner) => match env.find_class_by_name(class, owner) {
+            Ok(found) => found,
+            Err(_) => bail!("'struct': Can't find parent struct class '{owner}'"),
+        },
+        None => class.clone(),
+    };
+    match env.find_field(&scope, member)? {
+        Some(crate::env::Field::Struct(found)) => Ok(Some(found)),
+        _ => bail!("'extends': Parent struct '{}' not found", parent.string),
+    }
 }
 
 /// What a `const` declaration makes: its name and the value as written
@@ -744,6 +860,9 @@ pub fn struct_header(
         if let Type::Identifier(class) = &member.type_ {
             if auto_instanced(&class.string) {
                 flags |= CPF_EDIT_INLINE | CPF_EXPORT_OBJECT;
+            }
+            if class.string.eq_ignore_ascii_case("pointer") {
+                flags |= CPF_TRANSIENT;
             }
         }
         // An editable member's category is the struct's name.

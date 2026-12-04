@@ -493,61 +493,103 @@ impl Env {
     /// superclass's, then each property at its offset, as
     /// `UProperty::Link` places them.
     pub fn struct_size(&self, structure: &Scope) -> Result<usize> {
-        let mut size = match self.superclass(structure) {
-            Some(parent) => align(self.struct_size(&parent)?, 4),
+        let start = match self.superclass(structure) {
+            Some(parent) => self.struct_size(&parent)?,
             None => 0,
         };
         let Some(properties) = self.packages.own_properties(structure) else {
             bail!("can't read the members of '{}'", self.path(structure));
         };
-        // The offset and mask of the last bool, which the next may share.
-        let mut last_bool: Option<(usize, u32)> = None;
+        let mut items = Vec::new();
         for property in properties {
             let dim = usize::try_from(property.array_dim.max(1)).unwrap_or(1);
-            let (element, alignment, is_bool) = match &property.ty {
-                Type::Byte(_) => (1, 1, false),
+            items.push(match &property.ty {
+                Type::Byte(_) => LayoutItem::new(1, 1, dim),
                 Type::Int | Type::Float | Type::Name | Type::Object { .. } | Type::Pointer => {
-                    (4, 4, false)
+                    LayoutItem::new(4, 4, dim)
                 }
-                Type::Bool => (4, 4, true),
-                Type::Delegate => (8, 4, false),
-                Type::Str | Type::Array(_) | Type::Map => (12, ALIGNMENT, false),
+                Type::Bool => LayoutItem::bool(dim),
+                Type::Delegate => LayoutItem::new(8, 4, dim),
+                Type::Str | Type::Array(_) | Type::Map => LayoutItem::new(12, ALIGNMENT, dim),
                 Type::FixedArray(..) | Type::Unknown => {
                     bail!("can't size a member of '{}'", self.path(structure))
                 }
                 Type::Struct(_, Some(StructRef::Script(inner))) => {
-                    let element = self.struct_size(inner)?;
-                    (
-                        element,
-                        if element == 2 {
-                            2
-                        } else if element >= 4 {
-                            4
-                        } else {
-                            1
-                        },
-                        false,
-                    )
+                    LayoutItem::of_struct(self.struct_size(inner)?, dim)
                 }
                 Type::Struct(..) => bail!("can't size a native struct"),
-            };
-            let offset = match (is_bool, last_bool) {
-                (true, Some((offset, mask))) if mask.checked_shl(1).is_some_and(|m| m != 0) => {
-                    last_bool = Some((offset, mask << 1));
-                    offset
-                }
-                (true, _) => {
-                    let offset = align(size, 4);
-                    last_bool = Some((offset, 1));
-                    offset
-                }
-                (false, _) => {
-                    last_bool = None;
-                    align(size, alignment)
-                }
-            };
-            size = offset + element * dim;
+            });
         }
-        Ok(align(size, 4))
+        Ok(layout_size(start, &items))
     }
+}
+
+/// A property as `UProperty::Link` places it: one element's size and
+/// alignment, how many elements, and whether it's a bool (which shares
+/// a word with the bools before it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LayoutItem {
+    pub element: usize,
+    pub alignment: usize,
+    pub dim: usize,
+    pub is_bool: bool,
+}
+
+impl LayoutItem {
+    pub fn new(element: usize, alignment: usize, dim: usize) -> LayoutItem {
+        LayoutItem {
+            element,
+            alignment,
+            dim,
+            is_bool: false,
+        }
+    }
+
+    pub fn bool(dim: usize) -> LayoutItem {
+        LayoutItem {
+            element: 4,
+            alignment: 4,
+            dim,
+            is_bool: true,
+        }
+    }
+
+    /// A struct member of the struct size `size`.
+    pub fn of_struct(size: usize, dim: usize) -> LayoutItem {
+        let alignment = if size == 2 {
+            2
+        } else if size >= 4 {
+            4
+        } else {
+            1
+        };
+        LayoutItem::new(size, alignment, dim)
+    }
+}
+
+/// The size of a struct whose superclass is `start` bytes, once `items` are
+/// placed after it.
+pub fn layout_size(start: usize, items: &[LayoutItem]) -> usize {
+    let mut size = align(start, 4);
+    // The offset and mask of the last bool, which the next may share.
+    let mut last_bool: Option<(usize, u32)> = None;
+    for item in items {
+        let offset = match (item.is_bool, last_bool) {
+            (true, Some((offset, mask))) if mask.checked_shl(1).is_some_and(|m| m != 0) => {
+                last_bool = Some((offset, mask << 1));
+                offset
+            }
+            (true, _) => {
+                let offset = align(size, 4);
+                last_bool = Some((offset, 1));
+                offset
+            }
+            (false, _) => {
+                last_bool = None;
+                align(size, item.alignment)
+            }
+        };
+        size = offset + item.element * item.dim;
+    }
+    align(size, 4)
 }

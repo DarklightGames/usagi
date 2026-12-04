@@ -294,10 +294,14 @@ fn check_package(game: &Game, source: &Path, package_name: &str, tally: &mut Tal
                             VarType::Bool => "bool".into(),
                             VarType::Float => "float".into(),
                             VarType::Name => "name".into(),
+                            VarType::Pointer => "Pointer".into(),
                             VarType::Str => "str".into(),
                             VarType::Object(c) => format!("object {}", c.to_lowercase()),
                             VarType::Class(c) => format!("class {}", c.to_lowercase()),
-                            VarType::Struct(s) => format!("struct {}", s.to_lowercase()),
+                            VarType::Struct(s) => format!(
+                                "struct {}",
+                                s.rsplit('.').next().unwrap_or(s).to_lowercase()
+                            ),
                             VarType::Array(i) => format!("array {}", ours(i)),
                         }
                     }
@@ -463,6 +467,7 @@ fn check_package(game: &Game, source: &Path, package_name: &str, tally: &mut Tal
                     .different
                     .push(format!("{label}: {names:?} / {theirs:?}"));
             }
+            let mut local_sizes: HashMap<String, usize> = HashMap::new();
             for (name, what) in &declared {
                 let Some((_, kind, export)) = compiled
                     .iter()
@@ -492,56 +497,17 @@ fn check_package(game: &Game, source: &Path, package_name: &str, tally: &mut Tal
                         let ours: Vec<String> = tags.iter().map(|t| t.to_lowercase()).collect();
                         (ours != theirs).then(|| format!("enum {name}: {ours:?} / {theirs:?}"))
                     }
-                    (Declared::Struct(st), "Struct") => {
-                        let (c, _) = package
-                            .read_native::<usagi_pkg::Struct>(*export, start)
-                            .unwrap();
-                        let scope = usagi_pkg::Scope {
-                            package: Arc::clone(&package),
-                            export: *export,
-                        };
-                        match usagi_compiler::struct_header(st, 0, constant, auto) {
-                            Err(e) => Some(format!("struct {name}: {e}")),
-                            Ok(h) => {
-                                let own = packages.own_properties(&scope).unwrap_or_default();
-                                let mask = !(0x40_0000 | 0x20 | 0x200_0000);
-                                let a: Vec<_> = h
-                                    .members
-                                    .iter()
-                                    .map(|m| {
-                                        (
-                                            m.name.to_lowercase(),
-                                            m.array_dim,
-                                            m.flags & mask,
-                                            m.category
-                                                .clone()
-                                                .unwrap_or("None".into())
-                                                .to_lowercase(),
-                                        )
-                                    })
-                                    .collect();
-                                let b: Vec<_> = own
-                                    .iter()
-                                    .map(|d| {
-                                        (
-                                            d.name.to_lowercase(),
-                                            d.array_dim,
-                                            d.flags & mask,
-                                            d.category.to_lowercase(),
-                                        )
-                                    })
-                                    .collect();
-                                let flags = c.struct_flags.unwrap_or(0);
-                                if (h.flags & !4) != (flags & !4) && st.parent.is_none() {
-                                    Some(format!("struct {name}: flags {} / {}", h.flags, flags))
-                                } else if a != b {
-                                    Some(format!("struct {name}: members {a:?} / {b:?}"))
-                                } else {
-                                    None
-                                }
-                            }
-                        }
-                    }
+                    (Declared::Struct(st), "Struct") => check_struct(
+                        &env,
+                        &packages,
+                        &package,
+                        &class,
+                        st,
+                        *export,
+                        &constant,
+                        &auto,
+                        &mut local_sizes,
+                    ),
                     _ => Some(format!("{name}: kind {kind}")),
                 };
                 match wrong {
@@ -831,4 +797,139 @@ fn declare_local_consts<'a>(
             Err(e) => tally.different.push(format!("{label}: error: {e}")),
         }
     }
+}
+
+/// A struct from source, against the compiled one: its record, members,
+/// C++ text and size.
+#[allow(clippy::too_many_arguments)]
+fn check_struct(
+    env: &Env,
+    packages: &usagi_pkg::Packages,
+    package: &Arc<Package>,
+    class: &usagi_pkg::Scope,
+    st: &usagi_core::ast::StructDeclaration,
+    export: usize,
+    constant: &dyn Fn(&str) -> Option<i32>,
+    auto: &dyn Fn(&str) -> bool,
+    local_sizes: &mut HashMap<String, usize>,
+) -> Option<String> {
+    let name = &st.name.string;
+    let start = package.native_start(export).unwrap();
+    let (c, _) = package
+        .read_native::<usagi_pkg::Struct>(export, start)
+        .unwrap();
+    let scope = usagi_pkg::Scope {
+        package: Arc::clone(package),
+        export,
+    };
+    // The struct it extends, and what it passes on.
+    let parent = match usagi_compiler::struct_parent(env, class, st) {
+        Ok(p) => p,
+        Err(e) => return Some(format!("struct {name}: {e}")),
+    };
+    let mut parent_flags = 0;
+    let mut parent_size = 0;
+    if let Some(p) = &parent {
+        let (pc, _) = p
+            .package
+            .read_native::<usagi_pkg::Struct>(p.export, p.package.native_start(p.export).unwrap())
+            .unwrap();
+        parent_flags = pc.struct_flags.unwrap_or(0);
+        parent_size = match local_sizes.get(&name.to_lowercase()) {
+            Some(_) => 0,
+            None => env.struct_size(p).unwrap_or(0),
+        };
+        let theirs = package.full_path(c.field.super_field).unwrap_or_default();
+        if !theirs.eq_ignore_ascii_case(&env.path(p)) {
+            return Some(format!("struct {name}: super {} / {theirs}", env.path(p)));
+        }
+    } else if c.field.super_field != ObjectRef::Null {
+        return Some(format!("struct {name}: has a super"));
+    }
+    let h = match usagi_compiler::struct_header(st, parent_flags, constant, auto) {
+        Ok(h) => h,
+        Err(e) => return Some(format!("struct {name}: {e}")),
+    };
+    let own = packages.own_properties(&scope).unwrap_or_default();
+    let mask = !(0x40_0000 | 0x20 | 0x200_0000);
+    let a: Vec<_> = h
+        .members
+        .iter()
+        .map(|m| {
+            (
+                m.name.to_lowercase(),
+                m.array_dim,
+                m.flags & mask,
+                m.category.clone().unwrap_or("None".into()).to_lowercase(),
+            )
+        })
+        .collect();
+    let b: Vec<_> = own
+        .iter()
+        .map(|d| {
+            (
+                d.name.to_lowercase(),
+                d.array_dim,
+                d.flags & mask,
+                d.category.to_lowercase(),
+            )
+        })
+        .collect();
+    if a != b {
+        return Some(format!("struct {name}: members {a:?} / {b:?}"));
+    }
+    if h.flags != c.struct_flags.unwrap_or(0) {
+        return Some(format!(
+            "struct {name}: flags {} / {:?}",
+            h.flags, c.struct_flags
+        ));
+    }
+    if !package
+        .name(c.friendly_name.0 as usize)
+        .eq_ignore_ascii_case(name)
+        || c.line != 0
+        || c.text_pos != 0
+        || c.script_text != ObjectRef::Null
+    {
+        return Some(format!("struct {name}: record"));
+    }
+    // The C++ text: a text buffer named CppText in the struct.
+    let cpp = (0..package.exports().len()).find(|&i| {
+        let e = &package.exports()[i];
+        e.outer == ObjectRef::Export(export)
+            && package.name(e.object_name).eq_ignore_ascii_case("CppText")
+    });
+    match (&st.cpp, cpp) {
+        (None, None) => {}
+        (Some(text), Some(i)) => {
+            let (tb, _) = package
+                .read_native::<usagi_pkg::TextBuffer>(i, package.native_start(i).unwrap())
+                .unwrap();
+            if tb.text.text() != *text {
+                return Some(format!(
+                    "struct {name}: cpp {:?} / {:?}",
+                    text,
+                    tb.text.text()
+                ));
+            }
+        }
+        (a, b) => return Some(format!("struct {name}: cpp {:?} / {:?}", a.is_some(), b)),
+    }
+    // The size, from the declared types and from the compiled ones.
+    let types = usagi_compiler::struct_member_types(env, class, st);
+    let local = local_sizes.clone();
+    let lookup = move |n: &str| local.get(&n.to_lowercase()).copied();
+    match usagi_compiler::struct_size(env, parent_size, &h, &types, &lookup) {
+        Ok(size) => {
+            local_sizes.insert(name.to_lowercase(), size);
+            match env.struct_size(&scope) {
+                Ok(compiled) if compiled != size => {
+                    return Some(format!("struct {name}: size {size} / {compiled}"));
+                }
+                _ => {}
+            }
+        }
+        Err(e) => return Some(format!("struct {name}: size: {e}")),
+    }
+    None
 }
