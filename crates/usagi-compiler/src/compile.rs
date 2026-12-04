@@ -1242,6 +1242,34 @@ impl Compiler<'_> {
                         });
                     }
                 }
+                // `super(Class).F()`: a function as `Class` has it.
+                if let Expression::Call {
+                    operand: keyword,
+                    arguments: named,
+                } = &owner.data
+                {
+                    if let (Expression::Identifier(keyword), [Some(named)]) =
+                        (&keyword.data, named.expressions.as_slice())
+                    {
+                        if let (true, Expression::Identifier(named)) =
+                            (keyword.string.eq_ignore_ascii_case("super"), &named.data)
+                        {
+                            let own = self.class.clone();
+                            let ancestor = self.env.find_class_by_name(&own, &named.string)?;
+                            if !self.env.is_child_of(&own, &ancestor) {
+                                bail!("'{}' isn't a superclass of this class", named.string);
+                            }
+                            let function = self.function_in(&ancestor, &target.string)?;
+                            let (frag, ty) =
+                                self.call_function(&function, arguments, true, &target.string)?;
+                            return Ok(Typed {
+                                frag,
+                                ty,
+                                konst: None,
+                            });
+                        }
+                    }
+                }
                 let object = self.expr(owner, &Ty::of(Kind::None), None, None)?;
                 if object.ty.array_dim == 0 {
                     return self.dynamic_array_method(object, &target.string, arguments);
@@ -1488,7 +1516,6 @@ impl Compiler<'_> {
         name: &str,
     ) -> Result<(Frag, Ty)> {
         self.got_affector = true;
-        self.last_call_iterates = function.flags & FUNC_ITERATOR != 0;
         let mut args: Vec<&Option<Box<AstNode<Expression>>>> =
             arguments.expressions.iter().collect();
         // `F()` has one empty argument.
@@ -1570,6 +1597,8 @@ impl Compiler<'_> {
             None => Ty::of(Kind::None),
         };
         let expr = self.function_call(function, force_final, compiled);
+        // After the arguments, which may call others.
+        self.last_call_iterates = function.flags & FUNC_ITERATOR != 0;
         Ok((vec![expr], ty))
     }
 
