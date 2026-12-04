@@ -251,6 +251,33 @@ code in the packages tried are the same. The three that aren't are the
 oracle's own limits (an object the compiled package doesn't import) and
 source that isn't the source of the compiled package (known).
 
+Declarations from source have started (`declare.rs`): `function_header`
+makes what a function's header gives its `Function` object: `FUNC_` flags,
+the operator signature name (`CppTags`), native number, precedence and the
+parameters with their `CPF_` flags, matching the compiled package for every
+function of the mod packages tried. Two findings: the flags `FuncInfo` takes
+from an overridden function (`FUNC_Exec`, `FUNC_Event`) never reach the
+function, as the function has taken `FuncInfo`'s flags before it looks for
+the one it overrides; and a name has the spelling the engine saw first (a
+name is case-insensitive), so an object's name in a package may differ in
+case from the source.
+
+What whole-package parity needs, from reading `UObject::SavePackage`
+(`Core/Src/UnObj.cpp`) and `GetVarType`:
+
+- Names, imports and exports are sorted by how many times each is used
+  (`LinkerNameSort`, `LinkerImportSort`, `LinkerExportSort`, by the
+  C runtime's `qsort`, which isn't stable), starting from the order the
+  objects were created in. Matching the tables' order byte for byte means
+  counting uses as the save does, reproducing the creation order, and
+  using the same sort; the first goal is a package that holds the same
+  objects with the same data, compared by path, and the order comes last.
+- A class's variables are sorted by type when it may be (`CanSortProperties`,
+  `CompareTypes`), so their order in the package isn't their order in the
+  source.
+- A name's spelling is the first the engine saw, so names have to be taken
+  from the base packages first.
+
 Not yet: `EX_DebugInfo` and line numbers, `ignores` in states, a state's own
 variables as locals of its code, class and struct layouts, replication, full
 package emission, and the rest of what the [wishlist](WISHLIST.md) and the
