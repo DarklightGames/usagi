@@ -4,6 +4,7 @@ pub mod defaults;
 pub mod diff;
 pub mod dumpint;
 pub mod export;
+pub mod import_texture;
 pub use usagi_runtime::game;
 pub mod obj;
 

@@ -131,6 +131,86 @@ pub enum PkgCommand {
     /// imports, and the objects added, removed or changed (their flags,
     /// sizes, properties and native data).
     Diff(PkgDiffArgs),
+    /// Add a texture to a package, from a TGA or DDS file, with its mipmaps
+    /// and the properties the engine's own importer sets.
+    ImportTexture(PkgImportTextureArgs),
+}
+
+/// How a texture's alpha is used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum TransparencyArg {
+    /// From the image's alpha: opaque, a cutout (only fully transparent or
+    /// fully opaque pixels) or smooth.
+    Auto,
+    /// Opaque: neither `bAlphaTexture` nor `bMasked`.
+    None,
+    /// Smooth transparency: `bAlphaTexture`.
+    Alpha,
+    /// A cutout: `bMasked`.
+    Masked,
+}
+
+/// A texture's `LODSet`, by name (`World`, `LODSET_World`) or number.
+fn parse_lod_set(text: &str) -> Result<u8, String> {
+    const NAMES: [&str; 8] = [
+        "None",
+        "World",
+        "PlayerSkin",
+        "WeaponSkin",
+        "Terrain",
+        "Interface",
+        "RenderMap",
+        "Lightmap",
+    ];
+    let name = text
+        .get(..7)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("LODSET_"))
+        .map_or(text, |_| &text[7..]);
+    if let Some(i) = NAMES.iter().position(|n| n.eq_ignore_ascii_case(name)) {
+        return Ok(i as u8);
+    }
+    match text.parse::<u8>() {
+        Ok(n) if usize::from(n) < NAMES.len() => Ok(n),
+        _ => Err(format!(
+            "expected a number from 0 to 7 or one of {}",
+            NAMES.join(", ")
+        )),
+    }
+}
+
+#[derive(Debug, Args)]
+pub struct PkgImportTextureArgs {
+    /// The package file to add the texture to. A `.uz2` file is decompressed
+    /// first, and written compressed again.
+    #[arg(value_name = "PATH")]
+    pub path: PathBuf,
+
+    /// The texture's name in the package: `Walls.Brick` (a group and a name;
+    /// groups are made if they aren't there), `MyPkg.Walls.Brick` or
+    /// `Texture'MyPkg.Walls.Brick'`.
+    #[arg(value_name = "OBJECT")]
+    pub object: String,
+
+    /// The image: a `.tga` or `.dds` file. A DDS's DXT blocks and mipmaps
+    /// are used as they are.
+    #[arg(value_name = "IMAGE")]
+    pub image: PathBuf,
+
+    /// How its alpha is used.
+    #[arg(long, value_enum, default_value = "auto")]
+    pub transparency: TransparencyArg,
+
+    /// Its `LODSet`, by name or number. Default: the class's (`World`).
+    #[arg(long, value_name = "SET", value_parser = parse_lod_set)]
+    pub lod_set: Option<u8>,
+
+    /// Don't make mipmaps for an uncompressed image that has only one.
+    #[arg(long)]
+    pub no_mipmaps: bool,
+
+    /// Write the package here instead of over `PATH`.
+    #[arg(short, long, value_name = "FILE")]
+    pub output: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]

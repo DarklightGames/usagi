@@ -250,6 +250,10 @@ fn run(cli: Cli) -> Result<bool, String> {
                 let threads = cli.jobs.map_or_else(config::default_jobs, usize::from);
                 pkg::export::export(args, threads, &mut io::stdout().lock(), &mut io::stderr())
             }
+            PkgCommand::ImportTexture(args) => {
+                pkg::import_texture::import_texture(args, &mut io::stdout().lock())?;
+                Ok(true)
+            }
             PkgCommand::Diff(args) => {
                 pkg::diff::diff(args, color, &mut io::stdout().lock(), &mut io::stderr())
             }

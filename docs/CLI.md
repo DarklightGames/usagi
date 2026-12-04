@@ -27,6 +27,7 @@ usagi pkg obj Textures/UI.utx "Texture'UI.HUD.*'" --property Format,LODSet
 | [`pkg defaults`](#usagi-pkg-defaults-path-classes) | Show classes' default properties, worked out through their superclasses. |
 | [`pkg dumpint`](#usagi-pkg-dumpint-paths) | Export packages' localization (`.int` files), as UCC's DumpInt does. |
 | [`pkg export`](#usagi-pkg-export-paths---output-dir) | Write objects' native data and properties to files. |
+| [`pkg import-texture`](#usagi-pkg-import-texture-path-object-image) | Add a texture to a package from a TGA or DDS file. |
 | [`pkg diff`](#usagi-pkg-diff-rev-rev----path) | Compare two versions of a package, in git revisions or files. |
 | [`format`](#usagi-format-paths) | Format files in place, or check that they're formatted. |
 
@@ -1197,6 +1198,61 @@ them in a file format: `Exported 282 objects (183 in a file format) to out`. An 
 isn't written: the problem is reported on standard error, the other objects
 are written, and the command exits with code 1. Properties are read by their
 declarations, found as for `pkg obj`.
+
+### `usagi pkg import-texture <PATH> <OBJECT> <IMAGE>`
+
+Adds a texture to the package `PATH` from an image file, and writes the
+package. The package is changed in place unless `-o` says otherwise (it's
+written to a file beside it first and moved over, so it's never left half
+written). Like UnrealEd's own import, the new package gets a new GUID.
+
+```sh
+usagi pkg import-texture Textures/MyPkg.utx Walls.Brick brick.tga
+usagi pkg import-texture Textures/MyPkg.utx Walls.Brick brick.dds --transparency masked
+usagi pkg import-texture MyPkg.utx Texture'MyPkg.Sky' sky.tga -o Out.utx
+```
+
+`OBJECT` is the texture's path in the package: `Walls.Brick` (the group
+`Walls`, made if the package doesn't have it, and the name `Brick`),
+`MyPkg.Walls.Brick` (its own package's name is dropped) or
+`Texture'MyPkg.Walls.Brick'`. A texture of that name already there is an
+error.
+
+`IMAGE` is a `.tga` or `.dds` file. The texture is made as follows:
+
+- A DDS of `DXT1`, `DXT3` or `DXT5` is used as it is: its blocks and
+  mipmaps are written to the texture unchanged, so nothing is compressed
+  twice. Cubemaps and volume textures are refused.
+- Any other image is `RGBA8`. If it has one mipmap, the rest of the chain
+  down to 1×1 is made as UnrealEd makes it (a 2×2 box filter), unless
+  `--no-mipmaps`. To get a compressed texture, give a DDS.
+- Both sides have to be a power of two. 8-bit greyscale TGAs (`L8`, which
+  the renderer can't use) are refused.
+- Its properties are those that differ from the class `Engine.Texture`'s
+  defaults, as the engine saves them: `Format`, `USize`, `VSize`, `UBits`,
+  `VBits`, `UClamp`, `VClamp`, `MipZero` (worked out as UnrealEd works it
+  out), and what the flags below set. The class is found by the game's
+  `Paths`, as for `pkg obj`.
+- The object has the flags of a texture others can use (`Public`,
+  `Standalone`, and the three `LoadFor` flags).
+
+| Flag | Meaning |
+|---|---|
+| `--transparency auto\|none\|alpha\|masked` | How the alpha is used. `none` sets neither property, `alpha` sets `bAlphaTexture`, `masked` sets `bMasked`. `auto` (the default) looks at the image's alpha: all opaque is `none`; only fully transparent and fully opaque pixels is `masked`; anything between is `alpha`. |
+| `--lod-set SET` | `LODSet`, by name (`Interface`, `LODSET_Interface`) or number from 0 to 7. Default: the class's (`World`). |
+| `--no-mipmaps` | Don't make mipmaps for an `RGBA8` image that has only one. |
+| `-o FILE`, `--output FILE` | Write the package to `FILE` instead of over `PATH`. |
+
+It prints what it added:
+
+```text
+Texture'MyPkg.Walls.Brick' added to Textures/MyPkg.utx (256×256 RGBA8, 9 mipmaps)
+```
+
+Anything it can't do is reported on standard error, nothing is written, and
+the command exits with code 2: an image that can't be read or made a
+texture, an object that's there already, or a group's name that's a
+texture's.
 
 ### `usagi pkg diff [REV [REV]] [--] PATH`
 

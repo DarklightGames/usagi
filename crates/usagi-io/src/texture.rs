@@ -246,11 +246,52 @@ pub fn texture_from_image(image: &Image) -> Result<NewTexture, Unusable> {
     }
 }
 
+/// How a texture's alpha is used, which is `bAlphaTexture` and `bMasked`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Transparency {
+    /// Opaque: neither property.
+    None,
+    /// Smooth transparency: `bAlphaTexture` (UnrealEd's `Alpha=`).
+    Alpha,
+    /// A cutout, where each pixel is there or isn't: `bMasked`.
+    Masked,
+}
+
+impl Image {
+    /// What the alpha of the image's first mipmap says: no pixel with less
+    /// than full alpha is [`Transparency::None`], every pixel fully
+    /// transparent or fully opaque is [`Transparency::Masked`], and anything
+    /// in between is [`Transparency::Alpha`]. A compressed image is
+    /// decoded for it. Formats with no alpha (`L8`, `G16`, `P8` without
+    /// an alpha in its palette) are opaque.
+    pub fn transparency(&self) -> Transparency {
+        let level = &self.levels[0];
+        let alphas: Vec<u8> = match self.format {
+            TextureFormat::Rgba8 => level.data.chunks_exact(4).map(|p| p[3]).collect(),
+            format if format.is_dxt() => {
+                crate::dxt::decode(format, level.width, level.height, &level.data)
+                    .chunks_exact(4)
+                    .map(|p| p[3])
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
+        if alphas.iter().all(|&a| a == 255) {
+            Transparency::None
+        } else if alphas.iter().all(|&a| a == 0 || a == 255) {
+            Transparency::Masked
+        } else {
+            Transparency::Alpha
+        }
+    }
+}
+
 /// What to make a texture with, besides its image.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TextureOptions {
-    /// `bAlphaTexture`: its alpha is used (UnrealEd's `Alpha=`).
-    pub alpha_texture: bool,
+    /// How its alpha is used; detected from the image
+    /// ([`Image::transparency`]) if `None`.
+    pub transparency: Option<Transparency>,
     /// `LODSet`, if it isn't the class's default (`LODSET_World`).
     pub lod_set: Option<u8>,
 }
@@ -343,6 +384,7 @@ pub fn import_texture(
     let mip_zero = image
         .mip_zero()
         .expect("a texture is made of formats that have a MipZero");
+    let transparency = options.transparency.unwrap_or_else(|| image.transparency());
     let mut wanted = vec![
         ("Format", Value::Byte(format_byte(spec.format))),
         ("USize", Value::Int(spec.u_size)),
@@ -355,7 +397,11 @@ pub fn import_texture(
             "MipZero",
             color_value(&layout, mip_zero).unwrap_or(Value::Unknown),
         ),
-        ("bAlphaTexture", Value::Bool(options.alpha_texture)),
+        (
+            "bAlphaTexture",
+            Value::Bool(transparency == Transparency::Alpha),
+        ),
+        ("bMasked", Value::Bool(transparency == Transparency::Masked)),
     ];
     if let Some(lod_set) = options.lod_set {
         wanted.push(("LODSet", Value::Byte(lod_set)));

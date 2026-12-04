@@ -10,7 +10,7 @@ use std::sync::Arc;
 use common::builder::*;
 use usagi_io::{
     DdsReader, DdsWriter, Image, ImportError, Level, Reader, TEXTURE_FLAGS, TextureOptions,
-    Unusable, Writer, import_texture, texture_from_image,
+    Transparency, Unusable, Writer, import_texture, texture_from_image,
 };
 use usagi_pkg::{
     Color, ObjectRef, Package, PackageEditor, Packages, PropertyKind, SearchPath, Texture,
@@ -310,6 +310,7 @@ fn texture_properties(color: i32) -> Vec<(&'static str, PropertyKind)> {
             },
         ),
         ("bAlphaTexture", PropertyKind::Bool),
+        ("bMasked", PropertyKind::Bool),
     ]
 }
 
@@ -547,7 +548,7 @@ fn options_and_groups() {
         image,
         false,
         TextureOptions {
-            alpha_texture: true,
+            transparency: Some(Transparency::Masked),
             lod_set: Some(3),
         },
     )
@@ -560,7 +561,8 @@ fn options_and_groups() {
         Some("MyPkg.New.Deeper.Thing")
     );
     let (tags, _) = world.texture(&package, 3);
-    assert_eq!(tag(&tags, "bAlphaTexture"), Some(&Value::Bool(true)));
+    assert_eq!(tag(&tags, "bMasked"), Some(&Value::Bool(true)));
+    assert_eq!(tag(&tags, "bAlphaTexture"), None);
     assert_eq!(tag(&tags, "LODSet"), Some(&Value::Byte(3)));
 }
 
@@ -810,4 +812,74 @@ fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
         }
     }
     out
+}
+
+#[test]
+fn transparency_is_what_the_alpha_says() {
+    let alpha = |f: fn(usize) -> u8| rgba(2, 2, move |i| [9, 9, 9, f(i)]).transparency();
+    assert_eq!(alpha(|_| 255), Transparency::None);
+    assert_eq!(
+        alpha(|i| if i == 1 { 0 } else { 255 }),
+        Transparency::Masked
+    );
+    assert_eq!(alpha(|_| 0), Transparency::Masked);
+    assert_eq!(
+        alpha(|i| if i == 1 { 128 } else { 255 }),
+        Transparency::Alpha
+    );
+    // Compressed: DXT1 blocks of opaque colours, and of transparent black.
+    let opaque = Image {
+        format: TextureFormat::Dxt1,
+        levels: vec![Level {
+            width: 4,
+            height: 4,
+            data: vec![0, 0, 0, 0, 0, 0, 0, 0],
+        }],
+        palette: Vec::new(),
+    };
+    assert_eq!(opaque.transparency(), Transparency::None);
+    let clear = Image {
+        levels: vec![Level {
+            width: 4,
+            height: 4,
+            data: vec![0, 0, 0, 0, 255, 255, 255, 255],
+        }],
+        ..opaque.clone()
+    };
+    assert_eq!(clear.transparency(), Transparency::Masked);
+    // No alpha to speak of.
+    let gray = Image {
+        format: TextureFormat::L8,
+        levels: vec![Level {
+            width: 1,
+            height: 1,
+            data: vec![0],
+        }],
+        palette: Vec::new(),
+    };
+    assert_eq!(gray.transparency(), Transparency::None);
+}
+
+#[test]
+fn a_texture_is_given_the_transparency_its_image_has_unless_told_otherwise() {
+    let world = world();
+    let clear = rgba(2, 2, |i| [1, 2, 3, if i == 0 { 0 } else { 255 }]);
+    let soft = rgba(2, 2, |i| [1, 2, 3, i as u8 * 60]);
+    for (image, option, alpha, masked) in [
+        (clear.clone(), None, false, true),
+        (soft.clone(), None, true, false),
+        (soft.clone(), Some(Transparency::None), false, false),
+        (clear, Some(Transparency::Alpha), true, false),
+    ] {
+        let mut editor = world.editor();
+        let options = TextureOptions {
+            transparency: option,
+            ..TextureOptions::default()
+        };
+        import_texture(&mut editor, &world.classes, "T", image, false, options).unwrap();
+        let package = world.written(&editor);
+        let (tags, _) = world.texture(&package, 1);
+        let flag = |name| tag(&tags, name) == Some(&Value::Bool(true));
+        assert_eq!((flag("bAlphaTexture"), flag("bMasked")), (alpha, masked));
+    }
 }
