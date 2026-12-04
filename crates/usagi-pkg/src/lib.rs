@@ -58,6 +58,7 @@ pub mod script;
 mod static_mesh;
 mod summary;
 mod tables;
+mod tagged;
 mod terrain;
 pub mod uz2;
 pub mod volatile;
@@ -116,6 +117,7 @@ pub use summary::{
     Generation, Guid, Heritage, PACKAGE_FILE_TAG, Summary, TRIPWIRE_PACKAGE_FILE_TAG,
 };
 pub use tables::{Export, Import, NameEntry, ObjectRef};
+pub use tagged::{Names, write_properties};
 pub use terrain::{
     TERRAIN_INFO_COLORS_VERSION, TERRAIN_INFO_MIN_VERSION, TERRAIN_SECTOR_BOX_VERSION,
     TERRAIN_SECTOR_PRIMITIVE_VERSION, TERRAIN_SECTOR_STREAM_VERSION, TerrainInfo, TerrainNormals,

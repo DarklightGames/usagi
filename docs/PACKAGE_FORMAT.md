@@ -1179,6 +1179,30 @@ default: set `USAGI_PKG_CORPUS` to a folder of packages, and
 `USAGI_PKG_CORPUS_SAMPLE=1` for only the largest of each extension). It
 writes nothing to disk.
 
+### Writing tagged properties
+
+`write_properties` (`src/tagged.rs`) writes a list of properties as
+`UObject::SerializeTaggedProperties` does, the inverse of `Package::properties`:
+name, info byte (type in bits 0-3; size class in bits 4-6: 1, 2, 4, 12 or 16
+bytes, or 1, 2 or 4 size bytes for the others; bit 7 for an array index, or a
+`bool`'s value), struct name for structs, size, array index, value, and a
+closing `None`. Names come from a `Names` trait (a `&Package` looks them up and
+refuses names it doesn't have; an editable package will add them). Sizes use the
+smallest form the engine picks. A value that doesn't fit its type, or a struct
+with no name, is `Error::Unwritable`.
+
+The engine's size for a struct or an array of structs counts the value with
+`FArchiveCountSize`, whose nested archives write objects and names as one byte
+(`MapObject`/`MapName` return 0 there): the writer counts them the same way, so
+a rewritten tag is the size the engine would write, though nothing reads it.
+
+Checked on the 701 packages' 3,552,019 exports, read by their declarations: 3,547,347
+are written back byte for byte. The other 4,672 read back as the same
+properties but differ in bytes, because the name table lists `None` twice and
+the export used the second: the first is written (and takes one byte where the
+second takes two, so sizes of enclosing arrays change too).
+`tests/corpus.rs` checks it (`tagged_properties_are_written_as_they_were_read`).
+
 ### Writing an export's data again
 
 `Package::resave(export, file_offset)` is how data moves: it reads an export's

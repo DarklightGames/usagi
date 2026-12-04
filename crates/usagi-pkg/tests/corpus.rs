@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use std::sync::Arc;
-use usagi_pkg::{Error, ObjectRef, Package, Packages, Resaved, SearchPath};
+use usagi_pkg::{Error, ObjectRef, Package, Packages, Resaved, SearchPath, write_properties};
 
 const EXTENSIONS: &[&str] = &["u", "utx", "ukx", "uax", "usx", "rom", "ut2"];
 
@@ -262,4 +262,209 @@ fn exports_are_written_through_their_types() {
         "{:?}",
         by_outcome
     );
+}
+
+/// A property list without where each was: for comparing what was read.
+fn plain(properties: &[usagi_pkg::Property]) -> String {
+    properties
+        .iter()
+        .map(|p| {
+            format!(
+                "{}:{:?}:{:?}:{}={}",
+                p.name.to_lowercase(),
+                p.kind,
+                p.struct_name,
+                p.array_index,
+                plain_value(&p.value)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
+fn plain_value(value: &usagi_pkg::Value) -> String {
+    use usagi_pkg::Value;
+    match value {
+        Value::Struct(inner) => format!("{{{}}}", plain(inner)),
+        Value::StructArray(elements) => format!(
+            "[{}]",
+            elements
+                .iter()
+                .map(|e| plain(e))
+                .collect::<Vec<_>>()
+                .join("|")
+        ),
+        Value::List(items) => format!(
+            "[{}]",
+            items.iter().map(plain_value).collect::<Vec<_>>().join(",")
+        ),
+        other => format!("{:?}", other),
+    }
+}
+
+/// Why properties that read the same were written as other bytes.
+fn describe_difference(
+    package: &Package,
+    read: &[usagi_pkg::Property],
+    written: &[u8],
+    original: &[u8],
+) -> String {
+    let at = written
+        .iter()
+        .zip(original)
+        .position(|(a, b)| a != b)
+        .unwrap_or(written.len().min(original.len()));
+    let duplicate_none = package
+        .names()
+        .iter()
+        .filter(|n| n.name.eq_ignore_ascii_case("None"))
+        .count()
+        > 1;
+    format!(
+        "{} bytes became {}; first difference at {} (of {} properties; a name table with {} \"None\")",
+        original.len(),
+        written.len(),
+        at,
+        read.len(),
+        if duplicate_none {
+            "more than one"
+        } else {
+            "one"
+        }
+    )
+}
+/// How an export's tagged properties came out when written again.
+#[test]
+#[ignore = "needs a game's packages: set USAGI_PKG_CORPUS"]
+fn tagged_properties_are_written_as_they_were_read() {
+    let (root, found) = corpus();
+    let folders = std::env::var("USAGI_PKG_CLASSES").unwrap_or_else(|_| format!("{}/System", root));
+    let packages = Packages::new(
+        folders
+            .split(':')
+            .map(|folder| SearchPath {
+                dir: PathBuf::from(folder),
+                extension: ".u".to_string(),
+            })
+            .collect(),
+    );
+    let mut outcomes: BTreeMap<(String, String), Outcome> = BTreeMap::new();
+    let mut total = 0;
+    for (path, _) in &found {
+        let started = std::time::Instant::now();
+        let shown = path
+            .strip_prefix(&root)
+            .unwrap_or(path)
+            .display()
+            .to_string();
+        let is_class_package = path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("u"));
+        let package = if is_class_package {
+            packages.get(&usagi_pkg::package_name(path)).unwrap()
+        } else {
+            Arc::new(Package::read(path).unwrap())
+        };
+        for (i, export) in package.exports().iter().enumerate() {
+            if export.serial_offset.is_none() {
+                continue;
+            }
+            total += 1;
+            let class = match export.class {
+                ObjectRef::Null => "Class".to_string(),
+                class => package.full_path(class).unwrap_or_default(),
+            };
+            let mut properties = packages.properties(&package, i).unwrap();
+            let read: Result<Vec<_>, _> = properties.by_ref().collect();
+            let original = &package.export_data(i)[properties.start()..properties.offset()];
+            let (outcome, note) = match read {
+                Err(e) => ("READ ERROR".to_string(), e.to_string()),
+                Ok(read) => match write_properties(&read, &mut &*package) {
+                    Ok(written) if written == original => ("same".to_string(), String::new()),
+                    // Not the same bytes: the same properties, though, if
+                    // they read back as they were.
+                    Ok(written)
+                        if packages
+                            .properties_in(&package, i, &written, 0)
+                            .collect::<Result<Vec<_>, _>>()
+                            .map(|again| plain(&again) == plain(&read))
+                            .unwrap_or(false) =>
+                    {
+                        (
+                            "same properties, other bytes".to_string(),
+                            describe_difference(&package, &read, &written, original),
+                        )
+                    }
+                    Ok(written) => {
+                        if std::env::var("USAGI_PKG_DEBUG").is_ok() {
+                            let again = packages
+                                .properties_in(&package, i, &written, 0)
+                                .collect::<Result<Vec<_>, _>>();
+                            eprintln!(
+                                "{:02x?}\n{:02x?}\n{:#?}\n{:#?}",
+                                original,
+                                written,
+                                plain(&read),
+                                again.map(|a| plain(&a))
+                            );
+                        }
+                        let at = written
+                            .iter()
+                            .zip(original)
+                            .position(|(a, b)| a != b)
+                            .unwrap_or(written.len().min(original.len()));
+                        let property = read
+                            .iter()
+                            .rev()
+                            .find(|p| p.offset - properties.start() <= at)
+                            .map(|p| format!("{} ({:?}, {:?})", p.name, p.kind, p.reading))
+                            .unwrap_or_default();
+                        (
+                            "DIFFERENT".to_string(),
+                            format!(
+                                "{} bytes became {}; first difference at {}, in {}",
+                                original.len(),
+                                written.len(),
+                                at,
+                                property
+                            ),
+                        )
+                    }
+                    Err(e) => ("WRITE ERROR".to_string(), e.to_string()),
+                },
+            };
+            let entry = outcomes.entry((class, outcome)).or_default();
+            entry.count += 1;
+            if entry.example.is_empty() {
+                entry.example = format!(
+                    "{} {}: {}",
+                    shown,
+                    package.reference(ObjectRef::Export(i)),
+                    note
+                );
+            }
+        }
+        if started.elapsed().as_secs() >= 5 {
+            eprintln!("{} took {:?}", shown, started.elapsed());
+        }
+    }
+    let mut by_outcome: BTreeMap<String, usize> = BTreeMap::new();
+    for ((class, outcome), o) in &outcomes {
+        *by_outcome.entry(outcome.clone()).or_default() += o.count;
+        if outcome != "same" {
+            println!(
+                "{:>8}  {:<40} {}\n            e.g. {}",
+                o.count, class, outcome, o.example
+            );
+        }
+    }
+    println!("{} exports with data: {:?}", total, by_outcome);
+    // Where a name table has a name twice (`None` is, in 4,672 exports: the
+    // engine's own tables list it again), an export may use the second; the
+    // first is written, which reads back as the same properties.
+    let others: Vec<_> = by_outcome
+        .keys()
+        .filter(|o| *o != "same" && *o != "same properties, other bytes")
+        .collect();
+    assert!(others.is_empty(), "{:?}", by_outcome);
 }

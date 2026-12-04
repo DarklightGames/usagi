@@ -73,6 +73,29 @@ impl PropertyType {
         }
     }
 
+    /// The type's ID, as the low four bits of a tag's info byte.
+    pub fn id(self) -> u8 {
+        use PropertyType::*;
+        match self {
+            Byte => 1,
+            Int => 2,
+            Bool => 3,
+            Float => 4,
+            Object => 5,
+            Name => 6,
+            Delegate => 7,
+            Class => 8,
+            Array => 9,
+            Struct => 10,
+            Vector => 11,
+            Rotator => 12,
+            Str => 13,
+            Map => 14,
+            FixedArray => 15,
+            Unknown => 0,
+        }
+    }
+
     /// The engine's name for the type: `ByteProperty`, `IntProperty`, ...
     pub fn name(self) -> &'static str {
         use PropertyType::*;
@@ -283,15 +306,23 @@ impl Package {
         } else {
             self.state_frame(export)?.1
         };
+        Ok(self.properties_in(data, start))
+    }
+
+    /// The tagged properties in `data`, from `start`, read as
+    /// [`Package::properties`] reads an export's: this package's names and
+    /// objects are what they refer to. For checking bytes that were written
+    /// ([`write_properties`](crate::write_properties)).
+    pub fn properties_in<'a>(&'a self, data: &'a [u8], start: usize) -> Properties<'a> {
         let mut reader = Reader::new(data);
         reader.seek(start);
-        Ok(Properties {
+        Properties {
             package: self,
             start: reader.pos(),
             reader,
             done: data.is_empty(),
             schema: None,
-        })
+        }
     }
 
     /// A value as T3D text, as UnrealEd writes it (`ExportTextItem`): floats
@@ -811,6 +842,22 @@ impl Packages {
             .class_of(package, export)
             .map(|structure| (self, structure));
         Ok(properties)
+    }
+
+    /// As [`Packages::properties`], for the tagged properties in `data` from
+    /// `start`, as export `export`'s (see [`Package::properties_in`]).
+    pub fn properties_in<'a>(
+        &'a self,
+        package: &'a Arc<Package>,
+        export: usize,
+        data: &'a [u8],
+        start: usize,
+    ) -> Properties<'a> {
+        let mut properties = package.properties_in(data, start);
+        properties.schema = self
+            .class_of(package, export)
+            .map(|structure| (self, structure));
+        properties
     }
 }
 
