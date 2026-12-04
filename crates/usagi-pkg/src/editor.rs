@@ -308,6 +308,31 @@ impl PackageEditor {
         self.push(class, outer, name, flags, Data::New(Box::new(data)))
     }
 
+    /// Sets the struct an export extends (`SuperField`, in the export table:
+    /// a class's superclass, a function's overridden function, a struct's
+    /// parent), which [`add`](PackageEditor::add) leaves as none. The
+    /// struct's own data has it as well (`UField::SuperField`), and it's
+    /// written there by its type, as the engine writes both.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unwritable`] if `export` isn't an export of the package.
+    /// What `super_struct` refers to is checked when the package is
+    /// written.
+    pub fn set_super_struct(&mut self, export: ObjectRef, super_struct: ObjectRef) -> Result<()> {
+        let ObjectRef::Export(index) = export else {
+            return Err(Error::Unwritable(format!(
+                "only an export has a super struct, not object {}",
+                export.raw()
+            )));
+        };
+        let entry = self.tables.exports.get_mut(index).ok_or_else(|| {
+            Error::Unwritable(format!("there's no export {} to extend a struct", index))
+        })?;
+        entry.super_struct = super_struct;
+        Ok(())
+    }
+
     /// Adds an export with no data (a package, or a group).
     pub fn add_empty(
         &mut self,

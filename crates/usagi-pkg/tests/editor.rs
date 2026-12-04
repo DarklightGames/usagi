@@ -441,3 +441,42 @@ fn a_package_that_the_engine_wouldnt_read_isnt_started() {
         Err(Error::Unwritable(m)) if m.contains("heritage")
     ));
 }
+
+#[test]
+fn a_new_exports_super_struct_is_set_and_written() {
+    let mut editor = PackageEditor::new(package());
+    let parent = editor.add_empty(ObjectRef::Import(1), ObjectRef::Null, "Parent", FLAGS);
+    let child = editor.add_empty(ObjectRef::Import(1), ObjectRef::Null, "Child", FLAGS);
+    assert_eq!(editor.exports()[2].super_struct, ObjectRef::Null);
+    editor.set_super_struct(child, parent).unwrap();
+    assert_eq!(editor.exports()[2].super_struct, parent);
+
+    let bytes = editor.to_bytes(&packages()).unwrap();
+    let written = Package::from_bytes(&bytes).unwrap();
+    assert_eq!(written.exports()[2].super_struct, parent);
+    assert_eq!(written.exports()[1].super_struct, ObjectRef::Null);
+}
+
+#[test]
+fn only_an_export_can_have_a_super_struct() {
+    let mut editor = PackageEditor::new(package());
+    for object in [ObjectRef::Null, ObjectRef::Import(1), ObjectRef::Export(40)] {
+        assert!(matches!(
+            editor.set_super_struct(object, ObjectRef::Export(0)),
+            Err(Error::Unwritable(_))
+        ));
+    }
+}
+
+#[test]
+fn a_super_struct_that_isnt_there_is_refused_when_written() {
+    let mut editor = PackageEditor::new(package());
+    let child = editor.add_empty(ObjectRef::Import(1), ObjectRef::Null, "Child", FLAGS);
+    editor
+        .set_super_struct(child, ObjectRef::Export(40))
+        .unwrap();
+    assert!(matches!(
+        editor.to_bytes(&packages()),
+        Err(Error::InvalidTable(_))
+    ));
+}

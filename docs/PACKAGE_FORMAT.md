@@ -674,6 +674,22 @@ An array is a compact index count, then the items.
 
 A struct (`Core.Struct`) is `UStruct` alone.
 
+A function's children are its properties: its parameters first, in the order
+they're passed (`CPF_Parm`, `0x80`), then its return value (`CPF_ReturnParm`,
+`0x400`, named `ReturnValue`) and its locals (no `CPF_Parm`). A state's children are its
+functions, and a class's are its properties, functions, states, enums,
+structs and constants. `Packages::own_functions`, `find_functions` and
+`find_state_functions` read them as `FunctionDecl`s, through superclasses.
+
+An operator's export is named by its **signature**, which UCC builds
+(`CompileDeclaration`, `Editor/Src/UnScrCom.cpp`): its symbol spelled out
+with `CppTags` (`==` is `EqualEqual`), `_`, `Pre` for a prefix operator, then
+each parameter's type (`EqualEqual_IntInt`, `Subtract_PreFloat`). Its
+symbol is the `FriendlyName` of its `UStruct`, and it's what a call finds the
+function by, so overloads are the functions of one symbol, and
+`OperPrecedence` is the operator's precedence (`operator(24)`). `skip`
+parameters (`CPF_SkipParm`, `0x200`) are short-circuited (`&&`, `||`).
+
 ### Bytecode
 
 The `ScriptSize` before a struct's code is its size **in memory**, which
@@ -1316,6 +1332,11 @@ only the `None` ending their tagged properties, as the corpus's are) and
 the package gains as they go. A package needs its name set
 (`Package::name`, which a package read from a file has): `Packages` keeps what
 it works out about classes by it.
+
+`PackageEditor::set_super_struct` sets the struct a new export extends in the
+export table (`SuperField`: a class's superclass, a function's overridden
+function), which `add` leaves as none; the struct's own data has it as well
+(`UField::SuperField`), written by its type.
 
 `PackageEditor::save` writes the file, compressed if its extension is `.uz2`:
 to a file beside it first (`<path>.usagi-tmp`), then moved over `path`, so a

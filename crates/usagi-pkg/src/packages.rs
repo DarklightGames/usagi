@@ -28,6 +28,13 @@ pub(crate) const CPF_NATIVE: u32 = 0x0000_1000;
 /// `CPF_Transient`: the property isn't stored in packages.
 pub(crate) const CPF_TRANSIENT: u32 = 0x0000_2000;
 
+/// `CPF_Parm`: the property is a function's parameter (or its return
+/// value).
+pub const CPF_PARM: u32 = 0x0000_0080;
+
+/// `CPF_ReturnParm`: the property is a function's return value.
+pub const CPF_RETURN_PARM: u32 = 0x0000_0400;
+
 /// How many superclasses or outers are followed before giving up, in case
 /// a package refers to itself in a loop.
 pub(crate) const MAX_CHAIN: usize = 64;
@@ -169,6 +176,48 @@ impl Decl {
     }
 }
 
+/// A function's declaration: what a call to it is checked against, and what
+/// it compiles to. Read from its `Function` export and its children.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FunctionDecl {
+    /// The export's name. For an operator it's its signature, which tells
+    /// overloads apart (`EqualEqual_IntInt`, `Subtract_PreFloat`); for any
+    /// other function it's the name it's called by.
+    pub name: String,
+    /// The name it's called by (`UStruct::FriendlyName`): the symbol of an
+    /// operator (`==`), otherwise [`name`](FunctionDecl::name).
+    pub friendly_name: String,
+    /// `FUNC_` flags (`Core/Inc/UnStack.h`).
+    pub flags: u32,
+    /// The function's native number (`native(242)`); 0 if it has none.
+    pub native: u16,
+    /// The precedence of an operator (`operator(24)`); 0 for any other
+    /// function.
+    pub operator_precedence: u8,
+    /// Its parameters in the order they're passed, then its return value
+    /// (`CPF_ReturnParm`, named `ReturnValue`) if it has one. Its locals
+    /// aren't here.
+    pub parameters: Vec<Arc<Decl>>,
+    /// The function's export.
+    pub scope: Scope,
+}
+
+impl FunctionDecl {
+    /// Its return value, if it has one.
+    pub fn return_value(&self) -> Option<&Arc<Decl>> {
+        self.parameters
+            .iter()
+            .find(|decl| decl.flags & CPF_RETURN_PARM != 0)
+    }
+
+    /// The parameters that are passed, without the return value.
+    pub fn arguments(&self) -> impl Iterator<Item = &Arc<Decl>> {
+        self.parameters
+            .iter()
+            .filter(|decl| decl.flags & CPF_RETURN_PARM == 0)
+    }
+}
+
 /// What looking for a property's declaration found.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Lookup {
@@ -188,6 +237,14 @@ struct StructInfo {
     super_scope: Option<Option<Scope>>,
 }
 
+/// A class's or state's own functions, and its states.
+#[derive(Debug)]
+struct FunctionsInfo {
+    functions: Vec<Arc<FunctionDecl>>,
+    /// The states it declares, with their export's index.
+    states: Vec<(String, usize)>,
+}
+
 /// Packages that refer to each other, loaded as they're needed from
 /// directories, and declarations read from them, cached.
 #[derive(Debug, Default)]
@@ -198,6 +255,7 @@ pub struct Packages {
     /// Packages by lowercase name; `None` if it couldn't be read.
     loaded: RwLock<HashMap<String, Option<Arc<Package>>>>,
     structs: RwLock<HashMap<(String, usize), Arc<StructInfo>>>,
+    functions: RwLock<HashMap<(String, usize), Arc<FunctionsInfo>>>,
     resolved: RwLock<HashMap<(String, usize), Option<Scope>>>,
 }
 
@@ -486,6 +544,157 @@ impl Packages {
         Some(self.struct_info(scope)?.properties.clone())
     }
 
+    /// The functions a class declares itself, in the order its children
+    /// are linked, without its superclasses' and without those in its
+    /// states. `None` if it can't be read.
+    pub fn own_functions(&self, scope: &Scope) -> Option<Vec<Arc<FunctionDecl>>> {
+        Some(self.functions_info(scope)?.functions.clone())
+    }
+
+    /// The functions called `name` (in any case; an operator's symbol is its
+    /// name) that `scope` and its
+    /// superclasses declare, nearest first: more than one for an overloaded
+    /// operator, and an overridden function is there once for each class
+    /// that declares it. `None` if a class on the way can't be read.
+    pub fn find_functions(&self, scope: &Scope, name: &str) -> Option<Vec<Arc<FunctionDecl>>> {
+        let mut found = Vec::new();
+        let mut scope = scope.clone();
+        for _ in 0..MAX_CHAIN {
+            let info = self.functions_info(&scope)?;
+            found.extend(
+                info.functions
+                    .iter()
+                    .filter(|function| function.friendly_name.eq_ignore_ascii_case(name))
+                    .cloned(),
+            );
+            match self.superclass(&scope)? {
+                Some(parent) => scope = parent,
+                None => return Some(found),
+            }
+        }
+        None
+    }
+
+    /// The functions that the state `state` of `scope` (or of its
+    /// superclasses, nearest first) declares, named `name`. `None` if a
+    /// class on the way can't be read.
+    pub fn find_state_functions(
+        &self,
+        scope: &Scope,
+        state: &str,
+        name: &str,
+    ) -> Option<Vec<Arc<FunctionDecl>>> {
+        let mut found = Vec::new();
+        let mut scope = scope.clone();
+        for _ in 0..MAX_CHAIN {
+            let info = self.functions_info(&scope)?;
+            for (_, export) in info
+                .states
+                .iter()
+                .filter(|(declared, _)| declared.eq_ignore_ascii_case(state))
+            {
+                let state_scope = Scope {
+                    package: Arc::clone(&scope.package),
+                    export: *export,
+                };
+                found.extend(
+                    self.functions_info(&state_scope)?
+                        .functions
+                        .iter()
+                        .filter(|function| function.friendly_name.eq_ignore_ascii_case(name))
+                        .cloned(),
+                );
+            }
+            match self.superclass(&scope)? {
+                Some(parent) => scope = parent,
+                None => return Some(found),
+            }
+        }
+        None
+    }
+
+    fn functions_info(&self, scope: &Scope) -> Option<Arc<FunctionsInfo>> {
+        let key = (scope.package.name.to_lowercase(), scope.export);
+        if let Some(info) = self.functions.read().expect("lock").get(&key) {
+            return Some(Arc::clone(info));
+        }
+        let info = Arc::new(self.read_functions_info(scope).ok()??);
+        self.functions
+            .write()
+            .expect("lock")
+            .insert(key, Arc::clone(&info));
+        Some(info)
+    }
+
+    fn read_functions_info(&self, scope: &Scope) -> Result<Option<FunctionsInfo>> {
+        let package = &scope.package;
+        let Some(structure) = package.structure(scope.export)? else {
+            return Ok(None);
+        };
+        let mut functions = Vec::new();
+        let mut states = Vec::new();
+        let mut child = structure.children;
+        for _ in 0..package.exports().len() {
+            let ObjectRef::Export(export) = child else {
+                break;
+            };
+            let entry = &package.exports()[export];
+            match package.class_name(entry) {
+                "Function" => {
+                    let (function, _) = package
+                        .read_native::<crate::Function>(export, package.native_start(export)?)?;
+                    let mut parameters = Vec::new();
+                    let mut param = function.structure.children;
+                    for _ in 0..package.exports().len() {
+                        let ObjectRef::Export(index) = param else {
+                            break;
+                        };
+                        let decl = package.property_decl(index)?;
+                        if decl.flags & CPF_PARM != 0 {
+                            parameters.push(Arc::new(self.decl(package, index, &decl)));
+                        }
+                        param = decl.field.next;
+                    }
+                    functions.push(Arc::new(FunctionDecl {
+                        name: package.name(entry.object_name).to_string(),
+                        friendly_name: package
+                            .name(function.structure.friendly_name.0 as usize)
+                            .to_string(),
+                        flags: function.flags,
+                        native: function.native,
+                        operator_precedence: function.operator_precedence,
+                        parameters,
+                        scope: Scope {
+                            package: Arc::clone(package),
+                            export,
+                        },
+                    }));
+                    child = function.structure.field.next;
+                }
+                "State" => {
+                    states.push((package.name(entry.object_name).to_string(), export));
+                    child = package.next_field(export)?;
+                }
+                _ => child = package.next_field(export)?,
+            }
+        }
+        Ok(Some(FunctionsInfo { functions, states }))
+    }
+
+    /// A property's declaration, with its type resolved.
+    fn decl(&self, package: &Arc<Package>, export: usize, decl: &crate::PropertyDecl) -> Decl {
+        Decl {
+            name: package
+                .name(package.exports()[export].object_name)
+                .to_string(),
+            array_dim: decl.array_dim,
+            flags: decl.flags,
+            category: package.name(decl.category.0 as usize).to_string(),
+            comment: decl.comment.clone().map(|comment| comment.text()),
+            ty: self.type_of(package, &decl.kind, 0),
+        }
+    }
+
     /// The superclass of a class or struct: `Some(None)` if it has none,
     /// `None` if it can't be read or its superclass can't be found.
     pub fn superclass(&self, scope: &Scope) -> Option<Option<Scope>> {
@@ -523,16 +732,7 @@ impl Packages {
             let class = package.class_name(&package.exports()[export]);
             if PropertyKind::of_class(class).is_some() {
                 let decl = package.property_decl(export)?;
-                properties.push(Arc::new(Decl {
-                    name: package
-                        .name(package.exports()[export].object_name)
-                        .to_string(),
-                    array_dim: decl.array_dim,
-                    flags: decl.flags,
-                    category: package.name(decl.category.0 as usize).to_string(),
-                    comment: decl.comment.map(|comment| comment.text()),
-                    ty: self.type_of(package, &decl.kind, 0),
-                }));
+                properties.push(Arc::new(self.decl(package, export, &decl)));
                 child = decl.field.next;
             } else {
                 child = package.next_field(export)?;
