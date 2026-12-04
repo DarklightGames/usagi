@@ -187,13 +187,16 @@ fn the_table() {
         let mut path = class.superclass;
         for _ in 0..NATIVE_CLASSES.len() + 1 {
             match path {
-                Some("Core.Object" | "Engine.Player") => break,
+                Some("Core.Object" | "Engine.Player" | "Core.Subsystem") => break,
                 Some(parent) => path = native_class(parent).expect("in the table").superclass,
                 None => panic!("{} extends nothing", class.path),
             }
         }
         assert!(
-            matches!(path, Some("Core.Object" | "Engine.Player")),
+            matches!(
+                path,
+                Some("Core.Object" | "Engine.Player" | "Core.Subsystem")
+            ),
             "{}",
             class.path
         );

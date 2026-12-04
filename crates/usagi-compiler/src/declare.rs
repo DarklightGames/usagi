@@ -600,7 +600,7 @@ pub fn resolve_type(env: &Env, class: &Scope, ty: &Type) -> Result<VarType> {
                     }
                 }
             }
-            match env.find_field(&scope, member)? {
+            match env.find_type_field(&scope, member)? {
                 Some(Field::Enum(scope)) => VarType::Byte(Some(last_segment(&env.path(&scope)))),
                 Some(Field::Struct(scope)) => VarType::Struct(env.path(&scope)),
                 _ => bail!("Unrecognized type '{}'", name.string),

@@ -208,6 +208,30 @@ pub enum Field {
 impl Env {
     /// The field named `name` in `class` or its superclasses, nearest class
     /// first (`FindField`).
+    /// An enum or struct named `name`, in `class` or the classes it extends:
+    /// a variable of the same name doesn't hide it (`var Color Color`).
+    pub fn find_type_field(&self, class: &Scope, name: &str) -> Result<Option<Field>> {
+        let mut current = Some(class.clone());
+        for _ in 0..MAX_CHAIN {
+            let Some(scope) = current else {
+                return Ok(None);
+            };
+            if let Some(export) = self.member(&scope, name) {
+                let found = Scope {
+                    package: Arc::clone(&scope.package),
+                    export,
+                };
+                match scope.package.class_name(&scope.package.exports()[export]) {
+                    "Enum" => return Ok(Some(Field::Enum(found))),
+                    "Struct" => return Ok(Some(Field::Struct(found))),
+                    _ => {}
+                }
+            }
+            current = self.superclass(&scope);
+        }
+        Ok(None)
+    }
+
     pub fn find_field(&self, class: &Scope, name: &str) -> Result<Option<Field>> {
         let mut current = Some(class.clone());
         for _ in 0..MAX_CHAIN {

@@ -128,6 +128,26 @@ pub static NATIVE_CLASSES: LazyLock<Vec<Arc<NativeStruct>>> = LazyLock::new(|| {
         // `DECLARE_CLASS(UField,UObject,0,Core)` and `UEnum` (`Core/Inc/UnClass.h`).
         Arc::new(bare("Core.Field", "Core.Object")),
         Arc::new(bare("Core.Enum", "Core.Field")),
+        // Classes the engine declares in C++ for objects scripts refer to
+        // (`DECLARE_CLASS` in `Engine/Inc/UnLevel.h`, `UnCamera.h`,
+        // `UnRenderResource.h`, `UnTerrain.h` and `UnFluidSurface.h`).
+        Arc::new(bare("Engine.LevelBase", "Core.Object")),
+        Arc::new(bare("Engine.Level", "Engine.LevelBase")),
+        Arc::new(bare("Engine.Client", "Core.Object")),
+        Arc::new(bare("Engine.RenderResource", "Core.Object")),
+        Arc::new(bare("Engine.VertexStreamBase", "Engine.RenderResource")),
+        Arc::new(bare("Engine.VertexBuffer", "Engine.VertexStreamBase")),
+        Arc::new(bare("Engine.TerrainSector", "Core.Object")),
+        Arc::new(bare("Engine.FluidSurfacePrimitive", "Engine.Primitive")),
+        Arc::new(bare("Engine.Model", "Engine.Primitive")),
+        Arc::new(bare("Engine.ConvexVolume", "Engine.Primitive")),
+        Arc::new(bare("Engine.StaticMeshInstance", "Core.Object")),
+        Arc::new(bare("Engine.MeshInstance", "Engine.Primitive")),
+        Arc::new(bare("Engine.TerrainPrimitive", "Engine.Primitive")),
+        Arc::new(bare("Engine.IndexBuffer", "Engine.RenderResource")),
+        Arc::new(bare("Engine.PendingLevel", "Core.Object")),
+        Arc::new(bare("Engine.AudioSubsystem", "Core.Subsystem")),
+        Arc::new(bare("Engine.RenderDevice", "Core.Subsystem")),
         // `DECLARE_ABSTRACT_CLASS(UProperty,UField,...)` (`Core/Inc/UnType.h`).
         Arc::new(bare("Core.Property", "Core.Field")),
         // `DECLARE_CLASS(UViewport,UPlayer,...)` (`Engine/Inc/UnCamera.h`).
