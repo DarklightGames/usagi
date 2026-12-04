@@ -404,8 +404,16 @@ What whole-package parity needs, from reading `UObject::SavePackage`
   and the compiled ones as a `ClassSource`), and what differs from the
   superclass's is written as tagged properties after the class's record, as
   `UClass::Serialize` saves them. Their names and objects are counted for
-  the sort like any other. Not yet built: `Begin Object` subobjects, structs
-  other than `Vector`, `Rotator` and `Color`, arrays of structs, delegates, and
+  the sort like any other. A `Begin Object` block is an export of the
+  named class whose outer is the compiled class (flags `RF_Public` and the
+  load flags), saved with what differs from its class's defaults
+  (`ImportProperties`, `Editor/Src/UnEditor.cpp`); a bare name in an
+  assignment names a subobject of the class or a superclass in source, and a
+  bare delegate function is the outer class's. Structs other than `Vector`,
+  `Rotator` and `Color` are written whole, each member and element, since
+  `UStructProperty::SerializeItem` gives them no defaults to leave any out.
+  Not yet built: subobjects of compiled superclasses named by a bare name,
+  subobjects whose class is `CLASS_Localized` (`RF_PerObjectLocalized`), and
   objects the package makes with `#exec` (a class whose defaults name one is
   left out, as a lenient build says).
 - A class's variables are sorted by type when it may be (`CanSortProperties`,

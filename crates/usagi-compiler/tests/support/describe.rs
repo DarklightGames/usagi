@@ -56,7 +56,13 @@ pub fn describe(package: &Package, index: usize) -> String {
             let defaults: Vec<String> = match package.properties(index) {
                 Ok(list) => list
                     .map(|p| match p {
-                        Ok(p) => format!("{}[{}]={:?}", p.name, p.array_index, p.value),
+                        Ok(p) => match &p.value {
+                            // The elements are indexes into the tables.
+                            usagi_pkg::Value::Array { len, .. } => {
+                                format!("{}[{}]=array {len}", p.name, p.array_index)
+                            }
+                            value => format!("{}[{}]={value:?}", p.name, p.array_index),
+                        },
                         Err(e) => format!("unreadable {e}"),
                     })
                     .collect(),

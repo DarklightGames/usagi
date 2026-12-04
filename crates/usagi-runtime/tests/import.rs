@@ -369,19 +369,20 @@ M=11
             ("M", None, "11"),
         ]
     );
+    let subobjects: Vec<_> = parsed
+        .subobjects
+        .iter()
+        .map(|s| (s.class.clone(), s.name.clone()))
+        .collect();
     assert_eq!(
-        parsed.subobjects,
+        subobjects,
         [
-            usagi_runtime::import::Subobject {
-                class: Some("Thing".to_string()),
-                name: Some("Sub".to_string()),
-            },
-            usagi_runtime::import::Subobject {
-                class: Some("Inner".to_string()),
-                name: None,
-            },
+            (Some("Thing".to_string()), Some("Sub".to_string())),
+            (Some("Inner".to_string()), None),
         ]
     );
+    assert_eq!(parsed.subobjects[0].assignments.len(), 1);
+    assert_eq!(parsed.subobjects[0].assignments[0].value, "10");
     // Spans are in the text: the line from its first character.
     let a = &parsed.assignments[0];
     assert_eq!(&text[a.span.clone()], "A=1");

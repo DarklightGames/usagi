@@ -14,7 +14,7 @@ use usagi_pkg::{Names, ObjectRef, Property, PropertyType, Reading, Scope, Value 
 use usagi_runtime::import::{DefaultProperties, Found, Resolve, import_properties};
 use usagi_runtime::{ClassSource, CompiledClasses, Layout, ObjectPath, Type, Value, Values};
 
-use crate::env::Env;
+use crate::env::{Env, Field};
 use crate::{Result, bail};
 
 /// A class's default tags, filled in once every class is built, and the
@@ -53,11 +53,7 @@ impl ClassSource for Building {
         let key = (class.package.name.to_lowercase(), class.export);
         match self.texts.get(&key) {
             Some((name, parsed)) => {
-                let resolver = Resolver {
-                    env: &self.env,
-                    class,
-                };
-                import_properties(values, &parsed.assignments, name, &resolver);
+                self.import(class, name, &parsed.assignments, values);
                 Some(())
             }
             None => self.compiled.apply(class, values),
@@ -65,29 +61,83 @@ impl ClassSource for Building {
     }
 }
 
+impl Building {
+    /// Imports assignments into `values`, as made in `class`'s defaults.
+    pub fn import(
+        &self,
+        class: &Scope,
+        name: &str,
+        assignments: &[usagi_runtime::import::Assignment],
+        values: &mut Values,
+    ) {
+        let resolver = Resolver {
+            building: self,
+            class,
+        };
+        import_properties(values, assignments, name, &resolver);
+    }
+}
+
 struct Resolver<'e> {
-    env: &'e Env,
+    building: &'e Building,
     class: &'e Scope,
 }
 
 impl Resolve for Resolver<'_> {
     fn object(&self, class: Option<&str>, path: &str) -> Found<ObjectPath> {
+        let env = &self.building.env;
         if class.is_some_and(|c| c.eq_ignore_ascii_case("Class")) {
-            return match self.env.find_class_by_name(self.class, path) {
-                Ok(found) => Found::Is(ObjectPath::new("Class", self.env.path(&found))),
+            return match env.find_class_by_name(self.class, path) {
+                Ok(found) => Found::Is(ObjectPath::new("Class", env.path(&found))),
                 Err(_) if path.contains('.') => Found::Is(ObjectPath::new("Class", path)),
                 Err(_) => Found::Unknown,
             };
         }
         if path.contains('.') {
-            Found::Is(ObjectPath::new(class.unwrap_or("Object"), path))
-        } else {
-            Found::Unknown
+            return Found::Is(ObjectPath::new(class.unwrap_or("Object"), path));
         }
+        // A subobject of the class's `defaultproperties`, or of a
+        // superclass's, by its name.
+        let mut current = Some(self.class.clone());
+        while let Some(scope) = current {
+            let key = (scope.package.name.to_lowercase(), scope.export);
+            if let Some((_, parsed)) = self.building.texts.get(&key) {
+                let found = parsed.subobjects.iter().find(|s| {
+                    s.name
+                        .as_deref()
+                        .is_some_and(|n| n.eq_ignore_ascii_case(path))
+                });
+                if let Some(sub) = found {
+                    return Found::Is(ObjectPath::new(
+                        sub.class.as_deref().or(class).unwrap_or("Object"),
+                        format!("{}.{}", env.path(&scope), path),
+                    ));
+                }
+            }
+            current = self.building.compiled.parent(&scope).flatten();
+        }
+        Found::Unknown
     }
 
-    fn delegate(&self, _: &str, _: &str) -> Found<(ObjectPath, String)> {
-        Found::Unknown
+    fn delegate(&self, object: &str, function: &str) -> Found<(ObjectPath, String)> {
+        // The assignment's value is the class's own name and the function
+        // (`ImportProperties` puts the class's name before a bare name).
+        let env = &self.building.env;
+        let own = env.path(self.class);
+        if !own
+            .rsplit('.')
+            .next()
+            .is_some_and(|n| n.eq_ignore_ascii_case(object))
+        {
+            return Found::Unknown;
+        }
+        match env.find_field(self.class, function) {
+            Ok(Some(Field::Function(found))) => {
+                Found::Is((ObjectPath::new("Class", own), found.name.clone()))
+            }
+            Ok(_) => Found::Missing,
+            Err(_) => Found::Unknown,
+        }
     }
 }
 

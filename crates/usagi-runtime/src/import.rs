@@ -60,6 +60,8 @@ pub struct Assignment {
 pub struct Subobject {
     pub class: Option<String>,
     pub name: Option<String>,
+    /// The block's own assignments (not those of blocks inside it).
+    pub assignments: Vec<Assignment>,
 }
 
 /// The lines of `defaultproperties`, as the engine reads them: the
@@ -85,6 +87,7 @@ impl DefaultProperties {
                 parsed.subobjects.push(Subobject {
                     class: attribute(rest, "Class="),
                     name: attribute(rest, "Name="),
+                    assignments: Vec::new(),
                 });
                 depth += 1;
                 continue;
@@ -94,6 +97,15 @@ impl DefaultProperties {
                     .is_some_and(|rest| begin_word(rest, "Object").is_some())
                 {
                     depth -= 1;
+                } else if depth == 1
+                    && let Some(assignment) = assignment(trimmed, start)
+                {
+                    parsed
+                        .subobjects
+                        .last_mut()
+                        .expect("a block is open")
+                        .assignments
+                        .push(assignment);
                 }
                 continue;
             }

@@ -391,17 +391,83 @@ impl<'a> Builder<'a> {
         Ok(self.editor)
     }
 
+    /// The tags with the indexes of their names, adding the names.
+    fn fill(&mut self, list: Vec<usagi_pkg::Property>) -> crate::defaults::DefaultTags {
+        let mut seen = Vec::new();
+        crate::defaults::map_tags(
+            &list,
+            &mut |n| {
+                seen.push(n.to_string());
+                0
+            },
+            &mut |o| o,
+        );
+        let mut names = HashMap::new();
+        for n in seen {
+            let reference = self.name_ref(&n);
+            names.insert(n.to_lowercase(), reference);
+        }
+        crate::defaults::DefaultTags { tags: list, names }
+    }
+
+    /// A `Begin Object` block of a class's `defaultproperties`: an object
+    /// of the class `sub` names, in the class, saved with what differs from
+    /// its class's defaults (`ImportProperties` makes it with the compiled
+    /// class as its outer).
+    fn build_subobject(
+        &mut self,
+        defaults: &usagi_runtime::Defaults<crate::defaults::Building>,
+        scope: &Scope,
+        outer: ObjectRef,
+        sub: &usagi_runtime::import::Subobject,
+    ) -> Result<()> {
+        let (Some(class_name), Some(name)) = (&sub.class, &sub.name) else {
+            bail!("a subobject needs a class and a name");
+        };
+        let building = defaults.source();
+        let class = building.env.find_class_by_name(scope, class_name)?;
+        let Some(base) = defaults.of(&class) else {
+            bail!("the defaults of {class_name} can't be worked out");
+        };
+        let mut values = usagi_runtime::Values::inherit(Arc::clone(base.layout()), &base);
+        // A bare delegate function is the outer class's (`InParent`).
+        let outer_name = building.env.path(scope);
+        let outer_name = outer_name.rsplit('.').next().unwrap_or_default();
+        building.import(scope, outer_name, &sub.assignments, &mut values);
+        let list =
+            crate::defaults::tags(&values, Some(&base), &mut |path| self.object(&path.path))?;
+        let class_ref = self.object(&building.env.path(&class))?;
+        let filled = self.fill(list);
+        let slot: DefaultSlot = Arc::new(Mutex::new(filled));
+        let hooks = Arc::clone(&self.hooks);
+        let object = self.editor.add(
+            class_ref,
+            outer,
+            name,
+            ObjectFlags(OBJECT_FLAGS),
+            move |_| {
+                let hooks = hooks.lock().expect("the hooks").clone();
+                crate::defaults::serialize(&slot.lock().expect("the defaults"), hooks.as_ref())
+            },
+        );
+        self.made.push(self.context.clone());
+        self.synced = false;
+        let path = self.editor_path(object);
+        self.paths.insert(path.to_lowercase(), object);
+        Ok(())
+    }
+
     /// Every class's default properties: its `defaultproperties`, imported
     /// over its superclass's defaults, and what differs from them saved as
     /// tagged properties after its record.
     fn build_defaults(&mut self, classes: &[(&'a Source, ObjectRef)]) -> Result<()> {
-        use crate::defaults::{Building, DefaultTags, map_tags, tags};
+        use crate::defaults::{Building, tags};
         use usagi_runtime::import::DefaultProperties;
         use usagi_runtime::{CompiledClasses, Defaults};
 
         let env = self.env()?;
         let mut texts = HashMap::new();
-        let mut order: Vec<(usize, String, Scope)> = Vec::new();
+        let mut order: Vec<(usize, String, Scope, ObjectRef)> = Vec::new();
         for (source, object) in classes {
             let Some(name) = class_name_of(source) else {
                 continue;
@@ -425,24 +491,39 @@ impl<'a> Builder<'a> {
                 (scope.package.name.to_lowercase(), scope.export),
                 (name.clone(), parsed),
             );
-            order.push((rank, name, scope));
+            order.push((rank, name, scope, *object));
         }
-        order.sort_by_key(|(rank, _, _)| *rank);
+        order.sort_by_key(|(rank, ..)| *rank);
         let defaults = Defaults::new(Building {
             compiled: CompiledClasses::new(Arc::clone(&self.packages)),
             env,
             texts,
         });
-        for (_, name, scope) in order {
+        for (_, name, scope, object) in order {
+            self.context = (3, name.to_lowercase());
+            let key = (scope.package.name.to_lowercase(), scope.export);
+            let subobjects = defaults
+                .source()
+                .texts
+                .get(&key)
+                .map(|(_, parsed)| parsed.subobjects.clone())
+                .unwrap_or_default();
+            let mut failed = None;
+            for sub in &subobjects {
+                if let Err(e) = self.build_subobject(&defaults, &scope, object, sub) {
+                    failed = Some(e);
+                    break;
+                }
+            }
             let Some((values, parent)) = defaults.with_parent(&scope) else {
                 bail!("{name}: the defaults can't be worked out");
             };
-            let mut found: Vec<(String, ObjectRef)> = Vec::new();
-            let result = tags(&values, parent.as_deref(), &mut |path| {
-                let reference = self.object(&path.path)?;
-                found.push((path.path.clone(), reference));
-                Ok(reference)
-            });
+            let result = match failed {
+                Some(e) => Err(e),
+                None => tags(&values, parent.as_deref(), &mut |path| {
+                    self.object(&path.path)
+                }),
+            };
             let list = match result {
                 Ok(list) => list,
                 Err(e) if self.lenient => {
@@ -454,22 +535,9 @@ impl<'a> Builder<'a> {
             if list.is_empty() {
                 continue;
             }
-            let mut names = HashMap::new();
-            let mut editor_names = Vec::new();
-            map_tags(
-                &list,
-                &mut |n| {
-                    editor_names.push(n.to_string());
-                    0
-                },
-                &mut |o| o,
-            );
-            for n in editor_names {
-                let reference = self.name_ref(&n);
-                names.insert(n.to_lowercase(), reference);
-            }
+            let filled = self.fill(list);
             if let Some(slot) = self.default_slots.get(&name.to_lowercase()) {
-                *slot.lock().expect("the defaults") = DefaultTags { tags: list, names };
+                *slot.lock().expect("the defaults") = filled;
             }
         }
         self.synced = false;
