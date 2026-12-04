@@ -6,7 +6,7 @@ use std::sync::Arc;
 use memmap2::Mmap;
 
 use crate::tables::{self, Tables};
-use crate::{Export, Import, NameEntry, ObjectRef, Result, Summary, uz2};
+use crate::{Error, Export, Import, NameEntry, ObjectRef, Result, Summary, uz2};
 
 /// A package file: its summary, its name, import and export tables, and its
 /// exports' data.
@@ -148,6 +148,70 @@ impl Package {
             tables,
             bytes,
         })
+    }
+
+    /// The package as the bytes of a file, laid out as `UObject::SavePackage`
+    /// does: the summary, the names, each export's data in export order, the
+    /// imports and then the exports (see `docs/PACKAGE_FORMAT.md`). The
+    /// summary's counts and offsets are worked out from the tables, and its
+    /// GUID, generations and flags are kept.
+    ///
+    /// Export data is copied as it is, and some of it has absolute file
+    /// offsets in it (`LazyArray`), so data may not move.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unwritable`] if an export's data would be at a different
+    /// offset than it is now, which means this package wasn't laid out
+    /// this way to begin with (or its tables changed), or if the summary
+    /// can't be written (see [`Summary::write`]).
+    pub fn to_bytes(&self) -> Result<Vec<u8>> {
+        let (version, licensee) = (self.summary.version(), self.summary.licensee_version());
+        // Before 68, the summary can't be written, and before 64, names
+        // aren't strings; the summary's error comes first.
+        let summary_size = self.summary.write()?.len();
+        let names = self.tables.write_names(version, licensee);
+        let imports = self.tables.write_imports(version, licensee);
+
+        let mut summary = self.summary.clone();
+        let mut at = summary_size + names.len();
+        let mut exports = self.tables.clone();
+        let mut data = Vec::new();
+        for (i, export) in exports.exports.iter_mut().enumerate() {
+            if export.serial_offset.is_none() {
+                continue;
+            }
+            if export.serial_offset != u32::try_from(at).ok() {
+                return Err(Error::Unwritable(format!(
+                    "export {}'s data would move from offset {} to {}, which breaks the absolute offsets inside it",
+                    ObjectRef::Export(i).raw(),
+                    export.serial_offset.expect("checked"),
+                    at
+                )));
+            }
+            data.push(self.export_data(i));
+            at += export.serial_size as usize;
+        }
+        let import_offset = at;
+        let export_offset = import_offset + imports.len();
+        let exports = exports.write_exports(version, licensee);
+
+        let offset = |value: usize| u32::try_from(value).expect("a package under 4 GiB");
+        summary.name_count = self.tables.names.len() as u32;
+        summary.name_offset = offset(summary_size);
+        summary.import_count = self.tables.imports.len() as u32;
+        summary.import_offset = offset(import_offset);
+        summary.export_count = self.tables.exports.len() as u32;
+        summary.export_offset = offset(export_offset);
+
+        let mut out = summary.write().expect("written above");
+        out.extend_from_slice(&names);
+        for data in data {
+            out.extend_from_slice(data);
+        }
+        out.extend_from_slice(&imports);
+        out.extend_from_slice(&exports);
+        Ok(out)
     }
 
     /// The name table.

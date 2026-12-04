@@ -13,7 +13,8 @@
 //! does ([`archive::Serialize`]), so what's read can be written back the
 //! same. [`Packages`] finds the packages a package refers to, and reads
 //! tagged properties by their declarations ([`Packages::properties`]).
-//! [`diff`] compares two versions of a package.
+//! [`diff`] compares two versions of a package. [`Package::to_bytes`] writes
+//! one back, byte for byte when nothing has changed.
 //!
 //! ```no_run
 //! let package = usagi_pkg::Package::read("System/Engine.u".as_ref())?;

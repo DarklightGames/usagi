@@ -446,6 +446,29 @@ impl Saver {
         }
     }
 
+    /// Writes a `u32`. Unlike [`Archive::u32`], it can't fail: a saver has
+    /// nowhere to run out of.
+    pub(crate) fn put_u32(&mut self, value: u32) {
+        self.bytes.extend_from_slice(&value.to_le_bytes());
+    }
+
+    /// Writes an `i32`.
+    pub(crate) fn put_i32(&mut self, value: i32) {
+        self.bytes.extend_from_slice(&value.to_le_bytes());
+    }
+
+    /// Writes a compact index.
+    pub(crate) fn put_index(&mut self, value: i32) {
+        self.bytes.extend(compact_index(value));
+    }
+
+    /// Writes a value, which a saver never fails to.
+    pub(crate) fn put<T: Serialize>(&mut self, mut value: T) {
+        value
+            .serialize(self)
+            .expect("a saver has nowhere to run out of");
+    }
+
     /// What has been written.
     pub fn into_bytes(self) -> Vec<u8> {
         self.bytes
@@ -506,7 +529,7 @@ impl Archive for Saver {
 /// FCompactIndex&)` in `Core/Src/UnObj.cpp`): the sign and 6 bits, then up
 /// to three bytes of 7 bits and one of 8, least significant first, each
 /// with a bit saying whether another follows.
-fn compact_index(value: i32) -> Vec<u8> {
+pub(crate) fn compact_index(value: i32) -> Vec<u8> {
     let mut v = value.unsigned_abs();
     let mut b0 = if value < 0 { 0x80 } else { 0 };
     if v < 0x40 {

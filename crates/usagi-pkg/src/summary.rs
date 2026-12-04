@@ -7,6 +7,7 @@ use std::fmt;
 #[cfg(feature = "serde")]
 use serde::{Serialize, Serializer};
 
+use crate::archive::Saver;
 use crate::reader::Reader;
 use crate::{Error, PackageFlags, Result};
 
@@ -116,6 +117,45 @@ impl Summary {
             generations,
             heritage,
         })
+    }
+
+    /// The summary as bytes, as `UObject::SavePackage` writes it: the
+    /// fields as they are, so the counts and offsets must already be right
+    /// ([`Package::to_bytes`](crate::Package::to_bytes) sets them).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unwritable`] before version 68, whose heritage table isn't
+    /// part of the summary and isn't written.
+    pub fn write(&self) -> Result<Vec<u8>> {
+        if self.version() < GENERATIONS_VERSION {
+            return Err(Error::Unwritable(format!(
+                "version {} has a heritage table, which isn't written (version {} and later have a GUID and generations)",
+                self.version(),
+                GENERATIONS_VERSION
+            )));
+        }
+        let mut ar = Saver::new(self.version(), self.licensee_version());
+        ar.put_u32(self.tag);
+        ar.put_u32(self.file_version);
+        ar.put_u32(self.package_flags.0);
+        for (count, offset) in [
+            (self.name_count, self.name_offset),
+            (self.export_count, self.export_offset),
+            (self.import_count, self.import_offset),
+        ] {
+            ar.put_u32(count);
+            ar.put_u32(offset);
+        }
+        for part in [self.guid.a, self.guid.b, self.guid.c, self.guid.d] {
+            ar.put_u32(part);
+        }
+        ar.put_u32(self.generations.len() as u32);
+        for generation in &self.generations {
+            ar.put_u32(generation.export_count);
+            ar.put_u32(generation.name_count);
+        }
+        Ok(ar.into_bytes())
     }
 
     /// The engine version (`PACKAGE_FILE_VERSION`): 128 for UT2004.

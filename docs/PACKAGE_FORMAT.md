@@ -1078,3 +1078,35 @@ Checks worth making, since the engine makes them: name indices in range,
 object references in range, import outers that are imports, export outers
 that are exports, top-level imports of class `Core.Package`, and export data
 within the file.
+
+## Writing a package
+
+`Package::to_bytes` writes a package as `UObject::SavePackage` lays it out
+(see [File layout](#file-layout)): the summary, the names, each export's data
+in export order, the imports and the exports. `Summary::write` writes the
+summary alone.
+
+- The summary's counts and offsets are worked out from the tables. Its tag
+  (`0x9E2A83C1` or Tripwire's `0x9E2A83C2`), version, flags, GUID and
+  generations are kept as they are.
+- Names are written as the engine writes them: Latin-1 when every character
+  fits in a byte, UTF-16 when not, and an empty name as a count of 0. A file
+  may store a name differently (an empty name as just its terminator, or text
+  that fits in Latin-1 as UTF-16); it reads the same, but is written back in
+  the engine's form, so the bytes differ.
+- Compact indices are written in their shortest form, as the engine does.
+- Export data is copied as it is. Because [it holds absolute file
+  offsets](#absolute-offsets-inside-export-data), `to_bytes` refuses (with
+  `Error::Unwritable`) when an export's data would land at a different offset
+  than it has, rather than writing a package the engine can't read. Moving
+  data needs it to be read and written again by its type (below).
+- Summaries before version 68 (a heritage table in place of the GUID and
+  generations) aren't written.
+
+Checked on Red Orchestra with Darkest Hour's 701 packages (`.u`, `.utx`,
+`.ukx`, `.uax`, `.usx` and `.rom`, up to 440 MB): every one is written back
+byte for byte. `crates/usagi-pkg/tests/corpus.rs` does the check (ignored by
+default: set `USAGI_PKG_CORPUS` to a folder of packages, and
+`USAGI_PKG_CORPUS_SAMPLE=1` for only the largest of each extension). It
+writes nothing to disk.
+
