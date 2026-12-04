@@ -50,10 +50,25 @@ impl OracleLinker {
     }
 }
 
+impl OracleLinker {
+    fn find_in_group(&self, path: &str) -> Option<ObjectRef> {
+        let lower = path.to_lowercase();
+        let (package, name) = lower.split_once('.')?;
+        let (prefix, suffix) = (format!("{package}."), format!(".{name}"));
+        self.objects
+            .iter()
+            .find(|(full, _)| full.starts_with(&prefix) && full.ends_with(&suffix))
+            .map(|(_, object)| *object)
+    }
+}
+
 impl Linker for OracleLinker {
     fn object(&mut self, path: &str) -> ObjectRef {
         match self.objects.get(&path.to_lowercase()) {
             Some(object) => *object,
+            // `Package.Name` for an object in a group of the package: UCC
+            // finds it wherever it is in there.
+            None if self.find_in_group(path).is_some() => self.find_in_group(path).unwrap(),
             None => {
                 self.missing.push(path.to_string());
                 ObjectRef::Null

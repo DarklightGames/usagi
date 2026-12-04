@@ -61,6 +61,8 @@ enum Const {
     NoObject,
     /// `Class'Name'`: the class's path.
     Class(String),
+    /// `Texture'Package.Name'`: the class's name and the object's path.
+    Object(String, String),
     /// `vect(x, y, z)`.
     Vector([f32; 3]),
     /// `rot(pitch, yaw, roll)`.
@@ -93,6 +95,7 @@ pub fn compile_function(
         out: Vec::new(),
         pos: 0,
         got_affector: false,
+        local_constants: Vec::new(),
         version: (env_version(env, class), licensee_version(env, class)),
         nests: Vec::new(),
         last_call_iterates: false,
@@ -125,6 +128,8 @@ struct Compiler<'a> {
     pos: usize,
     /// Whether the statement has an effect (`GotAffector`).
     got_affector: bool,
+    /// The constants the function declares.
+    local_constants: Vec<(String, Const)>,
     /// The package's version and licensee version.
     version: (u16, u16),
     /// The loops and switches the code is in, innermost last.
@@ -203,10 +208,17 @@ impl Compiler<'_> {
         for statement in &body.statements {
             match statement {
                 FunctionBodyStatement::LocalDeclaration(_) => {}
-                FunctionBodyStatement::ConstDeclaration(_) => bail!("not yet compiled: const"),
+                FunctionBodyStatement::ConstDeclaration(c) => self.declare_constant(c)?,
                 FunctionBodyStatement::CodeStatement(statement) => self.statement(statement)?,
             }
         }
+        Ok(())
+    }
+
+    /// `const Name = value;` in a function.
+    fn declare_constant(&mut self, c: &usagi_core::ast::ConstDeclaration) -> Result<()> {
+        let value = self.literal(&c.value.data)?;
+        self.local_constants.push((c.name.string.clone(), value));
         Ok(())
     }
 
@@ -245,6 +257,7 @@ impl Compiler<'_> {
             CodeStatement::For(f) => self.for_loop(f),
             CodeStatement::ForEach(f) => self.for_each(f),
             CodeStatement::Switch(sw) => self.switch(sw),
+            CodeStatement::ConstDeclaration(c) => self.declare_constant(c),
             CodeStatement::Break => self.break_statement(),
             CodeStatement::Continue => self.continue_statement(),
             other => bail!("not yet compiled: {}", statement_name(other)),
@@ -994,10 +1007,12 @@ impl Compiler<'_> {
             Literal::String(s) => Const::Str(string_contents(s)),
             Literal::Name(n) => Const::Name(n.trim_matches('\'').to_string()),
             Literal::Object { type_, reference } => {
-                if !type_.string.eq_ignore_ascii_case("class") {
-                    bail!("not yet compiled: {}'...'", type_.string);
+                let reference = reference.trim_matches('\'').to_string();
+                if type_.string.eq_ignore_ascii_case("class") {
+                    Const::Class(reference)
+                } else {
+                    Const::Object(type_.string.clone(), reference)
                 }
-                Const::Class(reference.trim_matches('\'').to_string())
             }
             Literal::Vector(parts) => {
                 let mut v = [0.0; 3];
@@ -1038,6 +1053,7 @@ impl Compiler<'_> {
             Const::Bool(true) => Expr::True,
             Const::Bool(false) => Expr::False,
             Const::Float(f) => Expr::FloatConst(*f),
+            Const::Object(_, path) => Expr::ObjectConst(self.object(path)),
             Const::Vector([x, y, z]) => Expr::VectorConst {
                 x: *x,
                 y: *y,
@@ -1107,6 +1123,10 @@ impl Compiler<'_> {
             Const::Str(_) => Ty::of(Kind::Str),
             Const::Name(_) => Ty::of(Kind::Name),
             Const::NoObject => Ty::of(Kind::Object),
+            Const::Object(class, _) => {
+                let class = self.env.find_class_by_name(&self.class, class)?;
+                self.env.object_of(class)
+            }
             Const::Vector(_) => self.struct_ty("Vector")?,
             Const::Rotator(_) => self.struct_ty("Rotator")?,
             Const::Class(path) if path.eq_ignore_ascii_case("class") => Ty {
@@ -1161,6 +1181,14 @@ impl Compiler<'_> {
                 ty: self.env.object_of(self.class.clone()),
                 konst: None,
             });
+        }
+        if let Some((_, value)) = self
+            .local_constants
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+        {
+            let value = value.clone();
+            return self.constant(value, &Ty::of(Kind::None));
         }
         // A local or a parameter, then a member of the class.
         if let Some(local) = self
