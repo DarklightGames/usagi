@@ -254,6 +254,10 @@ fn run(cli: Cli) -> Result<bool, String> {
                 pkg::import_texture::import_texture(args, &mut io::stdout().lock())?;
                 Ok(true)
             }
+            PkgCommand::New(args) => {
+                pkg::new::new(args, &mut io::stdout().lock())?;
+                Ok(true)
+            }
             PkgCommand::Diff(args) => {
                 pkg::diff::diff(args, color, &mut io::stdout().lock(), &mut io::stderr())
             }

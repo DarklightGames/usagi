@@ -27,6 +27,7 @@ usagi pkg obj Textures/UI.utx "Texture'UI.HUD.*'" --property Format,LODSet
 | [`pkg defaults`](#usagi-pkg-defaults-path-classes) | Show classes' default properties, worked out through their superclasses. |
 | [`pkg dumpint`](#usagi-pkg-dumpint-paths) | Export packages' localization (`.int` files), as UCC's DumpInt does. |
 | [`pkg export`](#usagi-pkg-export-paths---output-dir) | Write objects' native data and properties to files. |
+| [`pkg new`](#usagi-pkg-new-path) | Make a new, empty package. |
 | [`pkg import-texture`](#usagi-pkg-import-texture-path-object-image) | Add a texture to a package from a TGA or DDS file. |
 | [`pkg diff`](#usagi-pkg-diff-rev-rev----path) | Compare two versions of a package, in git revisions or files. |
 | [`format`](#usagi-format-paths) | Format files in place, or check that they're formatted. |
@@ -1198,6 +1199,47 @@ them in a file format: `Exported 282 objects (183 in a file format) to out`. An 
 isn't written: the problem is reported on standard error, the other objects
 are written, and the command exits with code 1. Properties are read by their
 declarations, found as for `pkg obj`.
+
+### `usagi pkg new <PATH>`
+
+Makes a new package with nothing in it, to add objects to with `pkg
+import-texture`. The package is named after its file, as the engine names it
+(the part before the first `.`: `Textures/MyPkg.utx` is `MyPkg`), and a `.uz2`
+extension writes it compressed. It has the flag the engine gives every package
+it saves, `AllowDownload` (change flags with `pkg flags`), and a new GUID.
+
+```sh
+usagi pkg new Textures/MyPkg.utx
+usagi pkg new --game ~/games/RedOrchestra MyPkg.utx
+usagi pkg new MyPkg.utx --tag 0x9E2A83C2 --version 128 --licensee 29
+```
+
+The file's format has to be the game's, or the game won't read it: its tag
+(`0x9E2A83C1`, or `0x9E2A83C2` in Red Orchestra and Killing Floor), engine
+version and licensee version. By default they're those of the game's `Engine`
+package, found by the game's `Paths` as for `pkg obj`; the game is the one
+`PATH` is in, or `--game`. With `--tag`, `--version` or `--licensee`, what's
+given is used and the rest comes from `Engine`; with all three, no game is
+needed.
+
+| Flag | Meaning |
+|---|---|
+| `--game DIR` | The game's folder (with a `System/Default.ini`). Default: the game `PATH` is in. |
+| `--tag TAG` | The file tag, in decimal or as `0x` and hexadecimal. |
+| `--version N` | The engine version, 68 or later. |
+| `--licensee N` | The licensee version. |
+| `--force` | Replace the file if it's there. Without it, a file that's there is an error. |
+
+It prints what it made:
+
+```text
+Created Textures/MyPkg.utx (version 128/29)
+```
+
+Anything it can't do is reported on standard error, nothing is written, and
+the command exits with code 2: the file is there (without `--force`), no
+game's `Engine` package can be found and the format isn't given, the tag
+isn't one the engine reads, or the version is before 68.
 
 ### `usagi pkg import-texture <PATH> <OBJECT> <IMAGE>`
 

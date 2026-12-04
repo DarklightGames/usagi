@@ -1304,7 +1304,10 @@ The summary's last generation gets the new name and export counts, as
 `SavePackage` does (`Core/Src/UnObj.cpp`: `Generations.Last()`), and the GUID
 is a new one, as the engine saves a package with (`appCreateGuid`, a random
 version 4 GUID: `Guid::generate`), which is what tells a game that the package
-has changed. `PackageEditor::keep_guid` keeps the original's, and
+has changed. `PackageEditor::create` starts a package with nothing in it, for a file tag,
+version and licensee version given: it has the flag the engine gives every
+package it saves, `AllowDownload` (`UObject::SavePackage`, `Core/Src/UnObj.cpp`),
+and a new GUID. `PackageEditor::keep_guid` keeps the original's, and
 `PackageEditor::summary` can set any. A name that's added has the
 flags `RF_Public` and the three `RF_LoadFor*`. `PackageEditor::group` adds
 groups (exports of class `Core.Package`, flags `0x00070004`, whose data is

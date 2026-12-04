@@ -282,3 +282,156 @@ fn what_cant_be_added_is_refused_with_the_reason() {
         .code(2)
         .stderr(predicate::str::contains("expected a number from 0 to 7"));
 }
+
+fn summary(path: &Path) -> usagi_pkg::Summary {
+    Package::read(path).unwrap().summary
+}
+
+#[test]
+fn a_new_package_has_the_file_format_of_the_games_engine_and_takes_a_texture() {
+    let dir = game();
+    let engine = summary(&dir.path().join("System/Engine.u"));
+    usagi(dir.path())
+        .args(["pkg", "new", "Textures/Fresh.utx"])
+        .assert()
+        .code(0)
+        .stdout(format!(
+            "Created {} (version {}/{})\n",
+            Path::new("Textures").join("Fresh.utx").display(),
+            engine.version(),
+            engine.licensee_version()
+        ))
+        .stderr("");
+    let fresh = summary(&dir.path().join("Textures/Fresh.utx"));
+    assert_eq!(
+        (fresh.tag, fresh.file_version),
+        (engine.tag, engine.file_version)
+    );
+    assert_eq!(fresh.package_flags.0, 1);
+    assert_ne!(fresh.guid, engine.guid);
+
+    // A texture goes into it, and it's the package's.
+    write(&dir.path().join("T.tga"), &TgaWriter, &rgba(2, |_| 255));
+    usagi(dir.path())
+        .args([
+            "pkg",
+            "import-texture",
+            "Textures/Fresh.utx",
+            "Walls.Brick",
+            "T.tga",
+        ])
+        .assert()
+        .code(0);
+    let tags = tags(dir.path(), Path::new("Textures/Fresh.utx"), 1);
+    assert!(tags.contains(&("Format".to_string(), Value::Byte(5))));
+
+    // It isn't replaced unless that's asked for.
+    usagi(dir.path())
+        .args(["pkg", "new", "Textures/Fresh.utx"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains(
+            "is there already (--force replaces it)",
+        ));
+    assert_eq!(
+        Package::read(&dir.path().join("Textures/Fresh.utx"))
+            .unwrap()
+            .exports()
+            .len(),
+        2
+    );
+    usagi(dir.path())
+        .args(["pkg", "new", "Textures/Fresh.utx", "--force"])
+        .assert()
+        .code(0);
+    assert_eq!(
+        Package::read(&dir.path().join("Textures/Fresh.utx"))
+            .unwrap()
+            .exports()
+            .len(),
+        0
+    );
+}
+
+#[test]
+fn a_new_packages_format_can_be_given_or_found_by_another_game() {
+    let dir = game();
+    let engine = summary(&dir.path().join("System/Engine.u"));
+    let elsewhere = TempDir::new().unwrap();
+    let new = |args: &[&str]| {
+        usagi(elsewhere.path())
+            .args(["pkg", "new"])
+            .args(args)
+            .assert()
+    };
+    // Outside any game, with all of it given (the tag in hexadecimal).
+    new(&[
+        "A.utx",
+        "--tag",
+        "0x9E2A83C1",
+        "--version",
+        "100",
+        "--licensee",
+        "7",
+    ])
+    .code(0)
+    .stdout("Created A.utx (version 100/7)\n");
+    let a = summary(&elsewhere.path().join("A.utx"));
+    assert_eq!(
+        (a.tag, a.version(), a.licensee_version()),
+        (0x9E2A83C1, 100, 7)
+    );
+    // In decimal, and compressed.
+    new(&[
+        "B.utx.uz2",
+        "--tag",
+        "2653586369",
+        "--version",
+        "100",
+        "--licensee",
+        "7",
+    ])
+    .code(0);
+    assert!(elsewhere.path().join("B.utx.uz2").exists());
+    assert_eq!(
+        Package::read(&elsewhere.path().join("B.utx.uz2"))
+            .unwrap()
+            .name,
+        "B"
+    );
+    // The game's folder, and what isn't given is its Engine's.
+    let game_dir = dir.path().to_str().unwrap();
+    new(&["C.utx", "--game", game_dir, "--licensee", "3"]).code(0);
+    let c = summary(&elsewhere.path().join("C.utx"));
+    assert_eq!(
+        (c.tag, c.version(), c.licensee_version()),
+        (engine.tag, engine.version(), 3)
+    );
+}
+
+#[test]
+fn a_new_package_that_cant_be_made_is_refused_with_the_reason() {
+    let dir = game();
+    let elsewhere = TempDir::new().unwrap();
+    let new = |dir: &Path, args: &[&str]| usagi(dir).args(["pkg", "new"]).args(args).assert();
+    new(elsewhere.path(), &["A.utx"]).code(2).stderr(
+        predicate::str::contains("no game's Engine package").and(predicate::str::contains("--tag")),
+    );
+    new(elsewhere.path(), &["A.utx", "--game", "."])
+        .code(2)
+        .stderr(predicate::str::contains("isn't in a game"));
+    new(dir.path(), &[".utx"])
+        .code(2)
+        .stderr(predicate::str::contains("has no package name"));
+    new(dir.path(), &["Textures/A.utx", "--tag", "12345"])
+        .code(2)
+        .stderr(predicate::str::starts_with("usagi: Textures/A.utx: "));
+    new(dir.path(), &["Textures/A.utx", "--version", "50"])
+        .code(2)
+        .stderr(predicate::str::contains("heritage"));
+    new(dir.path(), &["Textures/A.utx", "--tag", "zz"])
+        .code(2)
+        .stderr(predicate::str::contains("invalid"));
+    // A folder that isn't there.
+    new(dir.path(), &["Nowhere/A.utx"]).code(2);
+}

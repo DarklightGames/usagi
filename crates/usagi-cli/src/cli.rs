@@ -134,6 +134,57 @@ pub enum PkgCommand {
     /// Add a texture to a package, from a TGA or DDS file, with its mipmaps
     /// and the properties the engine's own importer sets.
     ImportTexture(PkgImportTextureArgs),
+    /// Make a new, empty package, in the file format of the game it's in.
+    New(PkgNewArgs),
+}
+
+/// A number, in decimal or as `0x` and hexadecimal.
+fn parse_u32(text: &str) -> Result<u32, String> {
+    match text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+        Some(hex) => u32::from_str_radix(hex, 16),
+        None => text.parse(),
+    }
+    .map_err(|e| e.to_string())
+}
+
+#[derive(Debug, Args)]
+pub struct PkgNewArgs {
+    /// The new package's file, such as `Textures/MyPkg.utx`. The package is
+    /// named after its file (the part before the first `.`). A `.uz2`
+    /// extension writes it compressed.
+    #[arg(value_name = "PATH")]
+    pub path: PathBuf,
+
+    /// The game whose packages this is for: its folder, with a
+    /// `System/Default.ini`. Default: the game `PATH` is in.
+    ///
+    /// By default the package's file tag, version and licensee version are
+    /// those of the game's `Engine` package, found by the game's `Paths`, so
+    /// that the game reads the new package like its own. `--tag`,
+    /// `--version` and `--licensee` replace them (with all three, no game
+    /// is needed).
+    #[arg(long, value_name = "DIR")]
+    pub game: Option<PathBuf>,
+
+    /// The file tag, in decimal or as `0x` and hexadecimal: `0x9E2A83C1` for
+    /// most games', `0x9E2A83C2` for Red Orchestra's and Killing Floor's.
+    /// Default: the game's `Engine` package's.
+    #[arg(long, value_name = "TAG", value_parser = parse_u32)]
+    pub tag: Option<u32>,
+
+    /// The engine version, 68 or later (128 for Unreal Tournament 2004 and
+    /// Red Orchestra). Default: the game's `Engine` package's.
+    #[arg(long, value_name = "N")]
+    pub version: Option<u16>,
+
+    /// The licensee version (29 for Unreal Tournament 2004 and Red
+    /// Orchestra). Default: the game's `Engine` package's.
+    #[arg(long, value_name = "N")]
+    pub licensee: Option<u16>,
+
+    /// Replace the file if it's there.
+    #[arg(long)]
+    pub force: bool,
 }
 
 /// How a texture's alpha is used.

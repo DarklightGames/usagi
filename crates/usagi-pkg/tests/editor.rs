@@ -402,3 +402,42 @@ fn groups_are_found_or_added_with_the_groups_on_the_way() {
     assert_eq!(written.export_data(1), [0]);
     assert_eq!(written.exports()[1].flags.0, 0x0007_0004);
 }
+
+#[test]
+fn a_package_is_started_with_nothing_in_it() {
+    use usagi_pkg::{PackageFlags, TRIPWIRE_PACKAGE_FILE_TAG};
+    let mut editor = PackageEditor::create("Fresh", TRIPWIRE_PACKAGE_FILE_TAG, 128, 29).unwrap();
+    assert_eq!(editor.package().name, "Fresh");
+    assert_eq!(editor.summary.tag, TRIPWIRE_PACKAGE_FILE_TAG);
+    assert_eq!(
+        (editor.summary.version(), editor.summary.licensee_version()),
+        (128, 29)
+    );
+    assert_eq!(editor.summary.package_flags, PackageFlags(1));
+    assert!(editor.names().is_empty() && editor.exports().is_empty());
+
+    // It's written as a package, and read back, with what's added to it.
+    let group = editor.group("Walls").unwrap();
+    assert_eq!(group, ObjectRef::Export(0));
+    let bytes = editor.to_bytes(&packages()).unwrap();
+    let written = Package::from_bytes(&bytes).unwrap();
+    assert_eq!(written.exports().len(), 1);
+    assert_eq!(written.summary.guid, editor.summary.guid);
+    assert_eq!(written.summary.generations.len(), 1);
+
+    // Two are never the same package.
+    let other = PackageEditor::create("Fresh", TRIPWIRE_PACKAGE_FILE_TAG, 128, 29).unwrap();
+    assert_ne!(other.summary.guid, editor.summary.guid);
+}
+
+#[test]
+fn a_package_that_the_engine_wouldnt_read_isnt_started() {
+    assert!(matches!(
+        PackageEditor::create("Fresh", 0x1234_5678, 128, 29),
+        Err(Error::NotAPackage { tag: 0x1234_5678 })
+    ));
+    assert!(matches!(
+        PackageEditor::create("Fresh", usagi_pkg::PACKAGE_FILE_TAG, 67, 0),
+        Err(Error::Unwritable(m)) if m.contains("heritage")
+    ));
+}

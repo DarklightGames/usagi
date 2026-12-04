@@ -15,8 +15,8 @@ use std::sync::Arc;
 use crate::tables::Tables;
 use crate::write_properties;
 use crate::{
-    Error, Export, Guid, Import, NameEntry, Names, ObjectFlags, ObjectRef, Package, Packages,
-    Result, Summary, uz2,
+    Error, Export, Generation, Guid, Import, NameEntry, Names, ObjectFlags, ObjectRef, Package,
+    PackageFlags, Packages, Result, Summary, uz2,
 };
 
 /// The flags of a name the editor adds: `RF_Public` and the three
@@ -78,6 +78,46 @@ impl PackageEditor {
             tables,
             data,
         }
+    }
+
+    /// Starts a package with nothing in it, named `name` (the engine takes
+    /// a package's name from its file's), for a game whose packages have
+    /// this `tag` (see [`PACKAGE_FILE_TAG`](crate::PACKAGE_FILE_TAG)),
+    /// engine `version` and `licensee` version. It has the flag the engine
+    /// gives every package it saves, `AllowDownload`
+    /// (`UObject::SavePackage`), and a new GUID.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotAPackage`] for a tag the engine wouldn't read, and
+    /// [`Error::Unwritable`] for a version before 68, whose heritage table
+    /// isn't written.
+    pub fn create(name: &str, tag: u32, version: u16, licensee: u16) -> Result<PackageEditor> {
+        let mut summary = Summary {
+            tag,
+            file_version: u32::from(version) | u32::from(licensee) << 16,
+            package_flags: PackageFlags(0x0001),
+            name_count: 0,
+            name_offset: 0,
+            export_count: 0,
+            export_offset: 0,
+            import_count: 0,
+            import_offset: 0,
+            guid: Guid::generate(),
+            generations: vec![Generation {
+                export_count: 0,
+                name_count: 0,
+            }],
+            heritage: None,
+        };
+        // The tables are empty, and at the end of the summary.
+        let end = u32::try_from(summary.write()?.len()).expect("a summary is small");
+        summary.name_offset = end;
+        summary.export_offset = end;
+        summary.import_offset = end;
+        let mut package = Package::from_bytes(&summary.write().expect("it was written before"))?;
+        package.name = name.to_string();
+        Ok(PackageEditor::new(Arc::new(package)))
     }
 
     /// Keeps the package's GUID, rather than the new one it's given. The
