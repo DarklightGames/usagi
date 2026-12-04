@@ -736,6 +736,7 @@ impl Compiler<'_> {
                 self.default_access(operand.as_deref(), &target.string)
             }
             Expression::Cast { type_, operand } => self.primitive_cast(type_, operand),
+            Expression::New { arguments, type_ } => self.new_object(arguments.as_ref(), type_),
             other => bail!("not yet compiled: {}", expression_name(other)),
         }
     }
@@ -763,6 +764,71 @@ impl Compiler<'_> {
             AstType::Struct(_) | AstType::Enum(_) => bail!("not yet compiled: a cast to a declared type"),
         };
         self.convert_to(Ty::of(kind), operand)
+    }
+
+    /// `new(outer, name, flags) Class`.
+    fn new_object(
+        &mut self,
+        arguments: Option<&AstNode<ExpressionList>>,
+        class: &AstNode<Expression>,
+    ) -> Result<Typed> {
+        let mut args: Vec<&Option<Box<AstNode<Expression>>>> = arguments
+            .map(|a| a.expressions.iter().collect())
+            .unwrap_or_default();
+        // `new()` has one empty argument.
+        if args.len() == 1 && args[0].is_none() {
+            args.clear();
+        }
+        if args.len() > 3 {
+            bail!("'new': Bad expression or missing ')'");
+        }
+        let own = self.class.clone();
+        let object = self.env.find_class_by_name(&own, "Object")?;
+        let object_ty = self.env.object_of(object.clone());
+        let mut slots: Vec<Frag> = Vec::new();
+        for (index, (required, tag)) in [
+            (object_ty, "'new' parent object"),
+            (Ty::of(Kind::Str), "'new' name"),
+            (Ty::of(Kind::Int), "'new' flags"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            match args.get(index) {
+                Some(Some(argument)) => {
+                    let token = self.expr(argument, &required, Some(tag), None)?;
+                    slots.push(token.frag);
+                }
+                _ => slots.push(vec![Expr::Nothing]),
+            }
+        }
+        let required = Ty {
+            class: Some(Cls::Class),
+            meta: Some(object),
+            ..Ty::of(Kind::Object)
+        };
+        let token = self.expr(class, &required, Some("'new'"), None)?;
+        let Some(meta) = token.ty.meta.clone() else {
+            bail!("'new': Invalid class");
+        };
+        slots.push(token.frag);
+        let frag = node(4, slots, |mut s| {
+            let class = Box::new(s.pop().expect("four slots"));
+            let flags = Box::new(s.pop().expect("four slots"));
+            let name = Box::new(s.pop().expect("four slots"));
+            let outer = Box::new(s.pop().expect("four slots"));
+            Expr::New {
+                outer,
+                name,
+                flags,
+                class,
+            }
+        });
+        Ok(Typed {
+            frag,
+            ty: self.env.object_of(meta),
+            konst: None,
+        })
     }
 
     /// `class<Name>(x)`: a cast of a class to a class of `Name`s
