@@ -63,9 +63,33 @@ Most of the work, and what the linter's symbol table grows into:
 
 - Types: every expression's type, and the implicit conversions UCC inserts
   as `EX_PrimitiveCast` (`ECastToken`).
-- Operators: each is a native function chosen by its operands' types
-  (overloads, and their precedence and the conversions they allow), called
-  by its number (`iNative`).
+- Operators: each is a function chosen by its operands' types (overloads,
+  and their precedence and the conversions they allow), called by its
+  number (`iNative`) if it's native, and otherwise like any function. They
+  are read from the declarations, not from a table. UCC looks an operator
+  up by its **friendly name** (`==`, `Dot`) among the functions of the
+  class and then its superclasses, takes the precedence of the **last**
+  overload it finds, whatever the operands' types are (`-=` is declared at
+  45 for strings and 34 for the rest, and the 34 is found last), and
+  resolves the overload by `ConversionCost`. The export is named by a
+  signature (`EqualEqual_IntInt`, `Subtract_PreFloat`: `CppTags` spells
+  the symbol out). Operators are lexed as a single punctuation character,
+  one of nineteen pairs or `>>>`, or an identifier; an arbitrary symbol such
+  as `+++` is not one. Games declare overloads of the usual symbols in
+  script (`==` for `MapItem`, `+=` for `array<string>`). What's built:
+  `usagi_pkg::Packages::find_functions` and `usagi_runtime::OperatorTable`
+  (`CompiledClasses::operators`) read them from compiled classes in UCC's
+  order, and the parser groups expressions by a `usagi_core::Precedences`
+  made from one (`parse_program_with_precedences`), the stock `Object`
+  table otherwise. The table doesn't vary with the class: UCC takes the last overload,
+  which is in the farthest superclass, so for an operator `Object`
+  declares it's `Object`'s (all 2,505 classes in UT2004 give the same table
+  as `Object`). So `usagi parse`, `lint` and `build` use the one of the
+  game's compiled `Object` (`config::game_precedences`). The formatter uses it too
+  (`FormatOptions::precedences`). Outside a game the hard-coded stock table
+  still stands in, to be reconciled (see [WISHLIST.md](WISHLIST.md#operator-precedences)). Not yet: operators that only a class below `Object`
+  declares, whether compiled or in source, which would need the class's
+  chain.
 - Functions: whether a call is virtual (`EX_VirtualFunction`, by name),
   final (`EX_FinalFunction`, by reference), global, a delegate, or native by
   number; optional and `out` parameters; `super` and `Class.static`.
@@ -101,6 +125,19 @@ fields, flags and default properties), then by bytecode, then byte for byte.
 UT2004's, Red Orchestra's and Darkest Hour's sources and `.u` files are the
 corpus. As for the parser, every class should compile, and a difference from
 UCC is a bug until shown otherwise.
+
+## Scope (decided)
+
+- Only **mod** packages: the base packages (`Core`, `Engine`, ...) can't be
+  recompiled, so a mod compiles against the game's compiled packages.
+- The goal is **byte-identical functions**. Package GUIDs and timestamps are
+  regenerated each time and aren't compared.
+- It sits behind a flag of `usagi build`, next to the UCC path, until it
+  matches UCC.
+- The language is what `usagi-core` parses: a straight port, with none of
+  the extensions below for now. `#exec` imports and debug info
+  (`EX_DebugInfo`) can wait.
+- Comparison packages built by UCC stay local to the machine.
 
 ## Extending the language
 

@@ -23,3 +23,6 @@ pest_consume_macros = "1.1"
 convert_case = "0.12"
 t3d = "0.1"
 usagi-runtime = { path = "../usagi-runtime", version = "0.6.0" }
+
+[dev-dependencies]
+usagi-pkg = { path = "../usagi-pkg" }

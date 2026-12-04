@@ -1,6 +1,7 @@
 //! `usagi format`'s output: see `docs/FORMATTING.md`. Each rule's tests are
 //! named after it.
 
+use usagi_core::Precedences;
 use usagi_core::format::{FormatError, FormatOptions, Indent, format_text};
 
 fn format(input: &str) -> String {
@@ -949,4 +950,30 @@ fn more_comments_inside_lines() {
     let class = "class A extends Object;\n";
     let input = format!("{class}const X = /* one */ 1;");
     assert_unformattable(&input, input.find("/*").unwrap());
+}
+
+#[test]
+fn expressions_are_laid_out_as_the_given_precedences_group_them() {
+    let source = "class A extends Object;\n\nfunction F()\n{\n    Total = FirstOperandName + SecondOperandName + ThirdOperandName * FourthOperandName * FifthOperandName;\n}\n";
+    // `*` binds more tightly than `+`: its operands are a chain inside the
+    // last operand of the `+` chain.
+    let stock = FormatOptions {
+        line_width: 50,
+        ..Default::default()
+    };
+    assert_eq!(stock.precedences, Precedences::stock());
+    assert_eq!(
+        format_text(source, &stock).unwrap(),
+        "class A extends Object;\n\nfunction F()\n{\n    Total = FirstOperandName\n        + SecondOperandName\n        + ThirdOperandName\n            * FourthOperandName\n            * FifthOperandName;\n}\n"
+    );
+    // A game whose `*` binds more loosely than `+`: the `*` chain is the
+    // outer one, and the `+` chain is its first operand.
+    let loose = FormatOptions {
+        precedences: Precedences::from_pairs([("*".to_string(), 30)]),
+        ..stock
+    };
+    assert_eq!(
+        format_text(source, &loose).unwrap(),
+        "class A extends Object;\n\nfunction F()\n{\n    Total = FirstOperandName\n        + SecondOperandName\n        + ThirdOperandName\n        * FourthOperandName\n        * FifthOperandName;\n}\n"
+    );
 }

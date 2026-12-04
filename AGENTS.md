@@ -26,6 +26,7 @@ Paths below are relative to `crates/usagi-core`.
 | `src/symbols.rs` | The per-file symbol table: declarations, scopes and resolved references. |
 | `src/visitor.rs` | The lint checks. |
 | `src/lint.rs` | The lint registry (codes, names, categories, severities) and `LintSelection`. |
+| `src/operators.rs` | `Precedences`: how loosely each binary operator binds, from the operators a class can use (`usagi_runtime::OperatorTable`) or the stock `Object` table; the parser groups expressions by it (`parse_program_with_precedences`). |
 | `src/defaults.rs` | Classes' defaults from source: `SourceClasses`, the project as a `usagi_runtime::ClassSource`, with a `ClassLibrary` for the classes it extends but doesn't have. |
 | `src/project_lint.rs` | The lints that look at other classes, run on the project once it's indexed (`lint_in` with a `Context` they share). |
 | `src/suppression.rs` | Suppression comments (`// usagi: ignore[S008]`, `// usagi: ignore-file[...]`), applied in `parse_program_with`. |
@@ -212,6 +213,7 @@ and on nothing else of ours; `usagi-core` depends on it.
 | `src/value.rs` | Values (`Value`, `Values`), compared as the engine compares them. |
 | `src/defaults.rs` | `ClassSource`, `ClassLibrary` and `Defaults`. |
 | `src/compiled.rs` | `CompiledClasses`: a set of packages as a `ClassSource`, with classes' layouts from their declarations and their own defaults from their tagged properties, and those of classes declared in C++ (`native_layout`, `native_defaults`). |
+| `src/operators.rs` | `OperatorTable`: the operators a class can use, read from compiled classes' functions in UCC's lookup order (`CompiledClasses::operators`), and the precedence UCC gives each symbol. |
 | `src/class.rs` | `ClassInfo` (a class's flags, config name, hidden categories, ...) and `ClassIndex` (every class in some packages, and its subclasses). |
 | `src/text.rs`, `src/import.rs` | Values as text and from text. |
 | `src/tags.rs` | Values from tags alone (`tag_values`), for tags no declaration reads, and values as tags (`changed_tags`), for writing. |

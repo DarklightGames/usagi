@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use serde::Deserialize;
-use usagi_core::LintSelection;
+use usagi_core::{LintSelection, Precedences};
 
 use crate::build::find_ci;
 
@@ -79,6 +79,7 @@ pub fn format_options(
         max_one_per_line_arguments: format
             .max_one_per_line_arguments
             .unwrap_or(defaults.max_one_per_line_arguments),
+        precedences: game_precedences(&game_root(config)),
     })
 }
 
@@ -162,6 +163,26 @@ pub fn game_root(config: &LoadedConfig) -> PathBuf {
         None => config.dir.clone(),
     };
     std::path::absolute(&root).unwrap_or(root)
+}
+
+/// How the game that `dir` is in groups expressions by their operators: the
+/// precedences its compiled `Object` declares (`Core.Object`). UCC takes the
+/// precedence of the last overload it finds, in the class and then each
+/// superclass, so for an operator that `Object` declares (the farthest
+/// superclass) it's `Object`'s whatever the class is. The stock table, as
+/// UT2004's `Object` declares it, if `dir` isn't in a game or its `Object`
+/// can't be read.
+pub fn game_precedences(dir: &Path) -> Precedences {
+    let Some(game) = usagi_runtime::game::Game::find(dir) else {
+        return Precedences::stock();
+    };
+    let classes = usagi_runtime::CompiledClasses::new(std::sync::Arc::new(
+        usagi_pkg::Packages::new(game.paths),
+    ));
+    classes
+        .find_class("Core.Object")
+        .and_then(|object| classes.operators(&object))
+        .map_or_else(Precedences::stock, |table| Precedences::from_table(&table))
 }
 
 /// The configuration for a mod: `config` with the settings of the mod's own
@@ -416,6 +437,10 @@ pub struct Settings {
     pub per_path: Vec<(Globs, LintSelection)>,
     /// How many files to check at once.
     pub jobs: usize,
+    /// How the game groups expressions by their operators: from the
+    /// compiled `Object` of the game that the configuration's directory is
+    /// in, or the stock table if it's in none.
+    pub precedences: Precedences,
 }
 
 /// Flags that override the configuration.
@@ -507,6 +532,7 @@ impl Settings {
                 .map_or_else(default_jobs, usize::from),
             selection,
             per_path,
+            precedences: game_precedences(&game_root(config)),
         })
     }
 

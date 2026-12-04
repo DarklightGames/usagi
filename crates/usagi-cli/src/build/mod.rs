@@ -839,7 +839,9 @@ fn check_sources(
 ) -> Result<bool, String> {
     let files: Vec<PathBuf> = packages.iter().flat_map(|p| p.files.clone()).collect();
     let never = |_: &Path, _| false;
+    let precedences = crate::config::game_precedences(&options.root);
     let check_options = CheckOptions {
+        precedences: &precedences,
         strict: options.strict,
         lint: false,
         ast: false,

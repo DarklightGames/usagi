@@ -177,6 +177,18 @@ Parses each file and reports syntax errors and recovered problems.
 | `--statistics` | Print how many files had each outcome: `ok`, `recovered`, `strict_error`, `syntax_error`, `panic` or `io_error`. |
 | `--format`, `--include`, `--exclude` | As for `lint`. |
 
+**Operators.** `parse`, `lint` and `build`'s check group an expression by the
+precedences of the operators the game's compiled `Object` declares
+(`Core.Object`), as UCC does: it takes the precedence of the last overload
+it finds, in the class and then each superclass, so for an operator that
+`Object` declares it's `Object`'s whatever the class is (checked on every
+class in UT2004: none differs). The game is the one the configuration's
+directory (`build.root`, or the directory of the configuration file, or the
+current directory without one) is in, found as for `pkg`; outside a game, or if
+its `Object` can't be read, it's the stock table, which is UT2004's. `format` lays
+expressions out by the same table, so that its chains of operators are the
+parser's.
+
 ### `usagi graph [PATHS]...`
 
 Draws the project's classes, each joined to the class it extends, or its
