@@ -12,8 +12,9 @@ compares; sounds export as WAV, through all three layers: `Sound`, the
 PNG and TGA, through `Texture` and `Palette`, the `Image` model, and
 `DdsWriter`, `PngWriter` and `TgaWriter`. Going the other way, so far
 only within `usagi-io`, `TgaReader` reads a TGA file into an `Image`,
-and `Image::compress` compresses one to DXT as UnrealEd's
-`UTexture::Compress` does. The native data formats known so far are in
+and `DdsReader` reads a DDS of DXT1, DXT3 or DXT5, and `Image::compress`
+compresses one to DXT as UnrealEd's `UTexture::Compress` does. A texture is
+added to a package (`import_texture`, see below). The native data formats known so far are in
 [PACKAGE_FORMAT.md](PACKAGE_FORMAT.md#native-data).
 
 ## Goals
@@ -144,6 +145,26 @@ TGA (types 2 and 10) as `G16` greyscale, not as 5:5:5 colour as
 reading of a 16-bit TGA (an option, or a reader of its own), and `G16`
 from other formats too, such as 16-bit greyscale PNG, which `PngWriter`
 already writes.
+
+`DdsReader` keeps a DDS's blocks and mipmaps exactly as they are (it
+refuses cubemaps, volumes and files with no linear size), so that
+importing it adds no compression artifacts: `import_texture` writes them
+into the texture unchanged.
+
+`import_texture` (`usagi-io`, `texture.rs`) adds a `Texture` to a
+`PackageEditor` at a path (`Walls.Brick`: groups are made as needed). The
+image is `RGBA8`, `DXT1`, `DXT3` or `DXT5`, a power of two on each side
+(`P8`, `L8` and `G16` are refused: no source makes a `P8` with the palette
+a texture needs, `L8` can't be drawn, `G16` is for terrains). An `RGBA8`
+image with one mipmap gets a chain from `Image::with_mipmaps`, as
+`UTexture::CreateMips` makes it: 2×2 box filter in floating point, which
+gives Darkest Hour's own mipmaps' bytes but for about 1 in 6,000 (off by
+one, from the compiler's precision). A compressed image with one mipmap
+isn't given more, as that would decode and compress it again. `MipZero`
+is the engine's, a quarter of the average (`Image::mip_zero`, exact on all
+of Darkest Hour's `RGBA8` textures). The saved properties are those that
+differ from `Engine.Texture`'s defaults (`usagi_runtime::changed_tags`),
+and `Texture::problems` is checked before anything is added.
 
 `Image::compress` makes DXT1, DXT3 and DXT5 images from `P8` and `RGBA8`
 ones, with box-filtered mipmaps down to 1×1, as `UTexture::Compress`

@@ -32,7 +32,7 @@ pub use compiled::CompiledClasses;
 pub use defaults::{ClassLibrary, ClassSource, Defaults, MAX_CHAIN, NoLibrary};
 pub use dumpint::{IntDump, dump_int};
 pub use game::Game;
-pub use tags::tag_values;
+pub use tags::{TagError, changed_tags, tag_values};
 pub use types::{
     CPF_CACHE, CPF_CONFIG, CPF_EDIT, CPF_EDIT_CONST, CPF_EXPORT_OBJECT, CPF_GLOBAL_CONFIG,
     CPF_LOCALIZED, CPF_NATIVE, CPF_NO_EXPORT, CPF_TRANSIENT, Enum, Layout, Property, Type,

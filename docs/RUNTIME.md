@@ -156,7 +156,11 @@ A class the engine declares in C++ alone, which no package exports
 of them (`NATIVE_CLASSES`): `CompiledClasses::native_layout` and
 `native_defaults`, its superclass's defaults with those its
 `StaticConstructor` sets. *Done.* Tags no declaration reads have values
-worked out from the tags alone (`tag_values`), to show what's stored.
+worked out from the tags alone (`tag_values`), to show what's stored. The
+other way, `changed_tags` makes the tags that save a class's or object's
+values against its parent's (bytes, integers, floats, bools, names,
+strings, and `Color`, `Vector` and `Rotator`; the rest is refused), for
+writing them with `usagi-pkg`'s `write_properties`.
 
 A class's path, superclass, `within` class, flags, config name and hidden
 categories are its `ClassInfo` (`CompiledClasses::class_info`). An object

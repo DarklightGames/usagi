@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use usagi_pkg::{ObjectRef, Package, Property as Tag, Value as TagValue};
+use usagi_pkg::{ObjectRef, Package, Property as Tag, PropertyType, Reading, Value as TagValue};
 
 use crate::compiled::object_path;
 use crate::{Layout, Property, Type, Value, Values};
@@ -181,4 +181,113 @@ fn fixed(name: &str, members: &[(&str, Value)]) -> (Type, Value) {
     let layout = Arc::new(Layout::new(name, properties));
     let slots = members.iter().map(|(_, value)| value.clone()).collect();
     (Type::Struct(layout), Value::Struct(slots))
+}
+
+/// Why values can't be written as tags.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TagError(pub String);
+
+impl std::fmt::Display for TagError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for TagError {}
+
+/// The tags an object of `values` is saved with, the inverse of
+/// [`tag_values`]: a tag for each element that differs from `parent` (the
+/// class's defaults), in the layout's order, as
+/// `UStruct::SerializeTaggedProperties` saves them (see
+/// [`Values::changes`]).
+///
+/// It writes bytes, integers, floats, bools, names and strings, and the
+/// structs the engine stores in binary (`Vector`, `Rotator` and `Color`).
+///
+/// # Errors
+///
+/// [`TagError`] for a changed element it doesn't write (an object, an array,
+/// another struct), one whose difference isn't known, or a struct whose
+/// members aren't the ones of its name.
+pub fn changed_tags(values: &Values, parent: &Values) -> Result<Vec<Tag>, TagError> {
+    let mut tags = Vec::new();
+    for change in values.changes(Some(parent)) {
+        let property = &values.layout().properties()[change.property];
+        let unsupported = |what: &str| {
+            TagError(format!(
+                "{}'s {} isn't written as a tag",
+                property.name, what
+            ))
+        };
+        if !change.known {
+            return Err(unsupported("value, which has changed, or may have"));
+        }
+        let value = values
+            .get(change.property, change.index)
+            .expect("a change is of an element");
+        let (kind, struct_name, value) = match (&property.ty, value) {
+            (Type::Byte(_), Value::Byte(b)) => (PropertyType::Byte, None, TagValue::Byte(*b)),
+            (Type::Int, Value::Int(i)) => (PropertyType::Int, None, TagValue::Int(*i)),
+            (Type::Bool, Value::Bool(b)) => (PropertyType::Bool, None, TagValue::Bool(*b)),
+            (Type::Float, Value::Float(f)) => (PropertyType::Float, None, TagValue::Float(*f)),
+            (Type::Name, Value::Name(n)) => (PropertyType::Name, None, TagValue::Name(n.clone())),
+            (Type::Str, Value::Str(s)) => (PropertyType::Str, None, TagValue::Str(s.clone())),
+            (Type::Struct(layout), Value::Struct(slots)) => {
+                let member = |name: &str| {
+                    layout
+                        .find(name)
+                        .and_then(|i| layout.slot(i, 0))
+                        .and_then(|slot| slots.get(slot))
+                };
+                let byte = |name| match member(name) {
+                    Some(Value::Byte(b)) => Ok(*b),
+                    _ => Err(unsupported("struct, which has no such member")),
+                };
+                let float = |name| match member(name) {
+                    Some(Value::Float(f)) => Ok(*f),
+                    _ => Err(unsupported("struct, which has no such member")),
+                };
+                let int = |name| match member(name) {
+                    Some(Value::Int(i)) => Ok(*i),
+                    _ => Err(unsupported("struct, which has no such member")),
+                };
+                let value = match layout.name().to_ascii_lowercase().as_str() {
+                    "color" => TagValue::Color {
+                        r: byte("R")?,
+                        g: byte("G")?,
+                        b: byte("B")?,
+                        a: byte("A")?,
+                    },
+                    "vector" => TagValue::Vector {
+                        x: float("X")?,
+                        y: float("Y")?,
+                        z: float("Z")?,
+                    },
+                    "rotator" => TagValue::Rotator {
+                        pitch: int("Pitch")?,
+                        yaw: int("Yaw")?,
+                        roll: int("Roll")?,
+                    },
+                    _ => return Err(unsupported("struct")),
+                };
+                (PropertyType::Struct, Some(layout.name().to_string()), value)
+            }
+            (Type::Object { .. }, _) => return Err(unsupported("object")),
+            (Type::Array(_), _) => return Err(unsupported("array")),
+            _ => return Err(unsupported("type")),
+        };
+        tags.push(Tag {
+            name: property.name.clone(),
+            kind,
+            struct_name,
+            array_index: change.index as u32,
+            offset: 0,
+            value_offset: 0,
+            size: 0,
+            tag_size: 0,
+            value,
+            reading: Reading::Declared,
+        });
+    }
+    Ok(tags)
 }

@@ -201,7 +201,7 @@ and on nothing else of ours; `usagi-core` depends on it.
 | `src/compiled.rs` | `CompiledClasses`: a set of packages as a `ClassSource`, with classes' layouts from their declarations and their own defaults from their tagged properties, and those of classes declared in C++ (`native_layout`, `native_defaults`). |
 | `src/class.rs` | `ClassInfo` (a class's flags, config name, hidden categories, ...) and `ClassIndex` (every class in some packages, and its subclasses). |
 | `src/text.rs`, `src/import.rs` | Values as text and from text. |
-| `src/tags.rs` | Values from tags alone (`tag_values`), for tags no declaration reads. |
+| `src/tags.rs` | Values from tags alone (`tag_values`), for tags no declaration reads, and values as tags (`changed_tags`), for writing. |
 | `src/localization.rs` | `.int` files and an object's localized properties. |
 | `src/dumpint.rs` | A package's localization file, as DumpInt exports it (`dump_int`): which objects, and their values. |
 | `src/ini.rs` | UE2 `.ini` files (`Ini`), and how a mod's `Default.ini` changes the game's (`apply`, `sync_arrays`). |
@@ -271,7 +271,8 @@ coverage (`cargo llvm-cov --summary-only -p usagi-io`).
 |---|---|
 | `src/lib.rs` | The `Writer` and `Reader` traits, `Refused` and `Unusable`. |
 | `src/audio.rs` | `Audio`, from a `Sound`, and `WavWriter`. |
-| `src/image.rs` | `Image`, from a `Texture` (and its `Palette`), compressing it to DXT (`Image::compress`), `PngWriter`, `TgaWriter` and `DdsWriter`, and `TgaReader`. |
+| `src/image.rs` | `Image`, from a `Texture` (and its `Palette`), compressing it to DXT (`Image::compress`), `PngWriter`, `TgaWriter` and `DdsWriter`, and `TgaReader` and `DdsReader`. |
+| `src/texture.rs` | Making a texture from an `Image` (`texture_from_image`, `Image::with_mipmaps`, `Image::mip_zero`) and adding it to a package (`import_texture`). |
 | `src/dxt.rs` | Decoding and encoding DXT1, DXT3 and DXT5 blocks. |
 
 ## Formatting

@@ -2093,8 +2093,11 @@ dependencies = [
 name = "usagi-io"
 version = "0.6.0"
 dependencies = [
+ "flate2",
  "png",
+ "tempfile",
  "usagi-pkg",
+ "usagi-runtime",
 ]
 
 [[package]]
