@@ -1441,8 +1441,25 @@ impl Compiler<'_> {
             .collect();
         let mut compiled: Frag = Vec::new();
         let mut first_meta = None;
+        // An iterator that takes a class and an object (`AllActors`).
+        let is_iterator_cast = function.flags & FUNC_ITERATOR != 0 && {
+            let kinds: Vec<Ty> = parameters
+                .iter()
+                .take(2)
+                .filter_map(|p| self.env.ty_of(p).ok())
+                .collect();
+            kinds.len() == 2
+                && kinds[0].kind == Kind::Object
+                && kinds[0].class == Some(Cls::Class)
+                && kinds[1].kind == Kind::Object
+        };
+        let mut iterator_class = None;
         for (count, parameter) in parameters.iter().enumerate() {
-            let required = self.env.ty_of(parameter)?;
+            let mut required = self.env.ty_of(parameter)?;
+            // An iterator's second parameter takes the class of the first.
+            if count == 1 && is_iterator_cast && iterator_class.is_some() {
+                required.class = iterator_class.clone().map(Cls::Script);
+            }
             let optional = parameter.flags & CPF_OPTIONAL_PARM != 0;
             let Some(argument) = args.get(count) else {
                 if !optional {
@@ -1456,6 +1473,9 @@ impl Compiler<'_> {
                     let token = self.expr(argument, &required, Some(&tag), None)?;
                     if count == 0 {
                         first_meta = token.ty.meta.clone();
+                        if is_iterator_cast && token.konst.is_some() {
+                            iterator_class = token.ty.meta.clone();
+                        }
                     }
                     compiled.extend(token.frag);
                 }

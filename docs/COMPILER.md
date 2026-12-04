@@ -215,15 +215,21 @@ it is, and a package being written will add what it hasn't got.
 and compares it with the compiled package's, listing what differs and what
 isn't compiled yet, by frequency.
 
-Compiled so far, identical to UCC's: constants, `self`, enum tags (given
-the type they're compared with or assigned to), variables (local, member,
-of another object), calls (final, virtual, native, `super`, through a
-context, `Spawn`'s return class), operators with UCC's overload choice
-(`ConversionCost`, implicit casts, `skip` parameters), assignments,
-`return` and `if`/`else if`/`else`.
+Compiled so far, identical to UCC's: constants (including `const`
+names and enum tags), `self`, variables (local, member, of another object,
+struct members, array elements and `.Length`, `default.`, `static.`),
+calls (final, virtual, native, through a context, `Spawn`'s return class,
+an iterator's second parameter taking the first's class), primitive and
+class casts, `ArrayCount`, operators with UCC's overload choice
+(`ConversionCost`, implicit casts, `skip` parameters, struct `==`/`!=`),
+assignments, `return` (popping iterators), `if`/`else if`/`else`, `while`,
+`do`/`until`, `for`, `foreach`, `switch`/`case`/`default`, `break`,
+`continue` and `assert`. Struct sizes (`Env::struct_size`) follow
+`UProperty::Link`.
 
-Not yet: dynamic and primitive casts, constants (`const`), enums and
-structs as names, struct members, arrays and `.Length`, `default.` and
-`static.`, `for`, `while`, `do`, `foreach`, `switch`, `goto` and labels,
-`assert`, states, `new`, delegates, vector and rotator constants, native
-classes as object types, `EX_DebugInfo` and line numbers.
+On four of the Darkest Hour mod's packages (302 functions), 273 are the
+same, and 17 aren't compiled yet.
+
+Not yet: `vect(...)`/`rot(...)` constants and casts to structs, delegates,
+`super(Class).F()`, `goto` and labels, states, `new`, native classes as
+object types (`Engine.Mesh`), `EX_DebugInfo` and line numbers.
