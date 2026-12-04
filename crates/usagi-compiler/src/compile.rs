@@ -715,9 +715,70 @@ impl Compiler<'_> {
                 let to = self.struct_ty(&name.string)?;
                 return self.convert_to(to, operand);
             }
-            _ => bail!("not yet compiled: a cast to a struct"),
+            AstType::Class(name) => return self.meta_cast(&name.string, operand),
+            AstType::Array(_) => bail!("not yet compiled: a cast to an array"),
+            AstType::Struct(_) | AstType::Enum(_) => bail!("not yet compiled: a cast to a declared type"),
         };
         self.convert_to(Ty::of(kind), operand)
+    }
+
+    /// `class<Name>(x)`: a cast of a class to a class of `Name`s
+    /// (`CompileDynamicCast`).
+    fn meta_cast(&mut self, name: &str, operand: &AstNode<Expression>) -> Result<Typed> {
+        let own = self.class.clone();
+        let meta = self.env.find_class_by_name(&own, name)?;
+        let object = self.env.cls("Core.Object")?;
+        let required = Ty {
+            class: Some(object),
+            ..Ty::of(Kind::Object)
+        };
+        let token = self.expr(operand, &required, None, None)?;
+        let is_class = token.ty.class == Some(Cls::Class);
+        let from = token.ty.class.clone();
+        let redundant = from.as_ref().is_none_or(|from| {
+            self.env.cls_is_child_of(from, &Cls::Class)
+                && (!is_class
+                    || token
+                        .ty
+                        .meta
+                        .as_ref()
+                        .is_some_and(|m| self.env.is_child_of(m, &meta)))
+        });
+        if redundant {
+            bail!(
+                "Cast from '{}' to 'Class' is unnecessary",
+                from.map_or("None".to_string(), |c| self.env.cls_path(&c))
+            );
+        }
+        let possible = from
+            .as_ref()
+            .is_some_and(|from| self.env.cls_is_child_of(&Cls::Class, from))
+            && (!is_class
+                || token
+                    .ty
+                    .meta
+                    .as_ref()
+                    .is_none_or(|m| self.env.is_child_of(&meta, m)));
+        if !possible {
+            bail!("Cast from a class to 'Class' will always fail");
+        }
+        let class = {
+            let path = self.env.path(&meta);
+            self.object(&path)
+        };
+        let frag = node(1, vec![token.frag], |mut s| Expr::MetaCast {
+            class,
+            expr: Box::new(s.remove(0)),
+        });
+        Ok(Typed {
+            frag,
+            ty: Ty {
+                class: Some(Cls::Class),
+                meta: Some(meta),
+                ..Ty::of(Kind::Object)
+            },
+            konst: None,
+        })
     }
 
     /// An explicit conversion of `operand` to `to`.
@@ -891,6 +952,10 @@ impl Compiler<'_> {
                 Expr::NameConst(self.linker.name(name))
             }
             Const::NoObject => Expr::NoObject,
+            // `Core.Class` is exported by no package.
+            Const::Class(path) if path.eq_ignore_ascii_case("class") => {
+                Expr::ObjectConst(self.object("Core.Class"))
+            }
             Const::Class(path) => {
                 let class = self.env.find_class_by_name(&self.class, path)?;
                 Expr::ObjectConst(self.object(&self.env.path(&class)))
@@ -935,6 +1000,10 @@ impl Compiler<'_> {
             Const::NoObject => Ty::of(Kind::Object),
             Const::Vector(_) => self.struct_ty("Vector")?,
             Const::Rotator(_) => self.struct_ty("Rotator")?,
+            Const::Class(path) if path.eq_ignore_ascii_case("class") => Ty {
+                class: Some(Cls::Class),
+                ..Ty::of(Kind::Object)
+            },
             Const::Class(path) => {
                 let class = self.env.find_class_by_name(&self.class, path)?;
                 Ty {
@@ -1413,6 +1482,10 @@ impl Compiler<'_> {
                 "Rotator"
             })?;
             return self.convert_to(to, argument).map(Some);
+        }
+        // `Class(x)` is `class<Object>(x)`.
+        if name.eq_ignore_ascii_case("class") {
+            return self.meta_cast("Object", argument).map(Some);
         }
         if let Ok(dest) = self.env.find_class_by_name(&self.class, name) {
             let object = self.env.cls("Core.Object")?;
