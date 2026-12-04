@@ -457,6 +457,11 @@ impl Saver {
         self.bytes.extend_from_slice(&value.to_le_bytes());
     }
 
+    /// Writes bytes as they are.
+    pub(crate) fn put_bytes(&mut self, bytes: &[u8]) {
+        self.bytes.extend_from_slice(bytes);
+    }
+
     /// Writes a compact index.
     pub(crate) fn put_index(&mut self, value: i32) {
         self.bytes.extend(compact_index(value));

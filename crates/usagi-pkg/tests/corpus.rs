@@ -14,7 +14,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use usagi_pkg::{Error, Package};
+use std::sync::Arc;
+use usagi_pkg::{Error, ObjectRef, Package, Packages, Resaved, SearchPath};
 
 const EXTENSIONS: &[&str] = &["u", "utx", "ukx", "uax", "usx", "rom", "ut2"];
 
@@ -143,4 +144,122 @@ fn packages_are_written_as_they_were_read() {
         unreadable
     );
     assert_eq!(different + unwritable + unreadable, 0);
+}
+
+/// How an export's data came out when written through its type.
+#[derive(Default)]
+struct Outcome {
+    count: usize,
+    example: String,
+}
+
+#[test]
+#[ignore = "needs a game's packages: set USAGI_PKG_CORPUS"]
+fn exports_are_written_through_their_types() {
+    let (root, found) = corpus();
+    // The classes' packages, to read tagged properties by their
+    // declarations: the folders in `USAGI_PKG_CLASSES`, separated by `:`,
+    // with `.u` files, or the corpus's `System` folder.
+    let folders = std::env::var("USAGI_PKG_CLASSES").unwrap_or_else(|_| format!("{}/System", root));
+    let packages = Packages::new(
+        folders
+            .split(':')
+            .map(|folder| SearchPath {
+                dir: PathBuf::from(folder),
+                extension: ".u".to_string(),
+            })
+            .collect(),
+    );
+    // (class, outcome) -> how many, and one example.
+    let mut outcomes: BTreeMap<(String, String), Outcome> = BTreeMap::new();
+    let mut total = 0;
+    for (path, _) in &found {
+        let shown = path
+            .strip_prefix(&root)
+            .unwrap_or(path)
+            .display()
+            .to_string();
+        // Classes are shared by the packages that use them; the rest are
+        // dropped once checked.
+        let is_class_package = path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("u"));
+        let package = if is_class_package {
+            packages.get(&usagi_pkg::package_name(path)).unwrap()
+        } else {
+            Arc::new(Package::read(path).unwrap())
+        };
+        for (i, export) in package.exports().iter().enumerate() {
+            let Some(offset) = export.serial_offset else {
+                continue;
+            };
+            total += 1;
+            let class = match export.class {
+                ObjectRef::Null => "Class".to_string(),
+                class => package.full_path(class).unwrap_or_default(),
+            };
+            let original = package.export_data(i);
+            let (outcome, note) = match packages.resave(&package, i, offset as usize) {
+                Ok((kind, bytes)) if bytes == original => (
+                    match kind {
+                        Resaved::Empty => "same (empty)".to_string(),
+                        Resaved::Tagged => "same (tagged properties only)".to_string(),
+                        Resaved::Class => "same (class)".to_string(),
+                        Resaved::Native(name) => format!("same ({})", name),
+                    },
+                    String::new(),
+                ),
+                Ok((_, bytes)) => {
+                    let at = bytes
+                        .iter()
+                        .zip(original)
+                        .position(|(a, b)| a != b)
+                        .unwrap_or(bytes.len().min(original.len()));
+                    (
+                        "DIFFERENT".to_string(),
+                        format!(
+                            "{} bytes became {}; first difference at {}",
+                            original.len(),
+                            bytes.len(),
+                            at
+                        ),
+                    )
+                }
+                Err(Error::Unwritable(message)) => ("gap: data no type reads".to_string(), message),
+                Err(e) => ("READ ERROR".to_string(), e.to_string()),
+            };
+            let entry = outcomes.entry((class, outcome)).or_default();
+            entry.count += 1;
+            if entry.example.is_empty() {
+                entry.example = format!(
+                    "{} {}: {}",
+                    shown,
+                    package.reference(ObjectRef::Export(i)),
+                    note
+                );
+            }
+        }
+    }
+    let mut by_outcome: BTreeMap<String, usize> = BTreeMap::new();
+    for ((class, outcome), o) in &outcomes {
+        *by_outcome
+            .entry(outcome.split(" (").next().unwrap().to_string())
+            .or_default() += o.count;
+        if outcome.starts_with("same") {
+            println!("{:>8}  {:<40} {}", o.count, class, outcome);
+        } else {
+            println!(
+                "{:>8}  {:<40} {}\n            e.g. {}",
+                o.count, class, outcome, o.example
+            );
+        }
+    }
+    println!("{} exports with data: {:?}", total, by_outcome);
+    // No gaps: every export is written back as it was.
+    assert_eq!(
+        by_outcome.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["same"],
+        "{:?}",
+        by_outcome
+    );
 }

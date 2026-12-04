@@ -53,6 +53,7 @@ mod packages;
 mod pattern;
 mod properties;
 mod reader;
+mod resave;
 pub mod script;
 mod static_mesh;
 mod summary;
@@ -103,6 +104,7 @@ pub use pattern::ObjectPattern;
 pub use properties::{
     Properties, Property, PropertyType, Reading, TAGGED_STRUCTS_LICENSEE_VERSION, Value,
 };
+pub use resave::Resaved;
 pub use static_mesh::{
     AnimMeshVertexStream, ColorStream, ConvexVolume, ConvexVolumeEdge, ConvexVolumeFace, KDopNode,
     KDopTree, KDopTriangle, SMOOTHING_THRESHOLD_LICENSEE, STATIC_MESH_INSTANCE_MIN_VERSION,

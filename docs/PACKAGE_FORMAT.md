@@ -1111,6 +1111,13 @@ data. After the tagged properties: `Likelihood` (`FLOAT`), `BaseSound`
 (object), then `PitchModification`, `VolumeModification`, `PitchVariance` and
 `VolumeVariance` (`FLOAT`s).
 
+### Subclasses
+
+A class that adds no `Serialize` of its own is written as the nearest
+superclass that has a type: `Engine.Cubemap` has none, so it's a texture.
+`Packages::resave` follows the class's superclasses to find it; with
+`Package::resave` alone, only the class itself is known.
+
 ## Compressed packages (`.uz2`)
 
 Packages for redirect downloads are compressed with `ucc compress` into
@@ -1172,3 +1179,37 @@ default: set `USAGI_PKG_CORPUS` to a folder of packages, and
 `USAGI_PKG_CORPUS_SAMPLE=1` for only the largest of each extension). It
 writes nothing to disk.
 
+### Writing an export's data again
+
+`Package::resave(export, file_offset)` is how data moves: it reads an export's
+data with the type of its class and writes it as it would be at `file_offset`,
+so the absolute offsets in it come out right without anything keeping track of
+where they are. It never copies data it can't read with a type:
+
+| Export | Written as |
+|---|---|
+| No data | Nothing. |
+| A state frame (`RF_HasStack`) | By `StateFrame`, first. |
+| A class | Its native data by `Class`, then its default properties, copied. |
+| `Engine.Texture`, `Palette`, `Sound`, `ProceduralSound`, `SoundGroup`, `Font`, `Level`, `TerrainInfo`, `Polys`, `Model`, `StaticMesh`, `StaticMeshInstance`, `ConvexVolume`, `VertMesh`, `SkeletalMesh`, `MeshAnimation`, `KMeshProps`, `TerrainSector`, `Core.TextBuffer`, `Enum`, `Const`, `Struct`, `State`, `Function` and the property classes | Tagged properties, copied (they hold no absolute offsets), then native data by its type, which must reach the end of the data. |
+| Any other class | Tagged properties, copied, which must reach the end of the data. |
+
+Anything else is `Error::Unwritable`: data after the tagged properties that no
+type reads (a class we have no type for), or after what the type read (a
+subclass with more than its superclass has).
+
+Checked on the same 701 packages (`USAGI_PKG_CORPUS`, the test
+`exports_are_written_through_their_types`, which fails on anything but a
+byte-for-byte match). All 3,552,019 exports with data are written back as
+they were, each at its own offset, through its type, with no gaps:
+
+- Tagged properties must be found where they end by reading them by their
+  declarations (`Packages::resave`). The guess `Package::resave` makes (see
+  [Arrays](#arrays)) is wrong for 14 objects in Darkest Hour: 9 classes and 4
+  `DHObstacleInfo`s with arrays of structs, and a `MaterialSequence`.
+- `Engine.Level` (204 maps), `Engine.TerrainInfo` (279), `Engine.Font` (91),
+  `Engine.Cubemap` (20, a texture) and `Engine.ProceduralSound` (1) were the
+  other gaps.
+
+Versions this doesn't read (the engine converts or skips older formats):
+levels before 98, terrains before 83, fonts before licensee version 29.

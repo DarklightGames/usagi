@@ -152,11 +152,12 @@ document, update the document in the same change.
 | `src/native.rs` | Classes the engine declares in C++ alone (`NATIVE_CLASSES`: `StaticMesh` and its superclass), with their properties, structs and defaults, which `Packages` uses for a class no package exports (`StructRef::Native`). Add one with an entry, citing its `StaticConstructor`. |
 | `src/volatile.rs` | Properties whose saved value the engine never uses (`VOLATILE_PROPERTIES`), which `pkg diff` shows only with `--all`. Add one with a row in its table, citing where in the engine's source the value is worked out. |
 | `src/packages.rs` | `Packages`: finding packages by a game's `Paths`, resolving imports, and finding properties' declarations. |
+| `src/resave.rs` | `Package::resave`: an export's data written again as it would be at another offset, through the types that read it. Never copies data it can't read with a type (see [Writing an export's data again](docs/PACKAGE_FORMAT.md#writing-an-exports-data-again)). |
 | `src/pattern.rs` | Object references and globs (`ObjectPattern`), and finding the objects they match. |
 | `src/package.rs` | `Package`: reads a file (decompressing a `.uz2`) into memory, or maps it (`Package::map`, `unsafe`: the file mustn't change while it's mapped, and on Windows can't be replaced meanwhile; only `pkg export` uses it), keeps its exports' data, looks up names, paths, outers and references, and writes the package back (`to_bytes`; see [Writing a package](docs/PACKAGE_FORMAT.md#writing-a-package)). |
 | `src/reader.rs` | The byte cursor: integers, compact indices and strings. |
 | `src/error.rs` | `Error`. |
-| `tests/` | Integration tests (`tests/write.rs` for writing; `tests/corpus.rs`, ignored, writes a real game's packages and exports back and compares them, with `USAGI_PKG_CORPUS`); `tests/common/mod.rs` writes packages (summary, tables and data) and `.uz2` files, and `tests/common/builder.rs` builds packages whose classes, properties and objects refer to each other. |
+| `tests/` | Integration tests (`tests/write.rs` for writing; `tests/resave.rs` for `resave`; `tests/corpus.rs`, ignored, writes a real game's packages and exports back and compares them, with `USAGI_PKG_CORPUS`); `tests/common/mod.rs` writes packages (summary, tables and data) and `.uz2` files, and `tests/common/builder.rs` builds packages whose classes, properties and objects refer to each other. |
 
 Read the package exactly as the engine does (`ULinkerLoad` in
 `Core/Src/UnLinker.cpp`), including what it accepts that looks wrong, and
