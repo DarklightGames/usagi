@@ -61,6 +61,10 @@ enum Const {
     NoObject,
     /// `Class'Name'`: the class's path.
     Class(String),
+    /// `vect(x, y, z)`.
+    Vector([f32; 3]),
+    /// `rot(pitch, yaw, roll)`.
+    Rotator([i32; 3]),
 }
 
 /// Compiles a function's body: the code UCC writes for it, ending with
@@ -707,6 +711,10 @@ impl Compiler<'_> {
             AstType::Pod(PodType::Float) => Kind::Float,
             AstType::Pod(PodType::Name) => Kind::Name,
             AstType::Pod(PodType::String) => Kind::Str,
+            AstType::Identifier(name) => {
+                let to = self.struct_ty(&name.string)?;
+                return self.convert_to(to, operand);
+            }
             _ => bail!("not yet compiled: a cast to a struct"),
         };
         self.convert_to(Ty::of(kind), operand)
@@ -821,7 +829,29 @@ impl Compiler<'_> {
                 }
                 Const::Class(reference.trim_matches('\'').to_string())
             }
-            Literal::Rotator(_) | Literal::Vector(_) => bail!("not yet compiled: vector"),
+            Literal::Vector(parts) => {
+                let mut v = [0.0; 3];
+                for (v, part) in v.iter_mut().zip(parts) {
+                    *v = match part.data {
+                        NumericLiteral::Integer(i) => i as f32,
+                        NumericLiteral::Float(f) => f,
+                    };
+                }
+                Const::Vector(v)
+            }
+            Literal::Rotator(parts) => {
+                let mut r = [0; 3];
+                for (r, part) in r.iter_mut().zip(parts) {
+                    *r = match part.data {
+                        NumericLiteral::Integer(i) => i,
+                        NumericLiteral::Float(f) if f == f.trunc() => f as i32,
+                        NumericLiteral::Float(_) => {
+                            bail!("Missing component of rotation")
+                        }
+                    };
+                }
+                Const::Rotator(r)
+            }
         })
     }
 
@@ -838,6 +868,16 @@ impl Compiler<'_> {
             Const::Bool(true) => Expr::True,
             Const::Bool(false) => Expr::False,
             Const::Float(f) => Expr::FloatConst(*f),
+            Const::Vector([x, y, z]) => Expr::VectorConst {
+                x: *x,
+                y: *y,
+                z: *z,
+            },
+            Const::Rotator([pitch, yaw, roll]) => Expr::RotationConst {
+                pitch: *pitch,
+                yaw: *yaw,
+                roll: *roll,
+            },
             Const::Str(s) => {
                 if s.chars().all(|c| (c as u32) < 256) {
                     Expr::StringConst(s.chars().map(|c| c as u8).collect())
@@ -893,6 +933,8 @@ impl Compiler<'_> {
             Const::Str(_) => Ty::of(Kind::Str),
             Const::Name(_) => Ty::of(Kind::Name),
             Const::NoObject => Ty::of(Kind::Object),
+            Const::Vector(_) => self.struct_ty("Vector")?,
+            Const::Rotator(_) => self.struct_ty("Rotator")?,
             Const::Class(path) => {
                 let class = self.env.find_class_by_name(&self.class, path)?;
                 Ty {
@@ -903,6 +945,17 @@ impl Compiler<'_> {
             }
         };
         Ok((konst, ty))
+    }
+
+    /// The type of the struct named `name`, found from the class.
+    fn struct_ty(&self, name: &str) -> Result<Ty> {
+        match self.env.find_field(&self.class, name)? {
+            Some(Field::Struct(scope)) => Ok(Ty {
+                structure: Some(StructRef::Script(scope)),
+                ..Ty::of(Kind::Struct)
+            }),
+            _ => bail!("Can't find struct '{name}'"),
+        }
     }
 
     /// An identifier on its own: an enum tag, `self`, or a variable.
@@ -1324,6 +1377,14 @@ impl Compiler<'_> {
         };
         if let Some(kind) = kind {
             return self.convert_to(Ty::of(kind), argument).map(Some);
+        }
+        if name.eq_ignore_ascii_case("vector") || name.eq_ignore_ascii_case("rotator") {
+            let to = self.struct_ty(if name.eq_ignore_ascii_case("vector") {
+                "Vector"
+            } else {
+                "Rotator"
+            })?;
+            return self.convert_to(to, argument).map(Some);
         }
         if let Ok(dest) = self.env.find_class_by_name(&self.class, name) {
             let object = self.env.cls("Core.Object")?;
@@ -1782,6 +1843,41 @@ fn parse_const(text: &str) -> Result<Const> {
     }
     if let Some(inner) = text.strip_prefix('\'').and_then(|t| t.strip_suffix('\'')) {
         return Ok(Const::Name(inner.to_string()));
+    }
+    let lower = text.to_ascii_lowercase();
+    for (prefix, vector) in [("vect", true), ("rot", false)] {
+        let Some(inner) = lower
+            .strip_prefix(prefix)
+            .map(str::trim_start)
+            .and_then(|t| t.strip_prefix('('))
+            .and_then(|t| t.trim_end().strip_suffix(')'))
+        else {
+            continue;
+        };
+        let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
+        let [a, b, c] = parts.as_slice() else {
+            bail!(
+                "Missing ',' in {}",
+                if vector { "vector" } else { "rotation" }
+            );
+        };
+        return if vector {
+            let mut v = [0.0f32; 3];
+            for (v, part) in v.iter_mut().zip([a, b, c]) {
+                *v = part.parse().map_err(|_| {
+                    crate::CompileError(format!("Missing component of vector: '{part}'"))
+                })?;
+            }
+            Ok(Const::Vector(v))
+        } else {
+            let mut r = [0i32; 3];
+            for (r, part) in r.iter_mut().zip([a, b, c]) {
+                *r = part.parse().map_err(|_| {
+                    crate::CompileError(format!("Missing component of rotation: '{part}'"))
+                })?;
+            }
+            Ok(Const::Rotator(r))
+        };
     }
     let digits = text.trim_start_matches(['+', '-']);
     if let Some(hex) = digits
