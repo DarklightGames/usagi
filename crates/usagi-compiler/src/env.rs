@@ -48,6 +48,18 @@ impl Env {
         self.packages.superclass(scope).flatten()
     }
 
+    /// The class `class` is declared `within` (its `ClassWithin`), unless
+    /// that is `Object`, which every class is within.
+    pub fn within(&self, class: &Scope) -> Option<Scope> {
+        let (record, _) = class.package.class(class.export).ok()?;
+        let within = record.within.filter(|w| *w != ObjectRef::Null)?;
+        let path = class.package.full_path(within)?;
+        if path.eq_ignore_ascii_case("core.object") {
+            return None;
+        }
+        self.packages.class_scope(&path)
+    }
+
     /// Whether `class` is `parent` or extends it (`UStruct::IsChildOf`).
     pub fn is_child_of(&self, class: &Scope, parent: &Scope) -> bool {
         let mut current = Some(class.clone());

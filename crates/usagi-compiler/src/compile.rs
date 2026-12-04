@@ -999,6 +999,17 @@ impl Compiler<'_> {
         {
             ty.meta = Some(scope.clone());
         }
+        // `Object.Outer` is an object of the class `scope` is within.
+        if decl.name.eq_ignore_ascii_case("outer")
+            && self
+                .env
+                .path(declared_in)
+                .eq_ignore_ascii_case("core.object")
+        {
+            if let Some(outer) = self.env.within(scope) {
+                ty.class = Some(Cls::Script(outer));
+            }
+        }
         Ok(ty)
     }
 
@@ -1237,6 +1248,11 @@ impl Compiler<'_> {
             return Ok(variable_token(variable, ty));
         }
         let class = self.class.clone();
+        // A name the class doesn't have may be its outer's.
+        if let Some(outer) = self.outer_with(&class, name)? {
+            let member = self.field(&outer, name, true, required)?;
+            return self.outer_context(&outer, member);
+        }
         self.field(&class, name, true, required)
     }
 
@@ -1449,16 +1465,54 @@ impl Compiler<'_> {
         }
     }
 
+    /// The class `class` is within, if it has no `name` but that class has
+    /// (`bUseOuter`).
+    fn outer_with(&self, class: &Scope, name: &str) -> Result<Option<Scope>> {
+        if self.env.find_field(class, name)?.is_some() {
+            return Ok(None);
+        }
+        let Some(outer) = self.env.within(class) else {
+            return Ok(None);
+        };
+        Ok(self.env.find_field(&outer, name)?.map(|_| outer))
+    }
+
+    /// A member of the outer object, as `obj.member` through `Outer`
+    /// (`EmitOuterContext`). Its skip is always 5, whatever the member.
+    fn outer_context(&mut self, outer: &Scope, member: Typed) -> Result<Typed> {
+        let property = self.object("Core.Object.Outer");
+        let object = variable_token(
+            Expr::InstanceVariable(property),
+            self.env.object_of(outer.clone()),
+        );
+        self.context_skipping(object, member, false, Some(5))
+    }
+
     /// An object context (`EX_Context`, or `EX_ClassContext` for the
     /// default values and static functions of a class) around a member.
     fn context(&mut self, object: Typed, member: Typed, class_context: bool) -> Result<Typed> {
+        self.context_skipping(object, member, class_context, None)
+    }
+
+    fn context_skipping(
+        &mut self,
+        object: Typed,
+        member: Typed,
+        class_context: bool,
+        skip: Option<u16>,
+    ) -> Result<Typed> {
         let size = member.ty.size(self.env)?;
         let size = u8::try_from(size).map_err(|_| {
             crate::CompileError("Context expression: Variable is too large".to_string())
         })?;
         let mut inner = member.frag.clone();
-        let skip = self.size_of(&mut inner);
-        let skip = u16::try_from(skip).expect("an expression smaller than 64 KiB");
+        let skip = match skip {
+            Some(skip) => skip,
+            None => {
+                let skip = self.size_of(&mut inner);
+                u16::try_from(skip).expect("an expression smaller than 64 KiB")
+            }
+        };
         let frag = node(2, vec![object.frag, member.frag], |mut s| {
             let expr = s.pop().expect("two slots");
             let object = s.pop().expect("two slots");
@@ -1494,6 +1548,17 @@ impl Compiler<'_> {
                     return Ok(cast);
                 }
                 let class = self.class.clone();
+                if let Some(outer) = self.outer_with(&class, &name.string)? {
+                    let function = self.function_in(&outer, &name.string)?;
+                    let (frag, ty) =
+                        self.call_function(&function, arguments, false, &name.string)?;
+                    let member = Typed {
+                        frag,
+                        ty,
+                        konst: None,
+                    };
+                    return self.outer_context(&outer, member);
+                }
                 let function = self.function_in(&class, &name.string)?;
                 let (frag, ty) = self.call_function(&function, arguments, false, &name.string)?;
                 Ok(Typed {
