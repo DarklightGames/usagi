@@ -209,6 +209,9 @@ fn built_package_is_the_same_as_uccs() {
         parts.truncate(2);
         parts.join(".")
     };
+    if let Ok(path) = std::env::var("USAGI_BUILD_SHOW") {
+        println!("OURS {:?}\nTHEIRS {:?}", ours.get(&path), theirs.get(&path));
+    }
     let mut same = 0;
     let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
     let mut shown = 0;

@@ -52,7 +52,18 @@ pub fn describe(package: &Package, index: usize) -> String {
     let at = package.native_start(index).unwrap_or(0);
     let name = class.rsplit('.').next().unwrap().to_lowercase();
     let debug = match name.as_str() {
-        "class" => package.class(index).map(|(v, _)| format!("{v:?}")),
+        "class" => package.class(index).map(|(v, _)| {
+            let defaults: Vec<String> = match package.properties(index) {
+                Ok(list) => list
+                    .map(|p| match p {
+                        Ok(p) => format!("{}[{}]={:?}", p.name, p.array_index, p.value),
+                        Err(e) => format!("unreadable {e}"),
+                    })
+                    .collect(),
+                Err(e) => vec![format!("unreadable {e}")],
+            };
+            format!("{v:?} defaults {defaults:?}")
+        }),
         "state" => package
             .read_native::<State>(index, at)
             .map(|(v, _)| format!("{v:?}")),

@@ -26,6 +26,7 @@ use crate::declare::{
     VariableHeader, class_header, const_header, enum_tags, function_header, struct_has_flag,
     struct_header, struct_parent, type_has_flag, variable_headers,
 };
+use crate::defaults::DefaultSlot;
 use crate::env::{Env, Field};
 use crate::{Result, bail};
 
@@ -226,6 +227,8 @@ pub struct Builder<'a> {
     /// The paths of the objects of other packages, by package: lowercase
     /// path to the export's index.
     others: HashMap<String, Arc<HashMap<String, usize>>>,
+    /// The default properties of each class, by lowercase name.
+    default_slots: HashMap<String, DefaultSlot>,
 }
 
 impl<'a> Builder<'a> {
@@ -264,6 +267,7 @@ impl<'a> Builder<'a> {
             sources: HashMap::new(),
             todo: HashMap::new(),
             others: HashMap::new(),
+            default_slots: HashMap::new(),
         })
     }
 
@@ -356,6 +360,10 @@ impl<'a> Builder<'a> {
                 .and_then(|n| self.dfs_order.get(&n.to_lowercase()).copied())
                 .unwrap_or(usize::MAX)
         });
+        let classes: Vec<(&'a Source, ObjectRef)> = work
+            .iter()
+            .map(|class| (class.source, class.object))
+            .collect();
         for mut class in work {
             let object = class.object;
             self.context = (
@@ -373,8 +381,99 @@ impl<'a> Builder<'a> {
                 self.synced = false;
             }
         }
+        if let Err(e) = self.build_defaults(&classes) {
+            if !self.lenient {
+                return Err(e);
+            }
+            eprintln!("left out the defaults: {e}");
+        }
         self.sort_tables()?;
         Ok(self.editor)
+    }
+
+    /// Every class's default properties: its `defaultproperties`, imported
+    /// over its superclass's defaults, and what differs from them saved as
+    /// tagged properties after its record.
+    fn build_defaults(&mut self, classes: &[(&'a Source, ObjectRef)]) -> Result<()> {
+        use crate::defaults::{Building, DefaultTags, map_tags, tags};
+        use usagi_runtime::import::DefaultProperties;
+        use usagi_runtime::{CompiledClasses, Defaults};
+
+        let env = self.env()?;
+        let mut texts = HashMap::new();
+        let mut order: Vec<(usize, String, Scope)> = Vec::new();
+        for (source, object) in classes {
+            let Some(name) = class_name_of(source) else {
+                continue;
+            };
+            let scope = env.class(&self.editor_path(*object))?;
+            let text = source
+                .program
+                .statements
+                .iter()
+                .find_map(|s| match &s.data {
+                    ProgramStatement::DefaultProperties(d) => Some(d.body.data.clone()),
+                    _ => None,
+                });
+            let parsed = DefaultProperties::parse(text.as_deref().unwrap_or(""));
+            let rank = self
+                .dfs_order
+                .get(&name.to_lowercase())
+                .copied()
+                .unwrap_or(usize::MAX);
+            texts.insert(
+                (scope.package.name.to_lowercase(), scope.export),
+                (name.clone(), parsed),
+            );
+            order.push((rank, name, scope));
+        }
+        order.sort_by_key(|(rank, _, _)| *rank);
+        let defaults = Defaults::new(Building {
+            compiled: CompiledClasses::new(Arc::clone(&self.packages)),
+            env,
+            texts,
+        });
+        for (_, name, scope) in order {
+            let Some((values, parent)) = defaults.with_parent(&scope) else {
+                bail!("{name}: the defaults can't be worked out");
+            };
+            let mut found: Vec<(String, ObjectRef)> = Vec::new();
+            let result = tags(&values, parent.as_deref(), &mut |path| {
+                let reference = self.object(&path.path)?;
+                found.push((path.path.clone(), reference));
+                Ok(reference)
+            });
+            let list = match result {
+                Ok(list) => list,
+                Err(e) if self.lenient => {
+                    eprintln!("left out the defaults of {name}: {e}");
+                    continue;
+                }
+                Err(e) => return Err(crate::CompileError(format!("{name}: {e}"))),
+            };
+            if list.is_empty() {
+                continue;
+            }
+            let mut names = HashMap::new();
+            let mut editor_names = Vec::new();
+            map_tags(
+                &list,
+                &mut |n| {
+                    editor_names.push(n.to_string());
+                    0
+                },
+                &mut |o| o,
+            );
+            for n in editor_names {
+                let reference = self.name_ref(&n);
+                names.insert(n.to_lowercase(), reference);
+            }
+            if let Some(slot) = self.default_slots.get(&name.to_lowercase()) {
+                *slot.lock().expect("the defaults") = DefaultTags { tags: list, names };
+            }
+        }
+        self.synced = false;
+        Ok(())
     }
 
     /// The package as it was last written, which is enough when nothing it
@@ -583,7 +682,7 @@ impl<'a> Builder<'a> {
         name: &str,
         flags: u32,
         record: T,
-        defaults: bool,
+        defaults: Option<DefaultSlot>,
     ) -> Result<(ObjectRef, Slot<T>)> {
         // A class's record starts its data: its defaults follow it, as
         // empty default properties. Everything else has its (empty) tagged properties first.
@@ -616,10 +715,15 @@ impl<'a> Builder<'a> {
                 kept.with(|r| r.clone().serialize(&mut saver))?;
                 let mut data = head;
                 data.extend(saver.into_bytes());
-                if defaults {
-                    let mut tail = Saver::new(version, licensee).hooked(hooks_again);
-                    NameRef(none_index).serialize(&mut tail)?;
-                    data.extend(tail.into_bytes());
+                if let Some(defaults) = &defaults {
+                    let defaults = defaults.lock().expect("the defaults");
+                    if defaults.tags.is_empty() {
+                        let mut tail = Saver::new(version, licensee).hooked(hooks_again);
+                        NameRef(none_index).serialize(&mut tail)?;
+                        data.extend(tail.into_bytes());
+                    } else {
+                        data.extend(crate::defaults::serialize(&defaults, hooks_again.as_ref())?);
+                    }
                 }
                 Ok(data)
             });
@@ -656,7 +760,7 @@ impl<'a> Builder<'a> {
         flags: u32,
         record: T,
     ) -> Result<(Added, Slot<T>)> {
-        let (object, slot) = self.add(class, outer, name, flags, record, false)?;
+        let (object, slot) = self.add(class, outer, name, flags, record, None)?;
         let setter = slot.clone();
         let replicator = slot.clone();
         let added = Added {
@@ -874,6 +978,9 @@ impl<'a> Builder<'a> {
         };
         let package_imports: Vec<NameRef> = imports.iter().map(|n| self.name_ref(n)).collect();
         let friendly = self.name_ref(&class_name);
+        let slot = DefaultSlot::default();
+        self.default_slots
+            .insert(class_name.to_lowercase(), Arc::clone(&slot));
         let (object, record) = self.add(
             ObjectRef::Null,
             ObjectRef::Null,
@@ -902,7 +1009,7 @@ impl<'a> Builder<'a> {
                 hide_categories: Some(Vec::new()),
                 ..Class::default()
             },
-            true,
+            Some(slot),
         )?;
         self.editor
             .set_super_struct(object, super_ref)
@@ -921,7 +1028,7 @@ impl<'a> Builder<'a> {
                 top: 0,
                 text: fstring(&imported.script_text),
             },
-            false,
+            None,
         )?;
         record.with(|c| c.state.structure.script_text = text_object);
 

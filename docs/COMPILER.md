@@ -388,9 +388,9 @@ What whole-package parity needs, from reading `UObject::SavePackage`
   reference once; an import's packages once more each time it's named; each
   export's class once, `Core.Class` for a class), and sorts each table by
   that count, most first, with the C runtime's `qsort` (`qsort.rs`) from the
-  order the entries were made in. On `DH_LevelActors` the counts are right:
-  UCC's export order is non-increasing in them but for one entry (a name or
-  two more are used by default properties, which aren't built yet). What
+  order the entries were made in. On `DH_LevelActors` and `DH_Artillery` the
+  counts are right: UCC's name and export order is non-increasing in them
+  with no exception, now that default properties are built. What
   isn't reproduced is the order of entries with equal counts, which is the
   order of the objects in the engine's global object array (and of names in
   its name table): it comes from the packages UCC had loaded, objects it made
@@ -398,6 +398,16 @@ What whole-package parity needs, from reading `UObject::SavePackage`
   source. The builder assumes the classes are made in file order and
   parsed and compiled from `Object` down, each class before its subclasses
   (`class_dfs`), and ties come out in a different order from UCC's.
+- A class's default properties (`build_defaults`, `defaults.rs`) are its
+  `defaultproperties`, imported over its superclass's defaults as
+  `usagi_runtime::Defaults` does (`Building` is the package being built
+  and the compiled ones as a `ClassSource`), and what differs from the
+  superclass's is written as tagged properties after the class's record, as
+  `UClass::Serialize` saves them. Their names and objects are counted for
+  the sort like any other. Not yet built: `Begin Object` subobjects, structs
+  other than `Vector`, `Rotator` and `Color`, arrays of structs, delegates, and
+  objects the package makes with `#exec` (a class whose defaults name one is
+  left out, as a lenient build says).
 - A class's variables are sorted by type when it may be (`CanSortProperties`,
   `CompareTypes`), so their order in the package isn't their order in the
   source.

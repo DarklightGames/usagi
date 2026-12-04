@@ -1,0 +1,370 @@
+//! A class's default properties as the engine saves them: the tagged
+//! properties that differ from its superclass's (`UClass::Serialize`,
+//! `UStruct::SerializeTaggedProperties`), after the record of the class.
+//!
+//! The values are worked out by [`usagi_runtime::Defaults`] from the class's
+//! `defaultproperties`, imported as UCC imports them, over the package being
+//! built and the compiled ones its classes extend.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use usagi_pkg::archive::{NameRef, SaveHooks};
+use usagi_pkg::{Names, ObjectRef, Property, PropertyType, Reading, Scope, Value as Pv};
+use usagi_runtime::import::{DefaultProperties, Found, Resolve, import_properties};
+use usagi_runtime::{ClassSource, CompiledClasses, Layout, ObjectPath, Type, Value, Values};
+
+use crate::env::Env;
+use crate::{Result, bail};
+
+/// A class's default tags, filled in once every class is built, and the
+/// indexes of the names they use (by lowercase name).
+#[derive(Default)]
+pub(crate) struct DefaultTags {
+    pub tags: Vec<Property>,
+    pub names: HashMap<String, NameRef>,
+}
+
+pub(crate) type DefaultSlot = Arc<Mutex<DefaultTags>>;
+
+/// The classes of the package being built and the compiled ones, as a
+/// source of classes' defaults: the built classes' own come from their
+/// `defaultproperties`.
+pub(crate) struct Building {
+    pub compiled: CompiledClasses,
+    pub env: Env,
+    /// The source classes' `defaultproperties`, by lowercase package name
+    /// and export.
+    pub texts: HashMap<(String, usize), (String, DefaultProperties)>,
+}
+
+impl ClassSource for Building {
+    type Class = Scope;
+
+    fn layout(&self, class: &Scope) -> Option<Arc<Layout>> {
+        self.compiled.layout(class)
+    }
+
+    fn parent(&self, class: &Scope) -> Option<Option<Scope>> {
+        self.compiled.parent(class)
+    }
+
+    fn apply(&self, class: &Scope, values: &mut Values) -> Option<()> {
+        let key = (class.package.name.to_lowercase(), class.export);
+        match self.texts.get(&key) {
+            Some((name, parsed)) => {
+                let resolver = Resolver {
+                    env: &self.env,
+                    class,
+                };
+                import_properties(values, &parsed.assignments, name, &resolver);
+                Some(())
+            }
+            None => self.compiled.apply(class, values),
+        }
+    }
+}
+
+struct Resolver<'e> {
+    env: &'e Env,
+    class: &'e Scope,
+}
+
+impl Resolve for Resolver<'_> {
+    fn object(&self, class: Option<&str>, path: &str) -> Found<ObjectPath> {
+        if class.is_some_and(|c| c.eq_ignore_ascii_case("Class")) {
+            return match self.env.find_class_by_name(self.class, path) {
+                Ok(found) => Found::Is(ObjectPath::new("Class", self.env.path(&found))),
+                Err(_) if path.contains('.') => Found::Is(ObjectPath::new("Class", path)),
+                Err(_) => Found::Unknown,
+            };
+        }
+        if path.contains('.') {
+            Found::Is(ObjectPath::new(class.unwrap_or("Object"), path))
+        } else {
+            Found::Unknown
+        }
+    }
+
+    fn delegate(&self, _: &str, _: &str) -> Found<(ObjectPath, String)> {
+        Found::Unknown
+    }
+}
+
+/// The tags of a class's values that differ from its parent's, in the
+/// layout's order. `object` gives the reference to an object by path.
+pub(crate) fn tags(
+    values: &Values,
+    parent: Option<&Values>,
+    object: &mut dyn FnMut(&ObjectPath) -> Result<ObjectRef>,
+) -> Result<Vec<Property>> {
+    let mut out = Vec::new();
+    for change in values.changes(parent) {
+        let property = &values.layout().properties()[change.property];
+        if !change.known {
+            bail!("{}'s value isn't known", property.name);
+        }
+        let value = values
+            .get(change.property, change.index)
+            .expect("a change is of an element");
+        let (kind, struct_name, value) = convert(&property.ty, value, object)
+            .map_err(|e| crate::CompileError(format!("{}: {}", property.name, e)))?;
+        out.push(tag(&property.name, kind, struct_name, change.index, value));
+    }
+    Ok(out)
+}
+
+fn tag(
+    name: &str,
+    kind: PropertyType,
+    struct_name: Option<String>,
+    index: usize,
+    value: Pv,
+) -> Property {
+    Property {
+        name: name.to_string(),
+        kind,
+        struct_name,
+        array_index: index as u32,
+        offset: 0,
+        value_offset: 0,
+        size: 0,
+        tag_size: 0,
+        value,
+        reading: Reading::Declared,
+    }
+}
+
+type Converted = (PropertyType, Option<String>, Pv);
+
+/// Whether a struct is stored as bytes (`UStructProperty::SerializeItem`).
+fn is_binary(layout: &Layout) -> bool {
+    ["color", "vector", "rotator"]
+        .iter()
+        .any(|n| layout.name().eq_ignore_ascii_case(n))
+}
+
+/// A struct's members as tagged properties: all of them, each element, as
+/// `SerializeTaggedProperties` with no defaults to leave any out.
+fn members(
+    layout: &Layout,
+    slots: &[Value],
+    object: &mut dyn FnMut(&ObjectPath) -> Result<ObjectRef>,
+) -> Result<Vec<Property>> {
+    let mut out = Vec::new();
+    for (i, property) in layout.properties().iter().enumerate() {
+        if !property.is_stored() {
+            continue;
+        }
+        for index in 0..property.array_dim {
+            let Some(value) = layout.slot(i, index).and_then(|slot| slots.get(slot)) else {
+                bail!("{} isn't in the struct's value", property.name);
+            };
+            let (kind, struct_name, value) = convert(&property.ty, value, object)
+                .map_err(|e| crate::CompileError(format!("{}: {}", property.name, e)))?;
+            out.push(tag(&property.name, kind, struct_name, index, value));
+        }
+    }
+    Ok(out)
+}
+
+fn convert(
+    ty: &Type,
+    value: &Value,
+    object: &mut dyn FnMut(&ObjectPath) -> Result<ObjectRef>,
+) -> Result<Converted> {
+    let mut reference = |o: &Option<ObjectPath>| match o {
+        Some(path) => object(path),
+        None => Ok(ObjectRef::Null),
+    };
+    Ok(match (ty, value) {
+        (Type::Byte(_), Value::Byte(b)) => (PropertyType::Byte, None, Pv::Byte(*b)),
+        (Type::Int, Value::Int(i)) => (PropertyType::Int, None, Pv::Int(*i)),
+        (Type::Bool, Value::Bool(b)) => (PropertyType::Bool, None, Pv::Bool(*b)),
+        (Type::Float, Value::Float(f)) => (PropertyType::Float, None, Pv::Float(*f)),
+        (Type::Name, Value::Name(n)) => (PropertyType::Name, None, Pv::Name(n.clone())),
+        (Type::Str, Value::Str(s)) => (PropertyType::Str, None, Pv::Str(s.clone())),
+        (Type::Object { class, meta_class }, Value::Object(o)) => {
+            let is_class = meta_class.is_some()
+                || class.as_deref().is_some_and(|c| {
+                    c.rsplit('.')
+                        .next()
+                        .is_some_and(|c| c.eq_ignore_ascii_case("Class"))
+                });
+            let kind = if is_class {
+                PropertyType::Class
+            } else {
+                PropertyType::Object
+            };
+            (kind, None, Pv::Object(reference(o)?))
+        }
+        (
+            Type::Delegate,
+            Value::Delegate {
+                object: o,
+                function,
+            },
+        ) => (
+            PropertyType::Delegate,
+            None,
+            Pv::Delegate {
+                object: reference(o)?,
+                function: function.clone(),
+            },
+        ),
+        (Type::Struct(layout), Value::Struct(slots)) => {
+            let member = |name: &str| {
+                layout
+                    .find(name)
+                    .and_then(|i| layout.slot(i, 0))
+                    .and_then(|slot| slots.get(slot))
+            };
+            let bad = || crate::CompileError(format!("a {} that isn't whole", layout.name()));
+            let byte = |name| match member(name) {
+                Some(Value::Byte(b)) => Ok(*b),
+                _ => Err(bad()),
+            };
+            let float = |name| match member(name) {
+                Some(Value::Float(f)) => Ok(*f),
+                _ => Err(bad()),
+            };
+            let int = |name| match member(name) {
+                Some(Value::Int(i)) => Ok(*i),
+                _ => Err(bad()),
+            };
+            let value = match layout.name().to_ascii_lowercase().as_str() {
+                "color" => Pv::Color {
+                    r: byte("R")?,
+                    g: byte("G")?,
+                    b: byte("B")?,
+                    a: byte("A")?,
+                },
+                "vector" => Pv::Vector {
+                    x: float("X")?,
+                    y: float("Y")?,
+                    z: float("Z")?,
+                },
+                "rotator" => Pv::Rotator {
+                    pitch: int("Pitch")?,
+                    yaw: int("Yaw")?,
+                    roll: int("Roll")?,
+                },
+                _ => Pv::Struct(members(layout, slots, object)?),
+            };
+            (PropertyType::Struct, Some(layout.name().to_string()), value)
+        }
+        (Type::Array(inner), Value::Array(elements)) => {
+            // Structs stored as tagged properties are an array of lists.
+            if let Type::Struct(layout) = &**inner {
+                if !is_binary(layout) {
+                    let mut lists = Vec::new();
+                    for element in elements {
+                        let Value::Struct(slots) = element else {
+                            bail!("an element that isn't known");
+                        };
+                        lists.push(members(layout, slots, object)?);
+                    }
+                    return Ok((PropertyType::Array, None, Pv::StructArray(lists)));
+                }
+            }
+            let mut list = Vec::new();
+            for element in elements {
+                let (_, _, value) = convert(inner, element, object)?;
+                list.push(value);
+            }
+            (PropertyType::Array, None, Pv::List(list))
+        }
+        _ => bail!("a value of a type that isn't written yet"),
+    })
+}
+
+/// Maps the names and objects of tags: the indexes they are written with.
+/// `name` gives a name's index, `object` an object's reference; both are
+/// called once for each the engine's archive finds, including the `None`
+/// that ends each list.
+pub(crate) fn map_tags(
+    tags: &[Property],
+    name: &mut dyn FnMut(&str) -> i32,
+    object: &mut dyn FnMut(ObjectRef) -> ObjectRef,
+) -> Vec<Property> {
+    let mut out = Vec::with_capacity(tags.len());
+    for p in tags {
+        name(&p.name);
+        if let Some(s) = &p.struct_name {
+            name(s);
+        }
+        let mut p = p.clone();
+        p.value = map_value(&p.value, name, object);
+        out.push(p);
+    }
+    name("None");
+    out
+}
+
+fn map_value(
+    value: &Pv,
+    name: &mut dyn FnMut(&str) -> i32,
+    object: &mut dyn FnMut(ObjectRef) -> ObjectRef,
+) -> Pv {
+    match value {
+        Pv::Object(o) => Pv::Object(object(*o)),
+        Pv::Name(n) => {
+            name(n);
+            value.clone()
+        }
+        Pv::Delegate {
+            object: o,
+            function,
+        } => {
+            let o = object(*o);
+            name(function);
+            Pv::Delegate {
+                object: o,
+                function: function.clone(),
+            }
+        }
+        Pv::Struct(members) => Pv::Struct(map_tags(members, name, object)),
+        Pv::StructArray(elements) => {
+            Pv::StructArray(elements.iter().map(|e| map_tags(e, name, object)).collect())
+        }
+        Pv::List(elements) => Pv::List(
+            elements
+                .iter()
+                .map(|e| map_value(e, name, object))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+struct Indexes(HashMap<String, i32>);
+
+impl Names for Indexes {
+    fn index(&mut self, name: &str) -> usagi_pkg::Result<i32> {
+        self.0
+            .get(&name.to_lowercase())
+            .copied()
+            .ok_or_else(|| usagi_pkg::Error::Unwritable(format!("the name {name:?} wasn't mapped")))
+    }
+}
+
+/// The tags as the package is written: through `hooks`, which count what
+/// they refer to or move it to another place in the tables.
+pub(crate) fn serialize(
+    defaults: &DefaultTags,
+    hooks: Option<&Arc<dyn SaveHooks>>,
+) -> usagi_pkg::Result<Vec<u8>> {
+    let mut indexes = HashMap::new();
+    let mapped = map_tags(
+        &defaults.tags,
+        &mut |name| {
+            let key = name.to_lowercase();
+            let old = defaults.names[&key];
+            let new = hooks.map_or(old, |h| h.name(old));
+            indexes.insert(key, new.0);
+            new.0
+        },
+        &mut |o| hooks.map_or(o, |h| h.object(o)),
+    );
+    usagi_pkg::write_properties(&mapped, &mut Indexes(indexes))
+}
