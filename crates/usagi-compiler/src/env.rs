@@ -8,6 +8,12 @@ use usagi_pkg::{Const, Decl, Enum, ObjectRef, Packages, Scope, StructRef, Type};
 use crate::types::{Cls, Kind, Ty};
 use crate::{Result, bail};
 
+/// `CPF_PropagateToArrayInner` (`Core/Inc/UnObjBas.h`): `CPF_ExportObject`,
+/// `CPF_Localized`, `CPF_EditConst`, `CPF_Cache`, `CPF_EditInline`,
+/// `CPF_EditInlineUse` and `CPF_EditInlineNotify`.
+const PROPAGATE_TO_ARRAY_INNER: u32 =
+    0x0000_0008 | 0x0000_8000 | 0x0002_0000 | 0x0100_0000 | 0x0400_0000 | 0x1000_0000 | 0x4000_0000;
+
 /// How far up a chain of superclasses to look, in case of a loop.
 const MAX_CHAIN: usize = 64;
 
@@ -108,7 +114,12 @@ impl Env {
             Type::Array(_) => 0,
             _ => decl.array_dim,
         };
-        ty.flags = decl.flags;
+        // A dynamic array's element keeps only some of the flags
+        // (`CPF_PropagateToArrayInner`), and that's what a token has.
+        ty.flags = match decl.ty {
+            Type::Array(_) => decl.flags & PROPAGATE_TO_ARRAY_INNER,
+            _ => decl.flags,
+        };
         Ok(ty)
     }
 
@@ -126,7 +137,11 @@ impl Env {
             Type::Pointer => Ty::of(Kind::Pointer),
             Type::Object { class, meta_class } => Ty {
                 class: class.as_deref().map(|c| self.cls(c)).transpose()?,
-                meta: meta_class.as_deref().map(|c| self.class(c)).transpose()?,
+                // A meta class declared in C++ alone has no scope: any.
+                meta: match meta_class.as_deref().map(|c| self.cls(c)).transpose()? {
+                    Some(Cls::Script(scope)) => Some(scope),
+                    _ => None,
+                },
                 ..Ty::of(Kind::Object)
             },
             Type::Struct(_, Some(structure)) => Ty {
@@ -247,6 +262,26 @@ impl Env {
             }
         }
         bail!("Class '{name}' not found")
+    }
+
+    /// `find_class_by_name`, where the classes the engine declares in C++
+    /// alone are allowed.
+    pub fn find_cls_by_name(&self, from: &Scope, name: &str) -> Result<Cls> {
+        let name = name.rsplit('.').next().unwrap_or(name);
+        for package in self.visible_packages(from) {
+            if let Ok(class) = self.cls(&format!("{package}.{name}")) {
+                return Ok(class);
+            }
+        }
+        bail!("Class '{name}' not found")
+    }
+
+    /// The type of an object of class `class`.
+    pub fn object_of_cls(&self, class: Cls) -> Ty {
+        Ty {
+            class: Some(class),
+            ..Ty::of(Kind::Object)
+        }
     }
 
     /// The class at `path`, where `Core.Class` and the classes the engine

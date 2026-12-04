@@ -182,17 +182,21 @@ fn finding_native_classes() {
 #[test]
 fn the_table() {
     for class in NATIVE_CLASSES.iter() {
-        // Each class extends another of the table's or Core.Object, so the
-        // chain ends.
+        // Each class extends another of the table's, a class a package
+        // exports (`Engine.Player`), or Core.Object, so the chain ends.
         let mut path = class.superclass;
         for _ in 0..NATIVE_CLASSES.len() + 1 {
             match path {
-                Some("Core.Object") => break,
+                Some("Core.Object" | "Engine.Player") => break,
                 Some(parent) => path = native_class(parent).expect("in the table").superclass,
                 None => panic!("{} extends nothing", class.path),
             }
         }
-        assert_eq!(path, Some("Core.Object"), "{}", class.path);
+        assert!(
+            matches!(path, Some("Core.Object" | "Engine.Player")),
+            "{}",
+            class.path
+        );
         // Every default is one of its properties.
         for (name, _) in &class.defaults {
             assert!(class.properties.iter().any(|d| d.name == *name), "{}", name);

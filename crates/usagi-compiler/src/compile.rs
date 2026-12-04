@@ -777,7 +777,9 @@ impl Compiler<'_> {
             }
             AstType::Class(name) => return self.meta_cast(&name.string, operand),
             AstType::Array(_) => bail!("not yet compiled: a cast to an array"),
-            AstType::Struct(_) | AstType::Enum(_) => bail!("not yet compiled: a cast to a declared type"),
+            AstType::Struct(_) | AstType::Enum(_) => {
+                bail!("not yet compiled: a cast to a declared type")
+            }
         };
         self.convert_to(Ty::of(kind), operand)
     }
@@ -986,10 +988,24 @@ impl Compiler<'_> {
     }
 
     /// The default value of a variable (`EX_DefaultVariable`).
+    /// A property's type, where `Object.Class` is the class of `scope`.
+    fn specialize(&self, declared_in: &Scope, decl: &usagi_pkg::Decl, scope: &Scope) -> Result<Ty> {
+        let mut ty = self.env.ty_of(decl)?;
+        if decl.name.eq_ignore_ascii_case("class")
+            && self
+                .env
+                .path(declared_in)
+                .eq_ignore_ascii_case("core.object")
+        {
+            ty.meta = Some(scope.clone());
+        }
+        Ok(ty)
+    }
+
     fn default_variable(&mut self, class: &Scope, name: &str) -> Result<Typed> {
         match self.env.find_field(class, name)? {
             Some(Field::Property(declared_in, decl)) => {
-                let ty = self.env.ty_of(&decl)?;
+                let ty = self.specialize(&declared_in, &decl, class)?;
                 let path = format!("{}.{}", self.env.path(&declared_in), decl.name);
                 let variable = Expr::DefaultVariable(self.object(&path));
                 Ok(variable_token(variable, ty))
@@ -1056,6 +1072,14 @@ impl Compiler<'_> {
             Const::Bool(true) => Expr::True,
             Const::Bool(false) => Expr::False,
             Const::Float(f) => Expr::FloatConst(*f),
+            // An enum is found by its name, wherever it's declared.
+            Const::Object(class, name) if class.eq_ignore_ascii_case("enum") => {
+                let path = match self.env.find_enum_by_name(&self.class, name) {
+                    Some(scope) => self.env.path(&scope),
+                    None => name.clone(),
+                };
+                Expr::ObjectConst(self.object(&path))
+            }
             Const::Object(_, path) => Expr::ObjectConst(self.object(path)),
             Const::Vector([x, y, z]) => Expr::VectorConst {
                 x: *x,
@@ -1085,8 +1109,8 @@ impl Compiler<'_> {
                 Expr::ObjectConst(self.object("Core.Class"))
             }
             Const::Class(path) => {
-                let class = self.env.find_class_by_name(&self.class, path)?;
-                Expr::ObjectConst(self.object(&self.env.path(&class)))
+                let class = self.env.find_cls_by_name(&self.class, path)?;
+                Expr::ObjectConst(self.object(&self.env.cls_path(&class)))
             }
         };
         Ok(Typed {
@@ -1127,8 +1151,8 @@ impl Compiler<'_> {
             Const::Name(_) => Ty::of(Kind::Name),
             Const::NoObject => Ty::of(Kind::Object),
             Const::Object(class, _) => {
-                let class = self.env.find_class_by_name(&self.class, class)?;
-                self.env.object_of(class)
+                let class = self.env.find_cls_by_name(&self.class, class)?;
+                self.env.object_of_cls(class)
             }
             Const::Vector(_) => self.struct_ty("Vector")?,
             Const::Rotator(_) => self.struct_ty("Rotator")?,
@@ -1137,10 +1161,15 @@ impl Compiler<'_> {
                 ..Ty::of(Kind::Object)
             },
             Const::Class(path) => {
-                let class = self.env.find_class_by_name(&self.class, path)?;
+                // A class the engine declares in C++ alone has no scope
+                // to be the meta class: it matches any.
+                let meta = match self.env.find_cls_by_name(&self.class, path)? {
+                    Cls::Script(scope) => Some(scope),
+                    _ => None,
+                };
                 Ty {
                     class: Some(Cls::Class),
-                    meta: Some(class),
+                    meta,
                     ..Ty::of(Kind::Object)
                 }
             }
@@ -1232,17 +1261,11 @@ impl Compiler<'_> {
 
     /// A variable or constant of `class` or its superclasses
     /// (`CompileFieldExpr`).
-    fn field(
-        &mut self,
-        class: &Scope,
-        name: &str,
-        concrete: bool,
-        required: &Ty,
-    ) -> Result<Typed> {
+    fn field(&mut self, class: &Scope, name: &str, concrete: bool, required: &Ty) -> Result<Typed> {
         let _ = concrete;
         match self.env.find_field(class, name)? {
             Some(Field::Property(declared_in, decl)) => {
-                let ty = self.env.ty_of(&decl)?;
+                let ty = self.specialize(&declared_in, &decl, class)?;
                 let path = format!("{}.{}", self.env.path(&declared_in), decl.name);
                 let variable = Expr::InstanceVariable(self.object(&path));
                 Ok(variable_token(variable, ty))
@@ -1674,14 +1697,13 @@ impl Compiler<'_> {
         if name.eq_ignore_ascii_case("class") {
             return self.meta_cast("Object", argument).map(Some);
         }
-        if let Ok(dest) = self.env.find_class_by_name(&self.class, name) {
+        if let Ok(to) = self.env.find_cls_by_name(&self.class, name) {
             let object = self.env.cls("Core.Object")?;
             let required = Ty {
                 class: Some(object),
                 ..Ty::of(Kind::Object)
             };
             let token = self.expr(argument, &required, None, None)?;
-            let to = Cls::Script(dest.clone());
             let from = token.ty.class.clone();
             if from
                 .as_ref()
@@ -1703,7 +1725,7 @@ impl Compiler<'_> {
                 }
             }
             let class = {
-                let path = self.env.path(&dest);
+                let path = self.env.cls_path(&to);
                 self.object(&path)
             };
             let frag = node(1, vec![token.frag], |mut s| Expr::DynamicCast {
@@ -1712,7 +1734,7 @@ impl Compiler<'_> {
             });
             return Ok(Some(Typed {
                 frag,
-                ty: self.env.object_of(dest),
+                ty: self.env.object_of_cls(to),
                 konst: None,
             }));
         }

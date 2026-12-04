@@ -125,6 +125,11 @@ pub static NATIVE_CLASSES: LazyLock<Vec<Arc<NativeStruct>>> = LazyLock::new(|| {
         // `DECLARE_CLASS(USkeletalMesh,ULodMesh,...)`
         // (`Engine/Inc/UnSkeletalMesh.h`).
         Arc::new(bare("Engine.SkeletalMesh", "Engine.LodMesh")),
+        // `DECLARE_CLASS(UField,UObject,0,Core)` and `UEnum` (`Core/Inc/UnClass.h`).
+        Arc::new(bare("Core.Field", "Core.Object")),
+        Arc::new(bare("Core.Enum", "Core.Field")),
+        // `DECLARE_CLASS(UViewport,UPlayer,...)` (`Engine/Inc/UnCamera.h`).
+        Arc::new(bare("Engine.Viewport", "Engine.Player")),
         // `DECLARE_CLASS(UFont,UObject,0,Engine)` (`Engine/Inc/UnTex.h`).
         Arc::new(bare("Engine.Font", "Core.Object")),
     ]
