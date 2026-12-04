@@ -1,0 +1,222 @@
+//! Function bodies compiled and compared with what UCC wrote, for a mod
+//! package on this machine. Ignored unless `USAGI_ORACLE_MOD` is the mod's
+//! folder (`.../RedOrchestra/DarkestHourDev`) and `USAGI_ORACLE_SOURCE` the
+//! folder with the packages' source (`.../RedOrchestra`): the compiled
+//! packages are the oracle, and stay off the repository.
+//!
+//! `USAGI_ORACLE_PACKAGES` lists the packages to check (default
+//! `DH_Artillery`), separated by commas. `USAGI_ORACLE_VERBOSE` prints every
+//! function that isn't the same.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use usagi_compiler::{Env, Linker, compile_function};
+use usagi_core::ast::{ProgramStatement, StateStatement};
+use usagi_core::source::decode;
+use usagi_pkg::archive::NameRef;
+use usagi_pkg::script::Expr;
+use usagi_pkg::{Function, ObjectRef, Package};
+use usagi_runtime::game::Game;
+
+/// Finds objects in a package UCC wrote, by path.
+struct OracleLinker {
+    package: Arc<Package>,
+    objects: HashMap<String, ObjectRef>,
+    missing: Vec<String>,
+}
+
+impl OracleLinker {
+    fn new(package: Arc<Package>) -> OracleLinker {
+        let mut objects = HashMap::new();
+        for i in 0..package.imports().len() {
+            let object = ObjectRef::Import(i);
+            if let Some(path) = package.full_path(object) {
+                objects.insert(path.to_lowercase(), object);
+            }
+        }
+        for i in 0..package.exports().len() {
+            let object = ObjectRef::Export(i);
+            if let Some(path) = package.full_path(object) {
+                objects.insert(path.to_lowercase(), object);
+            }
+        }
+        OracleLinker {
+            package,
+            objects,
+            missing: Vec::new(),
+        }
+    }
+}
+
+impl Linker for OracleLinker {
+    fn object(&mut self, path: &str) -> ObjectRef {
+        match self.objects.get(&path.to_lowercase()) {
+            Some(object) => *object,
+            None => {
+                self.missing.push(path.to_string());
+                ObjectRef::Null
+            }
+        }
+    }
+
+    fn name(&mut self, name: &str) -> NameRef {
+        match self
+            .package
+            .names()
+            .iter()
+            .position(|n| n.name.eq_ignore_ascii_case(name))
+        {
+            Some(i) => NameRef(i as i32),
+            None => {
+                self.missing.push(format!("name {name}"));
+                NameRef(-1)
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct Tally {
+    same: usize,
+    different: Vec<String>,
+    errors: HashMap<String, usize>,
+    unsupported: HashMap<String, usize>,
+}
+
+fn source_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+    entries.sort();
+    for path in entries {
+        if path.is_dir() {
+            source_files(&path, out);
+        } else if path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("uc"))
+        {
+            out.push(path);
+        }
+    }
+}
+
+fn check_package(game: &Game, source: &Path, package_name: &str, tally: &mut Tally) {
+    let packages = Arc::new(game.packages());
+    let env = Env::new(Arc::clone(&packages));
+    let package = packages.get(package_name).expect("the package");
+    let mut files = Vec::new();
+    source_files(&source.join(package_name).join("Classes"), &mut files);
+    assert!(!files.is_empty(), "no source for {package_name}");
+    let precedences = usagi_core::Precedences::stock();
+    for file in files {
+        let text = decode(&std::fs::read(&file).expect("source"));
+        let parsed =
+            usagi_core::parse_program_with_precedences(&text, &Default::default(), &precedences)
+                .expect("it parses");
+        let mut class_name = None;
+        for statement in &parsed.program.statements {
+            if let ProgramStatement::ClassDeclaration(c) = &statement.data {
+                class_name = Some(c.name.string.clone());
+            }
+        }
+        let class_name = class_name.expect("a class");
+        let path = format!("{package_name}.{class_name}");
+        let class = packages.class_scope(&path).expect("the compiled class");
+        let functions = packages.own_functions(&class).expect("its functions");
+        for statement in &parsed.program.statements {
+            let ProgramStatement::FunctionDeclaration(declaration) = &statement.data else {
+                continue;
+            };
+            if declaration.body.is_none() {
+                continue;
+            }
+            let name = &declaration.name.string;
+            let label = format!("{path}.{name}");
+            let Some(function) = functions.iter().find(|f| f.name.eq_ignore_ascii_case(name))
+            else {
+                tally.different.push(format!("{label}: not in the package"));
+                continue;
+            };
+            let (compiled, _) = package
+                .read_native::<Function>(
+                    function.scope.export,
+                    package.native_start(function.scope.export).unwrap(),
+                )
+                .expect("the function");
+            let mut linker = OracleLinker::new(Arc::clone(&package));
+            match compile_function(&env, &mut linker, &class, function, declaration) {
+                Ok(exprs) => {
+                    let expected: &Vec<Expr> = &compiled.structure.script.exprs;
+                    if &exprs == expected && linker.missing.is_empty() {
+                        tally.same += 1;
+                    } else {
+                        tally.different.push(format!(
+                            "{label}: differs (missing {:?})\n  ours:     {:?}\n  expected: {:?}",
+                            linker.missing, exprs, expected
+                        ));
+                    }
+                }
+                Err(e) => {
+                    let message = e.to_string();
+                    if message.starts_with("not yet compiled") {
+                        *tally.unsupported.entry(message).or_default() += 1;
+                    } else {
+                        // Group by what the message is about, without names.
+                        *tally.errors.entry(message.clone()).or_default() += 1;
+                        tally.different.push(format!("{label}: error: {message}"));
+                    }
+                }
+            }
+        }
+        let _ = StateStatement::ConstDeclaration;
+    }
+}
+
+#[test]
+#[ignore = "needs a compiled mod, see the module's documentation"]
+fn compiled_functions_are_the_same_as_uccs() {
+    let (Ok(mod_dir), Ok(source)) = (
+        std::env::var("USAGI_ORACLE_MOD"),
+        std::env::var("USAGI_ORACLE_SOURCE"),
+    ) else {
+        panic!("set USAGI_ORACLE_MOD and USAGI_ORACLE_SOURCE");
+    };
+    let game = Game::find(Path::new(&mod_dir)).expect("a game");
+    let packages = std::env::var("USAGI_ORACLE_PACKAGES").unwrap_or("DH_Artillery".to_string());
+    let verbose = std::env::var("USAGI_ORACLE_VERBOSE").is_ok();
+    let mut tally = Tally::default();
+    for package in packages.split(',') {
+        check_package(&game, Path::new(&source), package, &mut tally);
+    }
+    let mut unsupported: Vec<_> = tally.unsupported.iter().collect();
+    unsupported.sort_by_key(|(_, n)| std::cmp::Reverse(**n));
+    println!(
+        "{} the same, {} different, {} not yet compiled",
+        tally.same,
+        tally.different.len(),
+        unsupported.iter().map(|(_, n)| **n).sum::<usize>()
+    );
+    for (what, n) in unsupported.iter().take(20) {
+        println!("  {n:5}  {what}");
+    }
+    let mut errors: Vec<_> = tally.errors.iter().collect();
+    errors.sort_by_key(|(_, n)| std::cmp::Reverse(**n));
+    for (what, n) in errors.iter().take(25) {
+        println!("  {n:5}  error: {what}");
+    }
+    for d in tally
+        .different
+        .iter()
+        .take(if verbose { usize::MAX } else { 5 })
+    {
+        println!("{d}");
+    }
+    assert!(
+        tally.different.is_empty(),
+        "{} functions differ",
+        tally.different.len()
+    );
+}

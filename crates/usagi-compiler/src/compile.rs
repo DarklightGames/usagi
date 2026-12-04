@@ -1,0 +1,976 @@
+//! Function bodies: a port of `CompileExpr`, `CompileFieldExpr` and the
+//! statements of `CompileCommand` (`Editor/Src/UnScrCom.cpp`).
+//!
+//! UCC writes bytes as it parses and goes back to wrap what it wrote (an
+//! operator around its left operand, a cast around a value, a context around
+//! a member). Here each expression is a [`Frag`], the tokens it would have
+//! written, and wrapping makes a new one.
+
+use std::sync::Arc;
+
+use usagi_core::ast::{
+    AstNode, CodeStatement, CodeStatementOrBlock, DyadicVerb, Expression, ExpressionList,
+    FunctionBody, FunctionBodyStatement, FunctionDeclaration, Identifier, Literal, MonadicVerb,
+    NumericLiteral,
+};
+use usagi_pkg::script::{Call, Context, Expr};
+use usagi_pkg::{FunctionDecl, ObjectRef, Scope};
+
+use crate::env::{Env, Field};
+use crate::link::Linker;
+use crate::types::{
+    CPF_CONST, CPF_OPTIONAL_PARM, CPF_OUT_PARM, CPF_PARM, CPF_RETURN_PARM, CPF_SKIP_PARM, Cls,
+    Kind, NO_CONVERSION, Ty,
+};
+use crate::{Result, bail};
+
+/// `FUNC_Final`, `FUNC_Native`, `FUNC_PreOperator`, `FUNC_Operator`
+/// (`Core/Inc/UnStack.h`).
+const FUNC_FINAL: u32 = 0x0000_0001;
+const FUNC_PRE_OPERATOR: u32 = 0x0000_0010;
+const FUNC_NATIVE: u32 = 0x0000_0400;
+const FUNC_OPERATOR: u32 = 0x0000_1000;
+
+/// The tokens an expression is written as, in order. Almost always one
+/// expression, but a bool variable is `EX_BoolVariable` and then the
+/// variable as the next token, as `SerializeExpr` reads them.
+type Frag = Vec<Expr>;
+
+/// What UCC knows of a token it has compiled (`FToken`): its type, and its
+/// value if it's a constant.
+struct Typed {
+    frag: Frag,
+    ty: Ty,
+    konst: Option<Const>,
+}
+
+/// A constant (`TOKEN_Const`).
+#[derive(Clone)]
+enum Const {
+    Byte(u8),
+    Int(i32),
+    Bool(bool),
+    Float(f32),
+    Str(String),
+    Name(String),
+    /// `None`.
+    NoObject,
+    /// `Class'Name'`: the class's path.
+    Class(String),
+}
+
+/// Compiles a function's body: the code UCC writes for it, ending with
+/// `EX_EndOfScript`.
+///
+/// `class` is the class the function is in, `function` its declaration in
+/// a compiled package (its parameters and locals), and `body` its source.
+pub fn compile_function(
+    env: &Env,
+    linker: &mut dyn Linker,
+    class: &Scope,
+    function: &FunctionDecl,
+    declaration: &FunctionDeclaration,
+) -> Result<Vec<Expr>> {
+    let Some(body) = &declaration.body else {
+        bail!("'{}' has no body", declaration.name.string);
+    };
+    let mut compiler = Compiler {
+        env,
+        linker,
+        class: class.clone(),
+        function,
+        out: Vec::new(),
+        pos: 0,
+        got_affector: false,
+        version: (env_version(env, class), licensee_version(env, class)),
+    };
+    compiler.body(body)?;
+    if function.flags & FUNC_NATIVE == 0 {
+        compiler.push(vec![Expr::Return(Box::new(Expr::Nothing))]);
+    }
+    compiler.push(vec![Expr::EndOfScript]);
+    Ok(compiler.out)
+}
+
+fn env_version(_env: &Env, class: &Scope) -> u16 {
+    class.package.summary.version()
+}
+
+fn licensee_version(_env: &Env, class: &Scope) -> u16 {
+    class.package.summary.licensee_version()
+}
+
+struct Compiler<'a> {
+    env: &'a Env,
+    linker: &'a mut dyn Linker,
+    class: Scope,
+    function: &'a FunctionDecl,
+    /// The function's code so far.
+    out: Vec<Expr>,
+    /// Its size in memory (`TopNode->Script.Num()`).
+    pos: usize,
+    /// Whether the statement has an effect (`GotAffector`).
+    got_affector: bool,
+    /// The package's version and licensee version.
+    version: (u16, u16),
+}
+
+impl Compiler<'_> {
+    fn size_of(&self, frag: &mut Frag) -> usize {
+        frag.iter_mut()
+            .map(|e| e.memory_size(self.version.0, self.version.1))
+            .sum()
+    }
+
+    /// Adds code to the function's.
+    fn push(&mut self, mut frag: Frag) {
+        self.pos += self.size_of(&mut frag);
+        self.out.extend(frag);
+    }
+
+    /// Sets the offset of the jump at `index` to the end of the code so
+    /// far.
+    fn patch(&mut self, index: usize) {
+        let to = u16::try_from(self.pos).expect("code smaller than 64 KiB");
+        match &mut self.out[index] {
+            Expr::Jump(offset) | Expr::JumpIfNot { offset, .. } => *offset = to,
+            other => unreachable!("{other:?} isn't a jump"),
+        }
+    }
+
+    // Statements.
+
+    fn body(&mut self, body: &AstNode<FunctionBody>) -> Result<()> {
+        for statement in &body.statements {
+            match statement {
+                FunctionBodyStatement::LocalDeclaration(_) => {}
+                FunctionBodyStatement::ConstDeclaration(_) => bail!("not yet compiled: const"),
+                FunctionBodyStatement::CodeStatement(statement) => self.statement(statement)?,
+            }
+        }
+        Ok(())
+    }
+
+    fn block(&mut self, block: &AstNode<CodeStatementOrBlock>) -> Result<()> {
+        match &block.data {
+            CodeStatementOrBlock::CodeBlock(block) => {
+                for statement in &block.statements {
+                    self.statement(statement)?;
+                }
+                Ok(())
+            }
+            CodeStatementOrBlock::CodeStatement(statement) => self.statement(statement),
+        }
+    }
+
+    fn statement(&mut self, statement: &AstNode<CodeStatement>) -> Result<()> {
+        match &statement.data {
+            CodeStatement::Empty => Ok(()),
+            CodeStatement::Expression(e) => self.affector(e),
+            CodeStatement::Return(value) => self.return_statement(value.as_deref()),
+            CodeStatement::Conditional(c) => self.conditional(c),
+            other => bail!("not yet compiled: {}", statement_name(other)),
+        }
+    }
+
+    /// `return` (`NAME_Return` in `CompileCommand`).
+    fn return_statement(&mut self, value: Option<&AstNode<Expression>>) -> Result<()> {
+        let ret = self.function.return_value().cloned();
+        let frag = match (&ret, value) {
+            (Some(decl), _) => {
+                let required = self.env.ty_of(decl)?.without_out();
+                let Some(value) = value else {
+                    bail!("'Return': Bad or missing expression");
+                };
+                let value = self.expr(value, &required, Some("'Return'"), None)?;
+                node(1, vec![value.frag], |mut s| {
+                    Expr::Return(Box::new(s.remove(0)))
+                })
+            }
+            (None, None) => vec![Expr::Return(Box::new(Expr::Nothing))],
+            (None, Some(_)) => bail!("'Return': this function has no return value"),
+        };
+        self.push(frag);
+        Ok(())
+    }
+
+    /// An expression statement (`CompileAffector`): a call, or an
+    /// assignment.
+    fn affector(&mut self, e: &AstNode<Expression>) -> Result<()> {
+        self.got_affector = false;
+        let frag = if let Expression::DyadicExpression {
+            lhs,
+            verb: DyadicVerb::Assign,
+            rhs,
+        } = &e.data
+        {
+            let target = self.core(lhs, &Ty::of(Kind::None), None)?;
+            if target.ty.flags & CPF_OUT_PARM == 0 {
+                bail!("'=': Left value is not a variable");
+            }
+            let required = target.ty.without_out();
+            let value = self.expr(rhs, &required, Some("'='"), None)?;
+            if target.ty.flags & CPF_CONST != 0 {
+                bail!("Can't assign Const variables");
+            }
+            if target.ty.array_dim > 1 {
+                bail!("Can only assign individual elements, not arrays");
+            }
+            let make: fn(Box<Expr>, Box<Expr>) -> Expr = match target.ty.kind {
+                Kind::Bool => |variable, value| Expr::LetBool { variable, value },
+                Kind::Delegate => |variable, value| Expr::LetDelegate { variable, value },
+                _ => |variable, value| Expr::Let { variable, value },
+            };
+            node(2, vec![target.frag, value.frag], |mut s| {
+                let value = s.pop().expect("two slots");
+                let variable = s.pop().expect("two slots");
+                make(Box::new(variable), Box::new(value))
+            })
+        } else {
+            let t = self.expr(e, &Ty::of(Kind::None), None, None)?;
+            if self.got_affector {
+                if t.ty.kind == Kind::Str {
+                    node(1, vec![t.frag], |mut s| {
+                        Expr::EatString(Box::new(s.remove(0)))
+                    })
+                } else {
+                    t.frag
+                }
+            } else {
+                bail!("Expression has no effect");
+            }
+        };
+        self.push(frag);
+        Ok(())
+    }
+
+    /// `if`, `else if` and `else`.
+    fn conditional(&mut self, c: &usagi_core::ast::ConditionalStatement) -> Result<()> {
+        let bool_ty = Ty::of(Kind::Bool);
+        // The `JumpIfNot` waiting for the code after the branch it guards,
+        // and the `Jump`s that go to the end.
+        let mut chain: Option<usize> = None;
+        let mut ends = Vec::new();
+        let branches: Vec<(&AstNode<Expression>, Option<&AstNode<CodeStatementOrBlock>>)> =
+            std::iter::once((&*c.if_statement.predicate, c.if_statement.body.as_ref()))
+                .chain(
+                    c.elif_statements
+                        .iter()
+                        .map(|e| (&*e.predicate, Some(&e.body))),
+                )
+                .collect();
+        for (i, (predicate, body)) in branches.iter().enumerate() {
+            if let Some(previous) = chain.take() {
+                self.patch(previous);
+            }
+            let tag = if i == 0 { "'If'" } else { "'Else If'" };
+            let condition = self.expr(predicate, &bool_ty, Some(tag), None)?;
+            let at = self.out.len();
+            self.push(node(1, vec![condition.frag], |mut s| Expr::JumpIfNot {
+                offset: 0,
+                condition: Box::new(s.remove(0)),
+            }));
+            chain = Some(at);
+            if let Some(body) = body {
+                self.block(body)?;
+            }
+            if i + 1 < branches.len() || c.else_statement.is_some() {
+                ends.push(self.out.len());
+                self.push(vec![Expr::Jump(0)]);
+            }
+        }
+        if let Some(else_statement) = &c.else_statement {
+            if let Some(previous) = chain.take() {
+                self.patch(previous);
+            }
+            self.block(&else_statement.body)?;
+        }
+        if let Some(previous) = chain {
+            self.patch(previous);
+        }
+        for end in ends {
+            self.patch(end);
+        }
+        Ok(())
+    }
+
+    // Expressions.
+
+    /// `CompileExpr`: an expression, and the check that it's of the
+    /// required type, converting it if it can be.
+    fn expr(
+        &mut self,
+        e: &AstNode<Expression>,
+        required: &Ty,
+        tag: Option<&str>,
+        hint: Option<&Ty>,
+    ) -> Result<Typed> {
+        let token = self.core(e, required, hint)?;
+        self.require(token, required, tag)
+    }
+
+    /// The end of `CompileExpr`: the token must be of the required type.
+    fn require(&mut self, mut token: Typed, required: &Ty, tag: Option<&str>) -> Result<Typed> {
+        let tag = tag.unwrap_or("expression");
+        if token.ty.kind == Kind::None && required.kind != Kind::None {
+            bail!("Bad or missing expression in {tag}");
+        }
+        if required.matches(&token.ty, false, self.env) {
+            return Ok(token);
+        }
+        if required.flags & CPF_OUT_PARM != 0 {
+            if token.konst.is_some() {
+                bail!("Expecting a variable, not a constant");
+            } else if token.ty.flags & CPF_CONST != 0 {
+                bail!("Const mismatch in Out variable {tag}");
+            }
+            bail!("Type mismatch in Out variable {tag}");
+        }
+        if required.array_dim != 1 || token.ty.array_dim != 1 {
+            bail!("Array mismatch in {tag}");
+        }
+        if required.converts_automatically(&token.ty, self.env)
+            && (required.kind != Kind::Byte || required.enumeration.is_none())
+        {
+            let cast = required.cast_token(&token.ty, self.env);
+            let frag = node(1, vec![token.frag], |mut s| Expr::PrimitiveCast {
+                cast,
+                expr: Box::new(s.remove(0)),
+            });
+            token = Typed {
+                frag,
+                ty: Ty::of(required.kind),
+                konst: None,
+            };
+            return Ok(token);
+        }
+        bail!("Type mismatch in {tag}")
+    }
+
+    /// `CompileExpr` before its final check: a primary expression and the
+    /// operators that follow it. The syntax tree has already grouped them by
+    /// precedence.
+    fn core(&mut self, e: &AstNode<Expression>, required: &Ty, hint: Option<&Ty>) -> Result<Typed> {
+        match &e.data {
+            Expression::DyadicExpression { lhs, verb, rhs } => {
+                let left = self.core(lhs, required, hint)?;
+                let hint = left.ty.clone();
+                let right = self.expr(rhs, &Ty::of(Kind::None), None, Some(&hint))?;
+                self.operator(&verb.to_string(), Some(left), Some(right))
+            }
+            Expression::MonadicPreExpression { operand, verb } => {
+                let hint = hint.cloned();
+                let operand = self.expr(operand, &Ty::of(Kind::None), None, hint.as_ref())?;
+                self.operator(&verb.to_string(), None, Some(operand))
+            }
+            Expression::MonadicPostExpression { operand, verb } => {
+                let operand = self.core(operand, required, hint)?;
+                self.operator(&verb.to_string(), Some(operand), None)
+            }
+            _ => self.primary(e, required, hint),
+        }
+    }
+
+    /// A primary expression: a constant, a variable, a call, a member.
+    fn primary(
+        &mut self,
+        e: &AstNode<Expression>,
+        required: &Ty,
+        hint: Option<&Ty>,
+    ) -> Result<Typed> {
+        match &e.data {
+            Expression::Literal(literal) => {
+                let konst = self.literal(literal)?;
+                self.constant(konst, required)
+            }
+            Expression::ParentheticalExpression(inner) => {
+                let t = self.expr(inner, required, None, None)?;
+                if t.ty.kind == Kind::None {
+                    bail!("Bad or missing expression in parenthesis");
+                }
+                Ok(t)
+            }
+            Expression::Identifier(name) => self.identifier(&name.string, required, hint),
+            Expression::Call { operand, arguments } => self.call(operand, arguments),
+            Expression::MemberAccess { operand, target } => self.member(operand, &target.string),
+            other => bail!("not yet compiled: {}", expression_name(other)),
+        }
+    }
+
+    fn literal(&mut self, literal: &Literal) -> Result<Const> {
+        Ok(match literal {
+            Literal::None => Const::NoObject,
+            Literal::Boolean(b) => Const::Bool(*b),
+            Literal::Numeric(n) => match n.data {
+                NumericLiteral::Integer(i) => Const::Int(i),
+                NumericLiteral::Float(f) => Const::Float(f),
+            },
+            Literal::String(s) => Const::Str(s.clone()),
+            Literal::Name(n) => Const::Name(n.trim_matches('\'').to_string()),
+            Literal::Object { type_, reference } => {
+                if !type_.string.eq_ignore_ascii_case("class") {
+                    bail!("not yet compiled: {}'...'", type_.string);
+                }
+                Const::Class(reference.trim_matches('\'').to_string())
+            }
+            Literal::Rotator(_) | Literal::Vector(_) => bail!("not yet compiled: vector"),
+        })
+    }
+
+    /// A constant token, converted to the required type if it can be
+    /// (`AttemptToConvertConstant`), and written (`EmitConstant`).
+    fn constant(&mut self, konst: Const, required: &Ty) -> Result<Typed> {
+        let (konst, ty) = self.convert_constant(konst, required)?;
+        let expr = match &konst {
+            Const::Int(0) => Expr::IntZero,
+            Const::Int(1) => Expr::IntOne,
+            Const::Int(i) if (0..=255).contains(i) => Expr::IntConstByte(*i as u8),
+            Const::Int(i) => Expr::IntConst(*i),
+            Const::Byte(b) => Expr::ByteConst(*b),
+            Const::Bool(true) => Expr::True,
+            Const::Bool(false) => Expr::False,
+            Const::Float(f) => Expr::FloatConst(*f),
+            Const::Str(s) => {
+                if s.chars().all(|c| (c as u32) < 256) {
+                    Expr::StringConst(s.chars().map(|c| c as u8).collect())
+                } else {
+                    Expr::UnicodeStringConst(s.encode_utf16().collect())
+                }
+            }
+            Const::Name(n) => Expr::NameConst(self.linker.name(n)),
+            Const::NoObject => Expr::NoObject,
+            Const::Class(path) => {
+                let class = self.env.find_class_by_name(&self.class, path)?;
+                Expr::ObjectConst(self.object(&self.env.path(&class)))
+            }
+        };
+        Ok(Typed {
+            frag: vec![expr],
+            ty,
+            konst: Some(konst),
+        })
+    }
+
+    /// What a constant is, and its type, once converted to `required`.
+    fn convert_constant(&mut self, konst: Const, required: &Ty) -> Result<(Const, Ty)> {
+        // `AttemptToConvertConstant`.
+        let konst = match (required.kind, &konst) {
+            (Kind::Int, Const::Byte(b)) => Const::Int(i32::from(*b)),
+            (Kind::Int, Const::Float(f)) if *f == f.trunc() => Const::Int(*f as i32),
+            (Kind::Float, Const::Int(i)) => Const::Float(*i as f32),
+            (Kind::Float, Const::Byte(b)) => Const::Float(f32::from(*b)),
+            (Kind::Byte, Const::Int(i))
+                if required.enumeration.is_none() && (0..255).contains(i) =>
+            {
+                Const::Byte(*i as u8)
+            }
+            (Kind::Byte, Const::Float(f))
+                if required.enumeration.is_none()
+                    && (0.0..255.0).contains(f)
+                    && *f == f.trunc() =>
+            {
+                Const::Byte(*f as u8)
+            }
+            _ => konst,
+        };
+        let ty = match &konst {
+            Const::Byte(_) => Ty::of(Kind::Byte),
+            Const::Int(_) => Ty::of(Kind::Int),
+            Const::Bool(_) => Ty::of(Kind::Bool),
+            Const::Float(_) => Ty::of(Kind::Float),
+            Const::Str(_) => Ty::of(Kind::Str),
+            Const::Name(_) => Ty::of(Kind::Name),
+            Const::NoObject => Ty::of(Kind::Object),
+            Const::Class(path) => {
+                let class = self.env.find_class_by_name(&self.class, path)?;
+                Ty {
+                    class: Some(Cls::Class),
+                    meta: Some(class),
+                    ..Ty::of(Kind::Object)
+                }
+            }
+        };
+        Ok((konst, ty))
+    }
+
+    /// An identifier on its own: an enum tag, `self`, or a variable.
+    fn identifier(&mut self, name: &str, required: &Ty, hint: Option<&Ty>) -> Result<Typed> {
+        // An enum tag, if the type it's compared with or assigned to has
+        // that enum.
+        let hint = hint.unwrap_or(required);
+        if let (Kind::Byte, Some(enumeration)) = (hint.kind, &hint.enumeration) {
+            let names = self.env.enum_names(enumeration)?;
+            if let Some(index) = names.iter().position(|n| n.eq_ignore_ascii_case(name)) {
+                let ty = Ty {
+                    enumeration: Some(enumeration.clone()),
+                    ..Ty::of(Kind::Byte)
+                };
+                return Ok(Typed {
+                    frag: vec![Expr::ByteConst(index as u8)],
+                    ty,
+                    konst: Some(Const::Byte(index as u8)),
+                });
+            }
+        }
+        if name.eq_ignore_ascii_case("self") {
+            return Ok(Typed {
+                frag: vec![Expr::SelfObject],
+                ty: self.env.object_of(self.class.clone()),
+                konst: None,
+            });
+        }
+        // A local or a parameter, then a member of the class.
+        if let Some(local) = self
+            .function
+            .parameters
+            .iter()
+            .chain(self.function.locals.iter())
+            .find(|d| d.name.eq_ignore_ascii_case(name))
+            .cloned()
+        {
+            let ty = self.env.ty_of(&local)?;
+            let path = format!("{}.{}", self.env.path(&self.function.scope), local.name);
+            let variable = Expr::LocalVariable(self.object(&path));
+            return Ok(variable_token(variable, ty));
+        }
+        let class = self.class.clone();
+        self.field(&class, name, true)
+    }
+
+    /// A variable of `class` or its superclasses (`CompileFieldExpr`).
+    fn field(&mut self, class: &Scope, name: &str, concrete: bool) -> Result<Typed> {
+        match self.env.find_field(class, name)? {
+            Some(Field::Property(declared_in, decl)) => {
+                let _ = concrete;
+                let ty = self.env.ty_of(&decl)?;
+                let path = format!("{}.{}", self.env.path(&declared_in), decl.name);
+                let variable = Expr::InstanceVariable(self.object(&path));
+                Ok(variable_token(variable, ty))
+            }
+            Some(Field::Function(_)) => bail!("'{name}' is a function"),
+            None => bail!("Unknown identifier '{name}'"),
+        }
+    }
+
+    fn object(&mut self, path: &str) -> ObjectRef {
+        self.linker.object(path)
+    }
+
+    /// `object.member`, where the member is a variable.
+    fn member(&mut self, operand: &AstNode<Expression>, name: &str) -> Result<Typed> {
+        let object = self.expr(operand, &Ty::of(Kind::None), None, None)?;
+        let class = self.context_class(&object.ty)?;
+        let member = self.field(&class, name, true)?;
+        self.context(object, member)
+    }
+
+    /// The class whose members `.` reaches in an object of type `ty`.
+    fn context_class(&self, ty: &Ty) -> Result<Scope> {
+        match (&ty.kind, &ty.class) {
+            (Kind::Object, Some(Cls::Script(class))) => Ok(class.clone()),
+            (Kind::Object, Some(Cls::Class)) => bail!("not yet compiled: a member of a class"),
+            _ => bail!("Can't use '.' on a value that isn't an object"),
+        }
+    }
+
+    /// An object context (`EX_Context`) around a member.
+    fn context(&mut self, object: Typed, member: Typed) -> Result<Typed> {
+        let Some(size) = member.ty.size() else {
+            bail!("not yet compiled: a context with a struct");
+        };
+        let size = u8::try_from(size).map_err(|_| {
+            crate::CompileError("Context expression: Variable is too large".to_string())
+        })?;
+        let mut inner = member.frag.clone();
+        let skip = self.size_of(&mut inner);
+        let skip = u16::try_from(skip).expect("an expression smaller than 64 KiB");
+        let frag = node(2, vec![object.frag, member.frag], |mut s| {
+            let expr = s.pop().expect("two slots");
+            let object = s.pop().expect("two slots");
+            Expr::Context(Context {
+                object: Box::new(object),
+                skip,
+                size,
+                expr: Box::new(expr),
+            })
+        });
+        let mut ty = member.ty;
+        ty.flags &= !0;
+        Ok(Typed {
+            frag,
+            ty,
+            konst: None,
+        })
+    }
+
+    /// A call: `F(...)`, `object.F(...)` or `super.F(...)`.
+    fn call(
+        &mut self,
+        operand: &AstNode<Expression>,
+        arguments: &AstNode<ExpressionList>,
+    ) -> Result<Typed> {
+        match &operand.data {
+            Expression::Identifier(name) => {
+                let class = self.class.clone();
+                let function = self.function_in(&class, &name.string)?;
+                let (frag, ty) = self.call_function(&function, arguments, false, &name.string)?;
+                Ok(Typed {
+                    frag,
+                    ty,
+                    konst: None,
+                })
+            }
+            Expression::MemberAccess {
+                operand: owner,
+                target,
+            } => {
+                if let Expression::Identifier(owner_name) = &owner.data {
+                    if owner_name.string.eq_ignore_ascii_case("super") {
+                        let Some(superclass) = self.env.superclass(&self.class) else {
+                            bail!("Can't use 'super': no superclass");
+                        };
+                        let function = self.function_in(&superclass, &target.string)?;
+                        let (frag, ty) =
+                            self.call_function(&function, arguments, true, &target.string)?;
+                        return Ok(Typed {
+                            frag,
+                            ty,
+                            konst: None,
+                        });
+                    }
+                }
+                let object = self.expr(owner, &Ty::of(Kind::None), None, None)?;
+                let class = self.context_class(&object.ty)?;
+                let function = self.function_in(&class, &target.string)?;
+                let (frag, ty) = self.call_function(&function, arguments, false, &target.string)?;
+                let member = Typed {
+                    frag,
+                    ty,
+                    konst: None,
+                };
+                self.context(object, member)
+            }
+            other => bail!("not yet compiled: a call of {}", expression_name(other)),
+        }
+    }
+
+    fn function_in(&mut self, class: &Scope, name: &str) -> Result<Arc<FunctionDecl>> {
+        match self.env.find_field(class, name)? {
+            Some(Field::Function(function)) => Ok(function),
+            Some(Field::Property(..)) => bail!("'{name}' is a variable, not a function"),
+            None => bail!("Unknown function '{name}'"),
+        }
+    }
+
+    /// The token that calls a function (`EmitStackNodeLinkFunction`), before
+    /// its arguments.
+    fn function_call(&mut self, function: &FunctionDecl, force_final: bool, args: Frag) -> Expr {
+        let is_final = function.flags & FUNC_FINAL != 0 || force_final;
+        let call = Call {
+            args,
+            debug_info: None,
+        };
+        if is_final && function.native != 0 {
+            Expr::Native {
+                index: function.native,
+                call,
+            }
+        } else if is_final {
+            let path = self.env.path(&function.scope);
+            Expr::FinalFunction {
+                function: self.object(&path),
+                call,
+            }
+        } else {
+            Expr::VirtualFunction {
+                name: self.linker.name(&function.name),
+                call,
+            }
+        }
+    }
+
+    /// The arguments of a call, and the call (`CompileFieldExpr`).
+    fn call_function(
+        &mut self,
+        function: &Arc<FunctionDecl>,
+        arguments: &AstNode<ExpressionList>,
+        force_final: bool,
+        name: &str,
+    ) -> Result<(Frag, Ty)> {
+        self.got_affector = true;
+        let mut args: Vec<&Option<Box<AstNode<Expression>>>> =
+            arguments.expressions.iter().collect();
+        // `F()` has one empty argument.
+        if args.len() == 1 && args[0].is_none() {
+            args.clear();
+        }
+        let parameters: Vec<&Arc<usagi_pkg::Decl>> = function
+            .parameters
+            .iter()
+            .take_while(|d| d.flags & (CPF_PARM | CPF_RETURN_PARM) == CPF_PARM)
+            .collect();
+        let mut compiled: Frag = Vec::new();
+        let mut first_meta = None;
+        for (count, parameter) in parameters.iter().enumerate() {
+            let required = self.env.ty_of(parameter)?;
+            let optional = parameter.flags & CPF_OPTIONAL_PARM != 0;
+            let Some(argument) = args.get(count) else {
+                if !optional {
+                    bail!("Call to '{name}': missing or bad parameter {}", count + 1);
+                }
+                break;
+            };
+            match argument {
+                Some(argument) => {
+                    let tag = format!("parameter {} of '{name}'", count + 1);
+                    let token = self.expr(argument, &required, Some(&tag), None)?;
+                    if count == 0 {
+                        first_meta = token.ty.meta.clone();
+                    }
+                    compiled.extend(token.frag);
+                }
+                None => {
+                    if !optional {
+                        bail!("Call to '{name}': bad or missing parameter {}", count + 1);
+                    }
+                    if count + 1 == args.len() {
+                        break;
+                    }
+                    compiled.push(Expr::Nothing);
+                }
+            }
+        }
+        if args.len() > parameters.len() {
+            bail!("Call to '{name}': Bad expression or missing ')'");
+        }
+        let ty = match function
+            .parameters
+            .get(parameters.len())
+            .filter(|d| d.flags & CPF_RETURN_PARM != 0)
+        {
+            Some(ret) => {
+                let mut ty = self.env.ty_of(ret)?.without_out();
+                // `Spawn` returns the class it's given.
+                if function.name.eq_ignore_ascii_case("spawn") {
+                    ty.class = first_meta.map(Cls::Script);
+                }
+                ty
+            }
+            None => Ty::of(Kind::None),
+        };
+        let expr = self.function_call(function, force_final, compiled);
+        Ok((vec![expr], ty))
+    }
+
+    /// An operator applied to one or two operands: chooses the overload
+    /// that converts them most cheaply (`CompileExpr`'s operator loop).
+    fn operator(
+        &mut self,
+        symbol: &str,
+        left: Option<Typed>,
+        right: Option<Typed>,
+    ) -> Result<Typed> {
+        let is_pre = left.is_none();
+        let required_flags = if is_pre { FUNC_PRE_OPERATOR } else { 0 } | FUNC_OPERATOR;
+        // The overloads, nearest class first.
+        let mut links: Vec<Arc<FunctionDecl>> = Vec::new();
+        for function in self.env.operators(&self.class, symbol)? {
+            if function.flags & (FUNC_PRE_OPERATOR | FUNC_OPERATOR) == required_flags {
+                links.push(function);
+            }
+        }
+        if links.is_empty() {
+            bail!("Unknown operator '{symbol}'");
+        }
+        let num_parms = links.iter().map(|f| num_parms(f)).min().unwrap_or(3).min(3);
+
+        let empty = Ty::of(Kind::None);
+        let left_ty = left.as_ref().map(|t| &t.ty).unwrap_or(&empty);
+        let right_ty = right.as_ref().map(|t| &t.ty).unwrap_or(&empty);
+        let mut best: Option<Arc<FunctionDecl>> = None;
+        let mut best_match = 0;
+        let mut matches = 0;
+        let (mut any_left, mut any_right) = (false, false);
+        for link in &links {
+            let parms: Vec<&Arc<usagi_pkg::Decl>> = link
+                .parameters
+                .iter()
+                .filter(|d| d.flags & CPF_PARM != 0 && d.flags & CPF_RETURN_PARM == 0)
+                .collect();
+            let mut index = 0;
+            let mut this_match = 0;
+            if num_parms_of(link) == 3 || !is_pre {
+                let cost = self.env.ty_of(parms[index])?.cost(left_ty, self.env);
+                index += 1;
+                this_match = cost;
+                any_left |= cost != NO_CONVERSION;
+            }
+            if num_parms_of(link) == 3 || is_pre {
+                let cost = self.env.ty_of(parms[index])?.cost(right_ty, self.env);
+                this_match = this_match.max(cost);
+                any_right |= cost != NO_CONVERSION;
+            }
+            if (best.is_none() || this_match < best_match) && num_parms_of(link) == num_parms {
+                best = Some(Arc::clone(link));
+                best_match = this_match;
+                matches = 1;
+            } else if this_match == best_match {
+                matches += 1;
+            }
+        }
+        let Some(best) = best.filter(|_| best_match != NO_CONVERSION) else {
+            if any_left && !any_right {
+                bail!("Right type is incompatible with '{symbol}'");
+            } else if any_right && !any_left {
+                bail!("Left type is incompatible with '{symbol}'");
+            }
+            bail!("Types are incompatible with '{symbol}'");
+        };
+        if matches > 1 {
+            bail!(
+                "Operator '{symbol}': Can't resolve overload ({matches} matches of quality {best_match})"
+            );
+        }
+        let parms: Vec<&Arc<usagi_pkg::Decl>> = best
+            .parameters
+            .iter()
+            .filter(|d| d.flags & CPF_PARM != 0 && d.flags & CPF_RETURN_PARM == 0)
+            .collect();
+        let ret = best
+            .return_value()
+            .cloned()
+            .expect("an operator has a return value");
+        let mut args: Frag = Vec::new();
+        let mut parm_index = 0;
+        if let Some(left) = left {
+            let parm = self.env.ty_of(parms[parm_index])?;
+            parm_index += 1;
+            if parm.flags & CPF_OUT_PARM != 0 {
+                self.got_affector = true;
+            }
+            let frag = if left.ty.kind != parm.kind {
+                let cast = parm.cast_token(&left.ty, self.env);
+                node(1, vec![left.frag], |mut s| Expr::PrimitiveCast {
+                    cast,
+                    expr: Box::new(s.remove(0)),
+                })
+            } else {
+                left.frag
+            };
+            args.extend(frag);
+        }
+        if let Some(right) = right {
+            let parm = self.env.ty_of(parms[parm_index])?;
+            if parm.flags & CPF_OUT_PARM != 0 {
+                self.got_affector = true;
+            }
+            let mut frag = if right.ty.kind != parm.kind {
+                let cast = parm.cast_token(&right.ty, self.env);
+                node(1, vec![right.frag], |mut s| Expr::PrimitiveCast {
+                    cast,
+                    expr: Box::new(s.remove(0)),
+                })
+            } else {
+                right.frag
+            };
+            if parm.flags & CPF_SKIP_PARM != 0 {
+                let size = self.size_of(&mut frag);
+                let size = u16::try_from(size + 1).expect("an expression smaller than 64 KiB");
+                frag = node(1, vec![frag], |mut s| Expr::Skip {
+                    size,
+                    expr: Box::new(s.remove(0)),
+                });
+            }
+            args.extend(frag);
+        }
+        let expr = self.function_call(&best, true, args);
+        let ty = self.env.ty_of(&ret)?.without_out();
+        Ok(Typed {
+            frag: vec![expr],
+            ty,
+            konst: None,
+        })
+    }
+}
+
+/// `UFunction::NumParms`: the parameters and the return value.
+fn num_parms_of(function: &FunctionDecl) -> usize {
+    function
+        .parameters
+        .iter()
+        .filter(|d| d.flags & CPF_PARM != 0)
+        .count()
+}
+
+fn num_parms(function: &FunctionDecl) -> usize {
+    num_parms_of(function)
+}
+
+/// A variable's token: an l-value of its type.
+fn variable_token(variable: Expr, mut ty: Ty) -> Typed {
+    let mut frag = Vec::new();
+    if ty.kind == Kind::Bool {
+        frag.push(Expr::BoolVariable);
+    }
+    frag.push(variable);
+    ty.flags |= CPF_OUT_PARM;
+    Typed {
+        frag,
+        ty,
+        konst: None,
+    }
+}
+
+/// An expression with `slots` operands, made of the tokens of its operands
+/// in order: the first `slots` tokens are the operands, as `SerializeExpr`
+/// reads them, and any that follow (the variable after a bool variable's
+/// token) come after the expression.
+fn node(slots: usize, operands: Vec<Frag>, make: impl FnOnce(Vec<Expr>) -> Expr) -> Frag {
+    let mut tokens: Vec<Expr> = operands.into_iter().flatten().collect();
+    let rest = tokens.split_off(slots);
+    let mut frag = vec![make(tokens)];
+    frag.extend(rest);
+    frag
+}
+
+fn statement_name(statement: &CodeStatement) -> &'static str {
+    match statement {
+        CodeStatement::Empty => "an empty statement",
+        CodeStatement::Expression(_) => "an expression",
+        CodeStatement::Return(_) => "return",
+        CodeStatement::Break => "break",
+        CodeStatement::Continue => "continue",
+        CodeStatement::Goto { .. } => "goto",
+        CodeStatement::JumpLabel(_) => "a label",
+        CodeStatement::ForEach(_) => "foreach",
+        CodeStatement::For(_) => "for",
+        CodeStatement::Switch(_) => "switch",
+        CodeStatement::Conditional(_) => "if",
+        CodeStatement::While(_) => "while",
+        CodeStatement::DoUntil(_) => "do",
+        CodeStatement::CompilerDirective(_) => "a compiler directive",
+        CodeStatement::ConstDeclaration(_) => "const",
+    }
+}
+
+fn expression_name(e: &Expression) -> &'static str {
+    match e {
+        Expression::Identifier(_) => "an identifier",
+        Expression::Literal(_) => "a literal",
+        Expression::New { .. } => "new",
+        Expression::MonadicPreExpression { .. } => "a prefix operator",
+        Expression::MonadicPostExpression { .. } => "a postfix operator",
+        Expression::DyadicExpression { .. } => "a binary operator",
+        Expression::Call { .. } => "a call",
+        Expression::GlobalCall { .. } => "a global call",
+        Expression::ArrayAccess { .. } => "an array element",
+        Expression::DefaultAccess { .. } => "default.",
+        Expression::StaticAccess { .. } => "static.",
+        Expression::MemberAccess { .. } => "a member",
+        Expression::Cast { .. } => "a cast",
+        Expression::ParentheticalExpression(_) => "parentheses",
+    }
+}
+
+#[allow(dead_code)]
+fn unused(_: &Identifier, _: &MonadicVerb) {}

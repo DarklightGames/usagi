@@ -2075,6 +2075,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "usagi-compiler"
+version = "0.6.0"
+dependencies = [
+ "usagi-core",
+ "usagi-pkg",
+ "usagi-runtime",
+]
+
+[[package]]
 name = "usagi-core"
 version = "0.6.0"
 dependencies = [

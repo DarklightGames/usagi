@@ -1,0 +1,19 @@
+[package]
+name = "usagi-compiler"
+description = "An UnrealScript compiler: function bodies to UCC's bytecode"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+name = "usagi_compiler"
+
+[dependencies]
+usagi-core = { path = "../usagi-core", version = "0.6.0" }
+usagi-pkg = { path = "../usagi-pkg", version = "0.6.0" }
+
+[dev-dependencies]
+usagi-runtime = { path = "../usagi-runtime", version = "0.6.0" }

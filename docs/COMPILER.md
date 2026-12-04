@@ -188,3 +188,42 @@ recompiled only as far as its script.
 5. States and state code.
 6. Replacing UCC in `usagi build`, behind a flag, then by default.
 7. Extended syntax, once plain UnrealScript compiles as UCC compiles it.
+
+## Progress
+
+`crates/usagi-compiler` compiles function bodies (step 4 of the order
+above): `compile_function(env, linker, class, function, declaration)` turns
+a function's syntax tree into the `Expr`s UCC writes for it, ending with
+`EX_EndOfScript`. It follows `CompileExpr`, `CompileFieldExpr` and
+`CompileCommand`; each expression is the list of tokens UCC would write
+(`Frag`), and what UCC does by going back and wrapping code (an operator
+around its left operand, a cast, a context) is building a new one. A bool
+variable is two tokens, `EX_BoolVariable` and the variable, so an operand
+may be two expressions, and the second goes where `SerializeExpr` would
+read it (see `node` in `compile.rs`).
+
+Declarations come from compiled packages, not source, for now: the class's
+and its superclasses' variables and functions (`Packages::find_declaration`,
+`own_functions`), and a function's parameters and locals (`FunctionDecl`).
+Reading the declarations from source is the next stage (class and struct
+layouts). Objects and names are looked up by path through a `Linker`: the
+oracle test links to the package UCC wrote, so the code can be compared as
+it is, and a package being written will add what it hasn't got.
+
+`tests/oracle.rs` (ignored; `USAGI_ORACLE_MOD`, `USAGI_ORACLE_SOURCE` and
+`USAGI_ORACLE_PACKAGES`) compiles every function of a mod package's source
+and compares it with the compiled package's, listing what differs and what
+isn't compiled yet, by frequency.
+
+Compiled so far, identical to UCC's: constants, `self`, enum tags (given
+the type they're compared with or assigned to), variables (local, member,
+of another object), calls (final, virtual, native, `super`, through a
+context, `Spawn`'s return class), operators with UCC's overload choice
+(`ConversionCost`, implicit casts, `skip` parameters), assignments,
+`return` and `if`/`else if`/`else`.
+
+Not yet: dynamic and primitive casts, constants (`const`), enums and
+structs as names, struct members, arrays and `.Length`, `default.` and
+`static.`, `for`, `while`, `do`, `foreach`, `switch`, `goto` and labels,
+`assert`, states, `new`, delegates, vector and rotator constants, native
+classes as object types, `EX_DebugInfo` and line numbers.

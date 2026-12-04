@@ -1,0 +1,42 @@
+//! An UnrealScript compiler, ported from UCC (`Editor/Src/UnScrCom.cpp`):
+//! see `docs/COMPILER.md`.
+//!
+//! So far it compiles function bodies: [`compile_function`] turns the
+//! syntax tree of a function into the [`Expr`](usagi_pkg::script::Expr)s UCC
+//! writes for it, against the declarations of compiled packages. Objects and
+//! names the code refers to are looked up by path through a [`Linker`], so
+//! the same code can be linked into a package being written or checked
+//! against one UCC wrote.
+
+mod compile;
+mod env;
+mod link;
+mod types;
+
+pub use compile::compile_function;
+pub use env::Env;
+pub use link::Linker;
+pub use types::{Cls, Kind, Ty};
+
+/// Why code couldn't be compiled: the message UCC would give, or the
+/// reason usagi can't compile it yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompileError(pub String);
+
+impl std::fmt::Display for CompileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for CompileError {}
+
+pub type Result<T> = std::result::Result<T, CompileError>;
+
+/// An error, from a format string.
+macro_rules! bail {
+    ($($arg:tt)*) => {
+        return Err($crate::CompileError(format!($($arg)*)))
+    };
+}
+pub(crate) use bail;
