@@ -14,11 +14,11 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use usagi_core::ast::{Program, ProgramStatement, Type};
-use usagi_pkg::archive::{FString, NameRef, Saver, Serialize};
+use usagi_pkg::archive::{FString, NameRef, SaveHooks, Saver, Serialize};
 use usagi_pkg::script::Expr;
 use usagi_pkg::{
     Class, Const, Enum, Field as PkgField, Guid, ObjectFlags, ObjectRef, Package, PackageEditor,
-    Packages, PropertyDecl, PropertyKind, Scope, State, Struct, TextBuffer, write_properties,
+    Packages, PropertyDecl, PropertyKind, Reorder, Scope, State, Struct, TextBuffer,
 };
 
 use crate::declare::{
@@ -196,6 +196,17 @@ pub struct Builder<'a> {
     paths: HashMap<String, ObjectRef>,
     /// Whether what's in the editor is what `packages` has for the package.
     synced: bool,
+    /// What UCC was doing when each export was made: the pass (0 for the
+    /// classes, 1 for what they declare, 2 for the code) and the class.
+    context: (u8, String),
+    made: Vec<(u8, String)>,
+    /// The classes' order in the files.
+    file_order: HashMap<String, usize>,
+    /// The classes' order in UCC's hierarchical passes.
+    dfs_order: HashMap<String, usize>,
+    /// What the exports' data does with the references it writes: counts
+    /// them, or maps them to another order of the tables.
+    hooks: Hooks,
     /// Whether something a type can name was added since the last write.
     types_dirty: bool,
     /// Whether a class that can't be built is left out (and said so on
@@ -240,6 +251,11 @@ impl<'a> Builder<'a> {
             editor,
             paths: HashMap::new(),
             synced: false,
+            context: (0, String::new()),
+            made: Vec::new(),
+            file_order: HashMap::new(),
+            dfs_order: HashMap::new(),
+            hooks: Arc::new(Mutex::new(None)),
             types_dirty: true,
             lenient: false,
             visible,
@@ -267,6 +283,12 @@ impl<'a> Builder<'a> {
     pub fn build(mut self, sources: &'a [Source]) -> Result<PackageEditor> {
         // The classes are all there before what they declare is, as UCC's
         // objects are, so that a class can name any other.
+        for (i, source) in sources.iter().enumerate() {
+            if let Some(name) = class_name_of(source) {
+                self.file_order.insert(name.to_lowercase(), i);
+            }
+        }
+        self.dfs_order = self.class_dfs(sources);
         let mut stubs = Vec::new();
         let mut pending: Vec<&'a Source> = sources.iter().collect();
         while !pending.is_empty() {
@@ -299,7 +321,19 @@ impl<'a> Builder<'a> {
                 self.sources.insert(name.to_lowercase(), *source);
             }
         }
-        for (source, _) in &stubs {
+        // Each class after the one it extends, then its subclasses, as UCC
+        // parses them.
+        let mut in_order: Vec<(usize, &'a Source)> = stubs
+            .iter()
+            .map(|(source, _)| {
+                let rank = class_name_of(source)
+                    .and_then(|n| self.dfs_order.get(&n.to_lowercase()).copied())
+                    .unwrap_or(usize::MAX);
+                (rank, *source)
+            })
+            .collect();
+        in_order.sort_by_key(|(rank, _)| *rank);
+        for (_, source) in &in_order {
             let Some(name) = class_name_of(source) else {
                 continue;
             };
@@ -316,9 +350,20 @@ impl<'a> Builder<'a> {
             }
         }
         // The second pass: the code, each class after the other.
-        let work = std::mem::take(&mut self.work);
+        let mut work = std::mem::take(&mut self.work);
+        work.sort_by_key(|class| {
+            class_name_of(class.source)
+                .and_then(|n| self.dfs_order.get(&n.to_lowercase()).copied())
+                .unwrap_or(usize::MAX)
+        });
         for mut class in work {
             let object = class.object;
+            self.context = (
+                2,
+                class_name_of(class.source)
+                    .unwrap_or_default()
+                    .to_lowercase(),
+            );
             if let Err(e) = self.second_pass(&mut class) {
                 let path = self.editor_path(object);
                 if !self.lenient {
@@ -328,6 +373,7 @@ impl<'a> Builder<'a> {
                 self.synced = false;
             }
         }
+        self.sort_tables()?;
         Ok(self.editor)
     }
 
@@ -345,6 +391,148 @@ impl<'a> Builder<'a> {
         } else {
             Ok(self.env_stale())
         }
+    }
+
+    /// The order UCC parses and compiles this package's classes in: from
+    /// `Object` down, each class and then its subclasses, in the order the
+    /// class objects were made (the other packages' classes, as they were
+    /// loaded; then this package's, in its files' order).
+    fn class_dfs(&self, sources: &[Source]) -> HashMap<String, usize> {
+        let mut children: HashMap<String, Vec<String>> = HashMap::new();
+        let mut mine: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut packages: Vec<String> = self.visible.clone();
+        packages.retain(|p| !p.eq_ignore_ascii_case(&self.name));
+        for package in &packages {
+            let Some(loaded) = self.packages.get(package) else {
+                continue;
+            };
+            for (i, export) in loaded.exports().iter().enumerate() {
+                if export.class != ObjectRef::Null {
+                    continue;
+                }
+                let name = loaded.name(export.object_name).to_lowercase();
+                let parent = loaded
+                    .full_path(export.super_struct)
+                    .and_then(|p| p.rsplit('.').next().map(str::to_lowercase));
+                let _ = i;
+                if let Some(parent) = parent {
+                    children.entry(parent).or_default().push(name);
+                }
+            }
+        }
+        for source in sources {
+            let (Some(name), parent) = (class_name_of(source), parent_name(source)) else {
+                continue;
+            };
+            mine.insert(name.to_lowercase());
+            if let Some(parent) = parent {
+                children
+                    .entry(parent.to_lowercase())
+                    .or_default()
+                    .push(name.to_lowercase());
+            }
+        }
+        let mut order = HashMap::new();
+        let mut stack = vec!["object".to_string()];
+        let mut visited = std::collections::HashSet::new();
+        while let Some(class) = stack.pop() {
+            if !visited.insert(class.clone()) {
+                continue;
+            }
+            if mine.contains(&class) {
+                let at = order.len();
+                order.insert(class.clone(), at);
+            }
+            if let Some(kids) = children.get(&class) {
+                for kid in kids.iter().rev() {
+                    stack.push(kid.clone());
+                }
+            }
+        }
+        // Whatever the tree didn't reach comes last, in the files' order.
+        for source in sources {
+            if let Some(name) = class_name_of(source) {
+                let at = order.len();
+                order.entry(name.to_lowercase()).or_insert(at);
+            }
+        }
+        order
+    }
+
+    /// The exports in the order UCC made them (and so iterates them): the
+    /// classes in their files' order, then what each declares, class by
+    /// class, then what the code adds, class by class.
+    fn creation_order(&self) -> Vec<usize> {
+        let rank = |(phase, class): &(u8, String)| -> usize {
+            let table = if *phase == 0 {
+                &self.file_order
+            } else {
+                &self.dfs_order
+            };
+            table.get(class).copied().unwrap_or(usize::MAX)
+        };
+        let mut order: Vec<usize> = (0..self.made.len()).collect();
+        order.sort_by_key(|&i| (self.made[i].0, rank(&self.made[i]), i));
+        order
+    }
+
+    /// Puts the tables in the order `UObject::SavePackage` leaves them: by
+    /// how many times each name, import and export is used by what the
+    /// exports hold (the more first), starting from the order they were
+    /// made in and sorted by the C runtime's `qsort`.
+    fn sort_tables(&mut self) -> Result<()> {
+        let counter = Arc::new(Counter::new(&self.editor));
+        *self.hooks.lock().expect("the hooks") = Some(counter.clone());
+        self.editor
+            .to_bytes(&self.packages)
+            .map_err(|e| crate::CompileError(format!("can't write {}: {e}", self.name)))?;
+        // `Ar << Class` for every export, as the tagging does.
+        let core_class = self.editor.imports().iter().position(|import| {
+            self.editor.names()[import.object_name]
+                .name
+                .eq_ignore_ascii_case("Class")
+                && matches!(import.outer, ObjectRef::Import(p)
+                    if self.editor.names()[self.editor.imports()[p].object_name]
+                        .name
+                        .eq_ignore_ascii_case("Core"))
+        });
+        for export in self.editor.exports() {
+            match (export.class, core_class) {
+                (ObjectRef::Null, Some(class)) => counter.object(ObjectRef::Import(class)),
+                (class, _) => counter.object(class),
+            };
+        }
+        let (exports, imports, names) = counter.counts();
+        if std::env::var("USAGI_BUILD_TRACE").is_ok_and(|v| v == "counts") {
+            for (i, count) in exports.iter().enumerate() {
+                eprintln!(
+                    "COUNT export {i} {count} {} {} {}",
+                    self.made[i].0,
+                    self.made[i].1,
+                    self.editor_path(ObjectRef::Export(i))
+                );
+            }
+            for (i, count) in names.iter().enumerate() {
+                eprintln!("COUNT name {i} {count} {}", self.editor.names()[i].name);
+            }
+        }
+        let created = self.creation_order();
+        let sorted = |counts: &[u32], first: Vec<usize>| -> Vec<usize> {
+            let mut order = first;
+            crate::qsort::qsort(&mut order, |&a, &b| counts[b] as i32 - counts[a] as i32);
+            order
+        };
+        let reorder = Reorder::new(
+            sorted(&names, (0..names.len()).collect()),
+            sorted(&imports, (0..imports.len()).collect()),
+            sorted(&exports, created),
+        );
+        self.editor
+            .reorder(&reorder)
+            .map_err(|e| crate::CompileError(e.to_string()))?;
+        *self.hooks.lock().expect("the hooks") = Some(Arc::new(Remap(reorder)));
+        self.synced = false;
+        Ok(())
     }
 
     #[track_caller]
@@ -395,14 +583,14 @@ impl<'a> Builder<'a> {
         name: &str,
         flags: u32,
         record: T,
-        tail: Vec<u8>,
+        defaults: bool,
     ) -> Result<(ObjectRef, Slot<T>)> {
         // A class's record starts its data: its defaults follow it, as
-        // `tail`. Everything else has its (empty) tagged properties first.
+        // empty default properties. Everything else has its (empty) tagged properties first.
         let none = if class == ObjectRef::Null {
-            Vec::new()
+            None
         } else {
-            self.none()?
+            Some(NameRef(self.editor.name("None") as i32))
         };
         let (version, licensee) = (
             self.editor.summary.version(),
@@ -410,16 +598,32 @@ impl<'a> Builder<'a> {
         );
         let slot = Slot(Arc::new(Mutex::new(record)));
         let kept = slot.clone();
+        let hooks = Arc::clone(&self.hooks);
+        let none_index = self.editor.name("None") as i32;
         let object = self
             .editor
             .add(class, outer, name, ObjectFlags(flags), move |offset| {
-                let mut saver = Saver::new(version, licensee).at(offset + none.len());
+                let hooks = hooks.lock().expect("the hooks").clone();
+                let hooks_again = hooks.clone();
+                let mut head = Saver::new(version, licensee).hooked(hooks.clone());
+                if let Some(none) = none {
+                    none.clone().serialize(&mut head)?;
+                }
+                let head = head.into_bytes();
+                let mut saver = Saver::new(version, licensee)
+                    .at(offset + head.len())
+                    .hooked(hooks);
                 kept.with(|r| r.clone().serialize(&mut saver))?;
-                let mut data = none.clone();
+                let mut data = head;
                 data.extend(saver.into_bytes());
-                data.extend(tail.iter());
+                if defaults {
+                    let mut tail = Saver::new(version, licensee).hooked(hooks_again);
+                    NameRef(none_index).serialize(&mut tail)?;
+                    data.extend(tail.into_bytes());
+                }
                 Ok(data)
             });
+        self.made.push(self.context.clone());
         self.synced = false;
         let path = self.editor_path(object);
         self.paths.insert(path.to_lowercase(), object);
@@ -443,12 +647,6 @@ impl<'a> Builder<'a> {
         parts.join(".")
     }
 
-    /// The tagged properties of an object with none.
-    fn none(&mut self) -> Result<Vec<u8>> {
-        write_properties(&[], &mut self.editor)
-            .map_err(|e| crate::CompileError(format!("can't write properties: {e}")))
-    }
-
     /// Adds a field with `Linked` and tracks how to set its next.
     fn add_field<T: Serialize + Linked + Clone + Send + 'static>(
         &mut self,
@@ -458,7 +656,7 @@ impl<'a> Builder<'a> {
         flags: u32,
         record: T,
     ) -> Result<(Added, Slot<T>)> {
-        let (object, slot) = self.add(class, outer, name, flags, record, Vec::new())?;
+        let (object, slot) = self.add(class, outer, name, flags, record, false)?;
         let setter = slot.clone();
         let replicator = slot.clone();
         let added = Added {
@@ -607,6 +805,7 @@ impl<'a> Builder<'a> {
     /// A class's objects.
     fn stub(&mut self, source: &Source) -> Result<(ObjectRef, Slot<Class>)> {
         self.sync()?;
+        self.context = (0, class_name_of(source).unwrap_or_default().to_lowercase());
         let declaration = source
             .program
             .statements
@@ -675,7 +874,6 @@ impl<'a> Builder<'a> {
         };
         let package_imports: Vec<NameRef> = imports.iter().map(|n| self.name_ref(n)).collect();
         let friendly = self.name_ref(&class_name);
-        let none = self.none()?;
         let (object, record) = self.add(
             ObjectRef::Null,
             ObjectRef::Null,
@@ -704,7 +902,7 @@ impl<'a> Builder<'a> {
                 hide_categories: Some(Vec::new()),
                 ..Class::default()
             },
-            none,
+            true,
         )?;
         self.editor
             .set_super_struct(object, super_ref)
@@ -723,7 +921,7 @@ impl<'a> Builder<'a> {
                 top: 0,
                 text: fstring(&imported.script_text),
             },
-            Vec::new(),
+            false,
         )?;
         record.with(|c| c.state.structure.script_text = text_object);
 
@@ -734,6 +932,21 @@ impl<'a> Builder<'a> {
     /// declared in the class backwards (each new one goes first), then
     /// the variables in order.
     fn declarations(
+        &mut self,
+        source: &'a Source,
+        object: ObjectRef,
+        record: &Slot<Class>,
+    ) -> Result<()> {
+        let saved = std::mem::replace(
+            &mut self.context,
+            (1, class_name_of(source).unwrap_or_default().to_lowercase()),
+        );
+        let result = self.declarations_in(source, object, record);
+        self.context = saved;
+        result
+    }
+
+    fn declarations_in(
         &mut self,
         source: &'a Source,
         object: ObjectRef,
@@ -2140,4 +2353,79 @@ fn package_exact(lower: &str, found: &str) -> bool {
 fn skip_space(text: &str, at: usize) -> usize {
     let rest = text.get(at..).unwrap_or("");
     at + (rest.len() - rest.trim_start().len())
+}
+
+/// What the exports' data does with the references it writes.
+type Hooks = Arc<Mutex<Option<Arc<dyn SaveHooks>>>>;
+
+/// Counts how often each object and name is written.
+struct Counter {
+    exports: Mutex<Vec<u32>>,
+    imports: Mutex<Vec<u32>>,
+    names: Mutex<Vec<u32>>,
+    /// Each import's outer.
+    outers: Vec<ObjectRef>,
+}
+
+impl Counter {
+    fn new(editor: &usagi_pkg::PackageEditor) -> Counter {
+        Counter {
+            exports: Mutex::new(vec![0; editor.exports().len()]),
+            imports: Mutex::new(vec![0; editor.imports().len()]),
+            names: Mutex::new(vec![0; editor.names().len()]),
+            outers: editor.imports().iter().map(|i| i.outer).collect(),
+        }
+    }
+
+    /// An object is used, and so is each package it's in if it isn't one of
+    /// the package's own (`FArchiveSaveTagImports`).
+    fn object(&self, object: ObjectRef) {
+        match object {
+            ObjectRef::Null => {}
+            ObjectRef::Export(i) => self.exports.lock().expect("counts")[i] += 1,
+            ObjectRef::Import(mut i) => {
+                let mut imports = self.imports.lock().expect("counts");
+                loop {
+                    imports[i] += 1;
+                    match self.outers[i] {
+                        ObjectRef::Import(outer) => i = outer,
+                        _ => break,
+                    }
+                }
+            }
+        }
+    }
+
+    fn counts(&self) -> (Vec<u32>, Vec<u32>, Vec<u32>) {
+        (
+            self.exports.lock().expect("counts").clone(),
+            self.imports.lock().expect("counts").clone(),
+            self.names.lock().expect("counts").clone(),
+        )
+    }
+}
+
+impl SaveHooks for Counter {
+    fn object(&self, object: ObjectRef) -> ObjectRef {
+        Counter::object(self, object);
+        object
+    }
+
+    fn name(&self, name: NameRef) -> NameRef {
+        self.names.lock().expect("counts")[name.0 as usize] += 1;
+        name
+    }
+}
+
+/// Writes references to the tables as they are after sorting.
+struct Remap(Reorder);
+
+impl SaveHooks for Remap {
+    fn object(&self, object: ObjectRef) -> ObjectRef {
+        self.0.object(object)
+    }
+
+    fn name(&self, name: NameRef) -> NameRef {
+        self.0.name(name)
+    }
 }

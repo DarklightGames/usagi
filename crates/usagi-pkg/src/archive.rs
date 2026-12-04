@@ -419,12 +419,28 @@ impl Archive for Loader<'_> {
     }
 }
 
+/// What a [`Saver`] does with the references it writes: see them (to count
+/// uses, as `FArchiveSaveTagImports` does) or write others in their place
+/// (as the engine's tables are in another order).
+pub trait SaveHooks: Send + Sync {
+    /// The object reference to write for `object`.
+    fn object(&self, object: ObjectRef) -> ObjectRef {
+        object
+    }
+
+    /// The name to write for `name`.
+    fn name(&self, name: NameRef) -> NameRef {
+        name
+    }
+}
+
 /// Writes values, as the engine saves them.
 pub struct Saver {
     bytes: Vec<u8>,
     version: u16,
     licensee_version: u16,
     file_offset: usize,
+    hooks: Option<std::sync::Arc<dyn SaveHooks>>,
 }
 
 impl Saver {
@@ -435,7 +451,13 @@ impl Saver {
             version,
             licensee_version,
             file_offset: 0,
+            hooks: None,
         }
+    }
+
+    /// The same saver, whose references go through `hooks`.
+    pub fn hooked(self, hooks: Option<std::sync::Arc<dyn SaveHooks>>) -> Self {
+        Saver { hooks, ..self }
     }
 
     /// The same saver, for data that will be at `file_offset` in the file.
@@ -517,7 +539,20 @@ impl Archive for Saver {
     }
 
     fn object(&mut self, value: &mut ObjectRef, _: &'static str) -> Result<()> {
-        self.bytes.extend(compact_index(value.raw()));
+        let written = match &self.hooks {
+            Some(hooks) => hooks.object(*value),
+            None => *value,
+        };
+        self.bytes.extend(compact_index(written.raw()));
+        Ok(())
+    }
+
+    fn name(&mut self, value: &mut NameRef, _: &'static str) -> Result<()> {
+        let written = match &self.hooks {
+            Some(hooks) => hooks.name(*value),
+            None => *value,
+        };
+        self.bytes.extend(compact_index(written.0));
         Ok(())
     }
 

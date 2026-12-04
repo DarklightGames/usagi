@@ -76,7 +76,7 @@ pub use class::{
 };
 pub use crc::str_crc;
 pub use edit::set_package_flags;
-pub use editor::PackageEditor;
+pub use editor::{PackageEditor, Reorder};
 pub use error::{Error, Result};
 pub use flags::{ObjectFlags, PackageFlags};
 pub use geometry::{

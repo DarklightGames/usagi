@@ -12,6 +12,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::archive::NameRef;
 use crate::tables::Tables;
 use crate::write_properties;
 use crate::{
@@ -26,6 +27,55 @@ const NEW_NAME_FLAGS: u32 = 0x0007_0004;
 /// The flags of a group: `RF_Public` and the three `RF_LoadFor*` flags, as
 /// the groups of Darkest Hour's texture packages have.
 const GROUP_FLAGS: ObjectFlags = ObjectFlags(0x0007_0004);
+
+/// A new order for a package's tables: for each table, the old index of
+/// each entry in its new place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reorder {
+    pub names: Vec<usize>,
+    pub imports: Vec<usize>,
+    pub exports: Vec<usize>,
+    new_name: Vec<usize>,
+    new_import: Vec<usize>,
+    new_export: Vec<usize>,
+}
+
+impl Reorder {
+    /// The orders: `names[i]` is the old index of new name `i`, and so on.
+    pub fn new(names: Vec<usize>, imports: Vec<usize>, exports: Vec<usize>) -> Reorder {
+        let inverse = |order: &[usize]| {
+            let mut inverse = vec![0; order.len()];
+            for (new, &old) in order.iter().enumerate() {
+                if let Some(slot) = inverse.get_mut(old) {
+                    *slot = new;
+                }
+            }
+            inverse
+        };
+        Reorder {
+            new_name: inverse(&names),
+            new_import: inverse(&imports),
+            new_export: inverse(&exports),
+            names,
+            imports,
+            exports,
+        }
+    }
+
+    /// Where an object that was `old` is now.
+    pub fn object(&self, old: ObjectRef) -> ObjectRef {
+        match old {
+            ObjectRef::Null => ObjectRef::Null,
+            ObjectRef::Export(i) => ObjectRef::Export(self.new_export[i]),
+            ObjectRef::Import(i) => ObjectRef::Import(self.new_import[i]),
+        }
+    }
+
+    /// Where a name that was `old` is now.
+    pub fn name(&self, old: NameRef) -> NameRef {
+        NameRef(self.new_name[old.0 as usize] as i32)
+    }
+}
 
 /// Makes the data of a new export, given the file offset it's saved at.
 type MakeData = Box<dyn Fn(usize) -> Result<Vec<u8>> + Send + Sync>;
@@ -472,6 +522,79 @@ impl PackageEditor {
         out.extend_from_slice(&imports);
         out.extend_from_slice(&exports);
         Ok(out)
+    }
+
+    /// Puts the tables in another order: `names[i]`, `imports[i]` and
+    /// `exports[i]` are the old indices of the new entry `i`, each a
+    /// permutation. The tables' own references are changed to match; what the
+    /// exports' data refers to isn't, which is for the data to do when it's
+    /// made (see [`SaveHooks`](crate::archive::SaveHooks)) with
+    /// [`Reorder::object`] and [`Reorder::name`].
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unwritable`] if an order isn't a permutation, or an export's
+    /// data is the original package's, which can't be changed that way.
+    pub fn reorder(&mut self, order: &Reorder) -> Result<()> {
+        let (names, imports, exports) = (&order.names, &order.imports, &order.exports);
+        let permutation = |new_to_old: &[usize], len: usize| {
+            let mut seen = vec![false; len];
+            new_to_old.len() == len
+                && new_to_old
+                    .iter()
+                    .all(|&i| i < len && !std::mem::replace(&mut seen[i], true))
+        };
+        if !permutation(names, self.tables.names.len())
+            || !permutation(imports, self.tables.imports.len())
+            || !permutation(exports, self.tables.exports.len())
+        {
+            return Err(Error::Unwritable(
+                "a table order isn't a permutation".into(),
+            ));
+        }
+        if self.data.iter().any(|d| matches!(d, Data::Original(_))) {
+            return Err(Error::Unwritable(
+                "data of the original package can't be moved to another order".into(),
+            ));
+        }
+        let name = |old: usize| order.name(NameRef(old as i32)).0 as usize;
+        let object = |old: ObjectRef| order.object(old);
+        let old = self.tables.clone();
+        self.tables.names = names.iter().map(|&i| old.names[i].clone()).collect();
+        self.tables.imports = imports
+            .iter()
+            .map(|&i| {
+                let import = &old.imports[i];
+                Import {
+                    class_package: name(import.class_package),
+                    class_name: name(import.class_name),
+                    outer: object(import.outer),
+                    object_name: name(import.object_name),
+                }
+            })
+            .collect();
+        self.tables.exports = exports
+            .iter()
+            .map(|&i| {
+                let export = &old.exports[i];
+                Export {
+                    class: object(export.class),
+                    super_struct: object(export.super_struct),
+                    outer: object(export.outer),
+                    object_name: name(export.object_name),
+                    ..export.clone()
+                }
+            })
+            .collect();
+        let mut data: Vec<Option<Data>> = std::mem::take(&mut self.data)
+            .into_iter()
+            .map(Some)
+            .collect();
+        self.data = exports
+            .iter()
+            .map(|&i| data[i].take().expect("a permutation"))
+            .collect();
+        Ok(())
     }
 
     /// Writes the package to `path`, compressed if its extension is `.uz2`

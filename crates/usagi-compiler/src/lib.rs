@@ -14,6 +14,7 @@ mod declare;
 mod env;
 mod import;
 mod link;
+mod qsort;
 mod types;
 
 pub use build::{Builder, Source};

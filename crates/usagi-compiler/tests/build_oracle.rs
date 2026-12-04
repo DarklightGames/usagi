@@ -192,6 +192,7 @@ fn built_package_is_the_same_as_uccs() {
             support::describe::chain(&compiled, &class).join(" ")
         );
     }
+    report_order(&ours, &compiled);
     let ours = objects(&ours);
     // Only what the source makes: no defaults yet, so objects UCC makes
     // beyond declarations (and the code in them) are left out.
@@ -267,5 +268,55 @@ fn built_package_is_the_same_as_uccs() {
     );
     for (kind, n) in kinds {
         println!("  {n:5} {kind}");
+    }
+}
+
+/// How much of the tables' order is UCC's: names, imports and exports, each
+/// compared by path among the entries both packages have.
+fn report_order(ours: &Package, theirs: &Package) {
+    let export_paths = |p: &Package| -> Vec<String> {
+        (0..p.exports().len())
+            .filter_map(|i| p.full_path(ObjectRef::Export(i)))
+            .map(|s| s.to_lowercase())
+            .collect()
+    };
+    let import_paths = |p: &Package| -> Vec<String> {
+        (0..p.imports().len())
+            .filter_map(|i| p.full_path(ObjectRef::Import(i)))
+            .map(|s| s.to_lowercase())
+            .collect()
+    };
+    let name_list =
+        |p: &Package| -> Vec<String> { p.names().iter().map(|n| n.name.to_lowercase()).collect() };
+    if std::env::var("USAGI_BUILD_TRACE").is_ok_and(|v| v == "counts") {
+        for path in export_paths(theirs) {
+            println!("THEIRS export {path}");
+        }
+        for name in name_list(theirs) {
+            println!("THEIRS name {name}");
+        }
+    }
+    for (what, a, b) in [
+        ("names", name_list(ours), name_list(theirs)),
+        ("imports", import_paths(ours), import_paths(theirs)),
+        ("exports", export_paths(ours), export_paths(theirs)),
+    ] {
+        let in_both = |list: &Vec<String>, other: &Vec<String>| -> Vec<String> {
+            let set: std::collections::HashSet<&String> = other.iter().collect();
+            list.iter().filter(|x| set.contains(x)).cloned().collect()
+        };
+        let (a, b) = (in_both(&a, &b), in_both(&b, &a));
+        let at_place = a.iter().zip(&b).filter(|(x, y)| x == y).count();
+        let first = a.iter().zip(&b).position(|(x, y)| x != y);
+        println!(
+            "order {what}: {at_place} of {} in the same place; first difference at {:?}",
+            a.len(),
+            first
+        );
+        if let Some(i) = first {
+            for k in i..(i + 6).min(a.len()) {
+                println!("   {k}: ours {} / theirs {}", a[k], b[k]);
+            }
+        }
     }
 }

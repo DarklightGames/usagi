@@ -383,6 +383,21 @@ What whole-package parity needs, from reading `UObject::SavePackage`
   counting uses as the save does, reproducing the creation order, and
   using the same sort; the first goal is a package that holds the same
   objects with the same data, compared by path, and the order comes last.
+- The builder sorts the tables as `SavePackage` does (`sort_tables`): it
+  counts how often the exports' data writes each object and name (every
+  reference once; an import's packages once more each time it's named; each
+  export's class once, `Core.Class` for a class), and sorts each table by
+  that count, most first, with the C runtime's `qsort` (`qsort.rs`) from the
+  order the entries were made in. On `DH_LevelActors` the counts are right:
+  UCC's export order is non-increasing in them but for one entry (a name or
+  two more are used by default properties, which aren't built yet). What
+  isn't reproduced is the order of entries with equal counts, which is the
+  order of the objects in the engine's global object array (and of names in
+  its name table): it comes from the packages UCC had loaded, objects it made
+  and freed, and the order of the class files, so it isn't known from the
+  source. The builder assumes the classes are made in file order and
+  parsed and compiled from `Object` down, each class before its subclasses
+  (`class_dfs`), and ties come out in a different order from UCC's.
 - A class's variables are sorted by type when it may be (`CanSortProperties`,
   `CompareTypes`), so their order in the package isn't their order in the
   source.
