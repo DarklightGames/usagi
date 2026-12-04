@@ -135,7 +135,8 @@ impl Env {
             },
             Type::Array(inner) | Type::FixedArray(inner, _) => self.ty_of_type(inner)?,
             Type::Struct(name, None) => bail!("can't find struct '{name}'"),
-            Type::Delegate | Type::Map | Type::Unknown => {
+            Type::Delegate => Ty::of(Kind::Delegate),
+            Type::Map | Type::Unknown => {
                 bail!("can't compile with a {ty:?} yet")
             }
         })

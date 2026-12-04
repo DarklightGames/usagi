@@ -28,6 +28,7 @@ use crate::{Result, bail};
 /// (`Core/Inc/UnStack.h`).
 const FUNC_FINAL: u32 = 0x0000_0001;
 const FUNC_ITERATOR: u32 = 0x0000_0004;
+const FUNC_DELEGATE: u32 = 0x0010_0000;
 const FUNC_PRE_OPERATOR: u32 = 0x0000_0010;
 const FUNC_NATIVE: u32 = 0x0000_0400;
 const FUNC_STATIC: u32 = 0x0000_2000;
@@ -743,7 +744,9 @@ impl Compiler<'_> {
             }
             Expression::Identifier(name) => self.identifier(&name.string, required, hint),
             Expression::Call { operand, arguments } => self.call(operand, arguments),
-            Expression::MemberAccess { operand, target } => self.member(operand, &target.string),
+            Expression::MemberAccess { operand, target } => {
+                self.member(operand, &target.string, required)
+            }
             Expression::ArrayAccess { operand, argument } => self.array_element(operand, argument),
             Expression::DefaultAccess { operand, target } => {
                 self.default_access(operand.as_deref(), &target.string)
@@ -1205,12 +1208,37 @@ impl Compiler<'_> {
             return Ok(variable_token(variable, ty));
         }
         let class = self.class.clone();
-        self.field(&class, name, true)
+        self.field(&class, name, true, required)
+    }
+
+    /// The property that holds a delegate (`__Name__Delegate`).
+    fn delegate_property(
+        &self,
+        class: &Scope,
+        function: &FunctionDecl,
+    ) -> Result<(Scope, Arc<usagi_pkg::Decl>)> {
+        let name = format!("__{}__Delegate", function.friendly_name);
+        // In the class that declares the function, which may be another's.
+        let path = self.env.path(&function.scope);
+        let owner = path
+            .rsplit_once('.')
+            .and_then(|(owner, _)| self.env.class(owner).ok());
+        let class = owner.as_ref().unwrap_or(class);
+        match self.env.packages.find_declaration(class, &name) {
+            Some(found) => Ok(found),
+            None => bail!("Can't find the delegate property '{name}'"),
+        }
     }
 
     /// A variable or constant of `class` or its superclasses
     /// (`CompileFieldExpr`).
-    fn field(&mut self, class: &Scope, name: &str, concrete: bool) -> Result<Typed> {
+    fn field(
+        &mut self,
+        class: &Scope,
+        name: &str,
+        concrete: bool,
+        required: &Ty,
+    ) -> Result<Typed> {
         let _ = concrete;
         match self.env.find_field(class, name)? {
             Some(Field::Property(declared_in, decl)) => {
@@ -1221,9 +1249,26 @@ impl Compiler<'_> {
             }
             Some(Field::Const(text)) => {
                 let konst = parse_const(&text)?;
-                self.constant(konst, &Ty::of(Kind::None))
+                self.constant(konst, required)
             }
-            Some(Field::Function(_)) => bail!("not yet compiled: '{name}' as a delegate"),
+            // A delegate's function without a call is its property.
+            Some(Field::Function(function)) if function.flags & FUNC_DELEGATE != 0 => {
+                let (declared_in, decl) = self.delegate_property(class, &function)?;
+                let ty = self.env.ty_of(&decl)?;
+                let path = format!("{}.{}", self.env.path(&declared_in), decl.name);
+                let variable = Expr::InstanceVariable(self.object(&path));
+                Ok(variable_token(variable, ty))
+            }
+            // A function where a delegate is wanted: its name.
+            Some(Field::Function(function)) if required.kind == Kind::Delegate => {
+                let name = self.linker.name(&function.friendly_name);
+                Ok(Typed {
+                    frag: vec![Expr::DelegateProperty(name)],
+                    ty: Ty::of(Kind::Delegate),
+                    konst: None,
+                })
+            }
+            Some(Field::Function(_)) => bail!("'{name}' is a function, not a value"),
             Some(Field::Enum(_)) | Some(Field::Struct(_)) => {
                 bail!("'{name}' is a type, not a value")
             }
@@ -1237,7 +1282,12 @@ impl Compiler<'_> {
 
     /// `operand.name`: a tag of an enum, a dynamic array's length, a
     /// member of a struct, or a member of an object.
-    fn member(&mut self, operand: &AstNode<Expression>, name: &str) -> Result<Typed> {
+    fn member(
+        &mut self,
+        operand: &AstNode<Expression>,
+        name: &str,
+        required: &Ty,
+    ) -> Result<Typed> {
         // `Enum.Tag`.
         if let Expression::Identifier(owner) = &operand.data {
             if self.is_enum_name(&owner.string)? {
@@ -1264,7 +1314,7 @@ impl Compiler<'_> {
             return self.struct_member(object, name);
         }
         let class = self.context_class(&object.ty)?;
-        let member = self.field(&class, name, true)?;
+        let member = self.field(&class, name, true, required)?;
         self.context(object, member, false)
     }
 
@@ -1806,9 +1856,21 @@ impl Compiler<'_> {
             }
             None => Ty::of(Kind::None),
         };
-        let expr = self.function_call(function, force_final, compiled);
         // After the arguments, which may call others.
         self.last_call_iterates = function.flags & FUNC_ITERATOR != 0;
+        if function.flags & FUNC_DELEGATE != 0 && !force_final {
+            // Written flat: the call, its arguments, and their end.
+            let (declared_in, decl) = self.delegate_property(&self.class.clone(), function)?;
+            let path = format!("{}.{}", self.env.path(&declared_in), decl.name);
+            let mut frag = vec![Expr::DelegateFunction {
+                property: self.object(&path),
+                name: self.linker.name(&function.name),
+            }];
+            frag.extend(compiled);
+            frag.push(Expr::EndFunctionParms);
+            return Ok((frag, ty));
+        }
+        let expr = self.function_call(function, force_final, compiled);
         Ok((vec![expr], ty))
     }
 
