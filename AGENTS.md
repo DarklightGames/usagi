@@ -147,7 +147,7 @@ document, update the document in the same change.
 | `src/static_mesh.rs` | Static meshes' native data (`StaticMesh`, with its sections, streams, kDOP tree and raw triangles), static mesh instances' lighting, convex volumes and vertex-animated meshes (`VertMesh`). |
 | `src/terrain.rs` | Terrain sectors' and terrains' native data (`TerrainSector`, `TerrainInfo`). |
 | `src/mesh.rs` | Skeletal meshes' and animations' native data (`SkeletalMesh` with its `LodMesh` and `Primitive`, `MeshAnimation`). |
-| `src/media.rs` | Textures', palettes', sounds' and sound groups' native data (`Texture`, `Mipmap`, `TextureFormat`, `Palette`, `Sound`, `SoundGroup`, `ProceduralSound`, `Font`). |
+| `src/media.rs` | Textures', palettes', sounds' and sound groups' native data (`Texture`, `Mipmap`, `TextureFormat`, `TextureSpec` and `Texture::problems`: what the engine requires of a texture, `Palette`, `Sound`, `SoundGroup`, `ProceduralSound`, `Font`). |
 | `src/diff.rs` | Comparing two versions of a package (`diff`), for `pkg diff`. |
 | `src/native.rs` | Classes the engine declares in C++ alone (`NATIVE_CLASSES`: `StaticMesh` and its superclass), with their properties, structs and defaults, which `Packages` uses for a class no package exports (`StructRef::Native`). Add one with an entry, citing its `StaticConstructor`. |
 | `src/volatile.rs` | Properties whose saved value the engine never uses (`VOLATILE_PROPERTIES`), which `pkg diff` shows only with `--all`. Add one with a row in its table, citing where in the engine's source the value is worked out. |

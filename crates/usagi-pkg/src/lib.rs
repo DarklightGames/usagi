@@ -89,7 +89,7 @@ pub use media::{
     Color, FONT_LICENSEE_VERSION, FONT_REMAP_VERSION, Font, FontCharacter, Mipmap,
     PALETTE_ALPHA_VERSION, Palette, ProceduralSound, RemappedCharacter,
     SOUND_GROUP_SOUNDS_LICENSEE_VERSION, Sound, SoundGroup, TEXTURE_MIPS_VERSION, Texture,
-    TextureFormat,
+    TextureFormat, TextureSpec,
 };
 pub use mesh::{
     ANIM_BOOKMARK_VERSION, ANIM_NOTIFY_OBJECT_VERSION, AnalogTrack, AnimMeshVertex, AnimNotify,

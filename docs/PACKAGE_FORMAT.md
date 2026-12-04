@@ -820,6 +820,53 @@ first mipmap bottom to top, the bytes as they are, since TGA is BGRA too.
 header's alpha bits set to 8, where UnrealEd's are 0, so that readers keep
 the alpha.
 
+#### What the engine requires of a texture
+
+For making a texture rather than reading one (`Texture::problems`, with a
+`TextureSpec` of what its tagged properties say). From `UTexture::Init`,
+`UTexture::PostLoad` (`Engine/Src/UnTex.cpp`), `FStaticTexture::GetTextureData`
+and the renderer's upload (`FD3D9Texture::Cache` in
+`D3D9Drv/Src/D3D9Resource.cpp`), and what UnrealEd's texture factory makes
+(`UTextureFactory::FactoryCreateBinary`, `Editor/Src/UnEdFact.cpp`):
+
+- **Properties.** `Format`, `USize`, `VSize`, `UBits`, `VBits`, `UClamp` and
+  `VClamp` are saved when they differ from the defaults (P8, and 0 for the
+  rest): a texture with none of them is 0 by 0. `UBits` and `VBits` are the
+  base-2 logarithms of the sizes. Both sizes are powers of two (`Init`
+  checks). `PostLoad` clamps `UClamp` and `VClamp` to `0..=Size`, so the
+  factory sets them to the sizes.
+- **Palette.** Only `TEXF_P8` has one; `PostLoad` drops it from the others, and
+  makes a grey one for a P8 texture with none.
+- **Formats.** The renderer uploads P8, RGBA8, DXT1, DXT3, DXT5 and G16
+  (P8 and G16 are converted to RGBA8). `GetBytesPerPixel` has no size for
+  `NODATA` and `RRRGGGBBB`, and the upload has no Direct3D format for RGBA7,
+  RGB16 and RGB8. The factory makes RGBA8 (from 24- and 32-bit images), P8, G16
+  and DXT1, DXT3 and DXT5 (from DDS).
+- **Mipmaps.** Mipmap `i` is `max(USize >> i, 1)` by `max(VSize >> i, 1)` with
+  `UBits` and `VBits` to match. The factory makes the whole chain of a DDS
+  as it comes (`dwMipMapCount`), and a single one for an image. The renderer
+  uploads `min(count, log2(min(USize, VSize)) + 1)` of them, so a short chain
+  is drawn as far as it goes (Darkest Hour's textures include chains that end
+  at 4×4 or 32×32), and a longer one is cut off. A mipmap's data is
+  `width × height × bytes per pixel` bytes (1 for P8 and L8, 2 for G16, 4 for
+  RGBA8), or for DXT, a whole 4×4 block for a side under 4: `max(width, 4) ×
+  max(height, 4)` pixels, at 4 bits (DXT1) or 8 (DXT3 and DXT5) each. The
+  engine tolerates a mipmap after the first with no data, as noted above.
+- **The export.** Class `Engine.Texture` (an import of class `Core.Class`
+  named `Texture`, in an import of the package `Engine`). In Darkest Hour's
+  `.utx` files, 4,581 of 5,048 textures have the flags `RF_Public |
+  RF_Standalone | RF_LoadForClient | RF_LoadForServer | RF_LoadForEdit`
+  (`0x000F0004`) and 467 have `RF_LoadFor*` alone (`0x00070000`: textures only
+  their own package refers to); all of the maps' 5,445 have `0x000F0004`. The
+  outer is a group (an export of class `Core.Package`) for all but 61 of the
+  `.utx` textures and 661 of the maps'. Other packages refer to an object by an
+  import, which finds it by path, so a texture that's to be used from another
+  package needs `RF_Public`.
+
+Checked on all 10,627 textures of class `Engine.Texture` in Red Orchestra
+with Darkest Hour's packages: none has a problem (`tests/corpus.rs`,
+`textures_meet_the_engines_requirements`).
+
 ### Sounds (`Engine.Sound`)
 
 `USound::Serialize` (`Engine/Src/UnAudio.cpp`) writes, after the tagged

@@ -537,3 +537,80 @@ fn packages_are_edited_and_written() {
     println!("{} packages: {} good, {} bad", found.len(), good, bad);
     assert_eq!(bad, 0);
 }
+
+/// Every texture in the corpus is one the engine's requirements for textures
+/// (`Texture::problems`) accept.
+#[test]
+#[ignore = "needs a game's packages: set USAGI_PKG_CORPUS"]
+fn textures_meet_the_engines_requirements() {
+    use usagi_pkg::{Texture, TextureFormat, TextureSpec, Value};
+    let (root, found) = corpus();
+    let folders = std::env::var("USAGI_PKG_CLASSES").unwrap_or_else(|_| format!("{}/System", root));
+    let packages = Packages::new(
+        folders
+            .split(':')
+            .map(|folder| SearchPath::from_pattern(Path::new(folder), "*.u"))
+            .collect(),
+    );
+    let (mut checked, mut bad) = (0, 0);
+    for (path, _) in &found {
+        if path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("u"))
+        {
+            continue;
+        }
+        let shown = path
+            .strip_prefix(&root)
+            .unwrap_or(path)
+            .display()
+            .to_string();
+        let package = Arc::new(Package::read(path).unwrap());
+        for (i, export) in package.exports().iter().enumerate() {
+            if package.full_path(export.class).as_deref() != Some("Engine.Texture") {
+                continue;
+            }
+            let mut spec = TextureSpec {
+                format: TextureFormat::P8,
+                u_size: 0,
+                v_size: 0,
+                u_bits: 0,
+                v_bits: 0,
+                u_clamp: 0,
+                v_clamp: 0,
+                has_palette: false,
+            };
+            let mut properties = packages.properties(&package, i).unwrap();
+            for property in properties.by_ref() {
+                let property = property.unwrap();
+                match (property.name.as_str(), property.value) {
+                    ("Format", Value::Byte(b)) => spec.format = TextureFormat::from_byte(b),
+                    ("USize", Value::Int(v)) => spec.u_size = v,
+                    ("VSize", Value::Int(v)) => spec.v_size = v,
+                    ("UBits", Value::Byte(v)) => spec.u_bits = v,
+                    ("VBits", Value::Byte(v)) => spec.v_bits = v,
+                    ("UClamp", Value::Int(v)) => spec.u_clamp = v,
+                    ("VClamp", Value::Int(v)) => spec.v_clamp = v,
+                    ("Palette", Value::Object(o)) => spec.has_palette = o != ObjectRef::Null,
+                    _ => {}
+                }
+            }
+            let texture: Texture = package.read_native(i, properties.offset()).unwrap().0;
+            checked += 1;
+            let problems = texture.problems(&spec);
+            if !problems.is_empty() {
+                bad += 1;
+                if bad <= 20 {
+                    println!(
+                        "{} {}: {}",
+                        shown,
+                        package.reference(ObjectRef::Export(i)),
+                        problems.join("; ")
+                    );
+                }
+            }
+        }
+    }
+    println!("{} textures: {} with problems", checked, bad);
+    assert_eq!(bad, 0);
+}

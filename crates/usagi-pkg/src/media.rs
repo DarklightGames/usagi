@@ -148,6 +148,167 @@ impl TextureFormat {
     }
 }
 
+impl TextureFormat {
+    /// The bytes of a mipmap of `u` by `v` pixels in this format, as
+    /// `GetBytesPerPixel` and the renderer's upload work them out
+    /// (`Engine/Inc/UnRenderResource.h`, `D3D9Drv/Src/D3D9Resource.cpp`): DXT
+    /// is in blocks of 4 by 4 pixels, so a side under 4 counts as 4. `None`
+    /// for a format no renderer can upload: the engine's `GetBytesPerPixel`
+    /// has no size for `NODATA` and `RRRGGGBBB`, and Direct3D's upload
+    /// has no format for `RGBA7`, `RGB16` or `RGB8`.
+    pub fn mip_bytes(self, u: i32, v: i32) -> Option<usize> {
+        let (u, v) = (u.max(1) as usize, v.max(1) as usize);
+        let blocks = u.max(4) * v.max(4);
+        match self {
+            TextureFormat::P8 | TextureFormat::L8 | TextureFormat::Rgba8 | TextureFormat::G16 => {
+                let per_pixel = match self {
+                    TextureFormat::Rgba8 => 4,
+                    TextureFormat::G16 => 2,
+                    _ => 1,
+                };
+                Some(u * v * per_pixel)
+            }
+            TextureFormat::Dxt1 => Some(blocks / 2),
+            TextureFormat::Dxt3 | TextureFormat::Dxt5 => Some(blocks),
+            _ => None,
+        }
+    }
+}
+
+/// What a texture's tagged properties say about it, which its mipmaps have
+/// to agree with ([`Texture::problems`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextureSpec {
+    pub format: TextureFormat,
+    pub u_size: i32,
+    pub v_size: i32,
+    pub u_bits: u8,
+    pub v_bits: u8,
+    pub u_clamp: i32,
+    pub v_clamp: i32,
+    /// Whether it has a `Palette`.
+    pub has_palette: bool,
+}
+
+impl Texture {
+    /// What's wrong with a texture that has these properties, by what the
+    /// engine does with it (`UTexture::Init`, `UTexture::PostLoad`, and the
+    /// renderer's upload in `D3D9Drv/Src/D3D9Resource.cpp`); empty if
+    /// nothing is. Each is something that makes the engine fail, draw wrong,
+    /// or change the texture when it loads:
+    ///
+    /// - the format has no way to be uploaded ([`TextureFormat::mip_bytes`]);
+    /// - a size isn't a power of two (`UTexture::Init` checks), or its bits
+    ///   aren't its logarithm;
+    /// - there are no mipmaps, or a mipmap isn't half the one before it
+    ///   (down to 1) or doesn't hold the bytes its format needs;
+    /// - a clamp is outside `0..=size` (`PostLoad` changes it);
+    /// - a palette with a format other than P8 (`PostLoad` drops it), or
+    ///   none with P8 (it makes a grey one).
+    ///
+    /// (A mipmap after the first may be empty; see the code.)
+    ///
+    /// A chain that stops before 1 by 1 is fine: the renderer uploads the
+    /// levels there are (`NumMips`), as the corpus's textures with a last
+    /// mipmap of 4 by 4, or 32 by 32, show.
+    pub fn problems(&self, spec: &TextureSpec) -> Vec<String> {
+        let mut problems = Vec::new();
+        let power_of_two = |size: i32| size > 0 && size & (size - 1) == 0;
+        let bits = |size: i32| size.max(1).ilog2() as u8;
+        for (side, size, declared) in [
+            ("U", spec.u_size, spec.u_bits),
+            ("V", spec.v_size, spec.v_bits),
+        ] {
+            if !power_of_two(size) {
+                problems.push(format!("{}Size {} isn't a power of two", side, size));
+            } else if bits(size) != declared {
+                problems.push(format!(
+                    "{}Bits is {}, but {}Size {} is 2^{}",
+                    side,
+                    declared,
+                    side,
+                    size,
+                    bits(size)
+                ));
+            }
+        }
+        for (side, clamp, size) in [
+            ("U", spec.u_clamp, spec.u_size),
+            ("V", spec.v_clamp, spec.v_size),
+        ] {
+            if clamp < 0 || clamp > size {
+                problems.push(format!(
+                    "{}Clamp {} isn't between 0 and {}Size {}",
+                    side, clamp, side, size
+                ));
+            }
+        }
+        if spec.format.mip_bytes(1, 1).is_none() {
+            problems.push(format!(
+                "{} can't be uploaded by the renderer",
+                spec.format.name()
+            ));
+        }
+        match (spec.format, spec.has_palette) {
+            (TextureFormat::P8, false) => {
+                problems.push("a P8 texture has no palette (the engine makes a grey one)".into())
+            }
+            (TextureFormat::P8, true) => {}
+            (_, true) => problems.push(format!(
+                "a {} texture has a palette (the engine drops it)",
+                spec.format.name()
+            )),
+            (_, false) => {}
+        }
+        if self.mips.is_empty() {
+            problems.push("it has no mipmaps".into());
+        }
+        for (i, mip) in self.mips.iter().enumerate() {
+            let expected = (
+                (spec.u_size >> i.min(31)).max(1),
+                (spec.v_size >> i.min(31)).max(1),
+            );
+            if (mip.u_size, mip.v_size) != expected {
+                problems.push(format!(
+                    "mipmap {} is {} by {}, not {} by {}",
+                    i, mip.u_size, mip.v_size, expected.0, expected.1
+                ));
+            } else if (mip.u_bits, mip.v_bits) != (bits(expected.0), bits(expected.1)) {
+                problems.push(format!(
+                    "mipmap {}'s bits are {} and {}, not {} and {}",
+                    i,
+                    mip.u_bits,
+                    mip.v_bits,
+                    bits(expected.0),
+                    bits(expected.1)
+                ));
+            }
+            // A mipmap below the first may be empty: `GetTextureData` skips
+            // one with no data (logging that the texture is corrupted) and
+            // the level stays as Direct3D made it, which only shows when
+            // it's drawn. Darkest Hour's textures have such levels: 259 of
+            // 10,627, the ones that end smaller than a DXT block, and two
+            // others that end 1 by 1.
+            let empty_ok = i > 0 && mip.data.items.is_empty();
+            if let Some(bytes) = spec.format.mip_bytes(mip.u_size, mip.v_size)
+                && mip.data.items.len() != bytes
+                && !empty_ok
+            {
+                problems.push(format!(
+                    "mipmap {} has {} bytes, but {} by {} in {} needs {}",
+                    i,
+                    mip.data.items.len(),
+                    mip.u_size,
+                    mip.v_size,
+                    spec.format.name(),
+                    bytes
+                ));
+            }
+        }
+        problems
+    }
+}
+
 /// A colour (`FColor`), serialized red, green, blue, alpha.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct Color {
