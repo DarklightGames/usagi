@@ -12,7 +12,10 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use usagi_compiler::{Env, Linker, compile_function, compile_state, compile_state_function};
+use usagi_compiler::{
+    Env, Linker, compile_function, compile_state, compile_state_function, function_header,
+    inherited_flags,
+};
 use usagi_core::ast::{ProgramStatement, StateStatement};
 use usagi_core::source::decode;
 use usagi_pkg::archive::NameRef;
@@ -227,9 +230,6 @@ fn check_package(game: &Game, source: &Path, package_name: &str, tally: &mut Tal
             }
         }
         for (state, declaration) in jobs {
-            if declaration.body.is_none() {
-                continue;
-            }
             let name = &declaration.name.string;
             let label = match &state {
                 Some(state) => format!("{path}.{state}.{name}"),
@@ -253,6 +253,61 @@ fn check_package(game: &Game, source: &Path, package_name: &str, tally: &mut Tal
                 tally.different.push(format!("{label}: not in the package"));
                 continue;
             };
+            // The header, from the declaration alone.
+            {
+                let inherited = inherited_flags(&env, &class, state.as_deref(), name).unwrap_or(0);
+                let header = function_header(declaration, inherited);
+                let mask = !(0x40 | 0x80 | 0x20_0000);
+                let parms_mask = 0x10 | 0x80 | 0x100 | 0x200 | 0x400 | 0x800;
+                let wrong = match header {
+                    Err(e) => Some(format!("error: {e}")),
+                    Ok(h) => {
+                        let parameters: Vec<(String, u32)> = h
+                            .parameters
+                            .iter()
+                            .map(|p| (p.name.to_lowercase(), p.flags & parms_mask))
+                            .collect();
+                        let expected: Vec<(String, u32)> = function
+                            .parameters
+                            .iter()
+                            .map(|p| (p.name.to_lowercase(), p.flags & parms_mask))
+                            .collect();
+                        // A name has the spelling the engine saw first, so only the
+                        // letters are compared.
+                        if !h.name.eq_ignore_ascii_case(&function.name) {
+                            Some(format!("name {} / {}", h.name, function.name))
+                        } else if !h
+                            .friendly_name
+                            .eq_ignore_ascii_case(&function.friendly_name)
+                        {
+                            Some(format!(
+                                "friendly {} / {}",
+                                h.friendly_name, function.friendly_name
+                            ))
+                        } else if h.flags & mask != function.flags & mask {
+                            Some(format!(
+                                "flags {:#x} / {:#x}",
+                                h.flags & mask,
+                                function.flags & mask
+                            ))
+                        } else if h.native != function.native {
+                            Some(format!("native {} / {}", h.native, function.native))
+                        } else if h.operator_precedence != function.operator_precedence {
+                            Some("precedence".to_string())
+                        } else if parameters != expected {
+                            Some(format!("parameters {parameters:?} / {expected:?}"))
+                        } else {
+                            None
+                        }
+                    }
+                };
+                if let Some(wrong) = wrong {
+                    tally.different.push(format!("{label}: header {wrong}"));
+                }
+            }
+            if declaration.body.is_none() {
+                continue;
+            }
             let (compiled, _) = package
                 .read_native::<Function>(
                     function.scope.export,
