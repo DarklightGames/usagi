@@ -85,6 +85,41 @@ pub fn compile_function(
     declaration: &FunctionDeclaration,
     source: &str,
 ) -> Result<Vec<Expr>> {
+    compile(env, linker, class, None, function, declaration, source)
+}
+
+/// Compiles the body of a function a state declares: as
+/// [`compile_function`], but the state's functions are found before the
+/// class's.
+pub fn compile_state_function(
+    env: &Env,
+    linker: &mut dyn Linker,
+    class: &Scope,
+    state: &str,
+    function: &FunctionDecl,
+    declaration: &FunctionDeclaration,
+    source: &str,
+) -> Result<Vec<Expr>> {
+    compile(
+        env,
+        linker,
+        class,
+        Some(state),
+        function,
+        declaration,
+        source,
+    )
+}
+
+fn compile(
+    env: &Env,
+    linker: &mut dyn Linker,
+    class: &Scope,
+    state: Option<&str>,
+    function: &FunctionDecl,
+    declaration: &FunctionDeclaration,
+    source: &str,
+) -> Result<Vec<Expr>> {
     let Some(body) = &declaration.body else {
         bail!("'{}' has no body", declaration.name.string);
     };
@@ -101,6 +136,7 @@ pub fn compile_function(
         nests: Vec::new(),
         last_call_iterates: false,
         global: false,
+        state: state.map(str::to_string),
         source,
     };
     compiler.body(body)?;
@@ -140,6 +176,8 @@ struct Compiler<'a> {
     last_call_iterates: bool,
     /// Whether the call being compiled is `global.F()`.
     global: bool,
+    /// The state the function is in.
+    state: Option<String>,
     /// The source text, for the line numbers `assert` records.
     source: &'a str,
 }
@@ -1115,6 +1153,15 @@ impl Compiler<'_> {
     /// A constant token, converted to the required type if it can be
     /// (`AttemptToConvertConstant`), and written (`EmitConstant`).
     fn constant(&mut self, konst: Const, required: &Ty) -> Result<Typed> {
+        // `None` where a delegate is wanted is the delegate named `None`.
+        if matches!(konst, Const::NoObject) && required.kind == Kind::Delegate {
+            let none = self.linker.name("None");
+            return Ok(Typed {
+                frag: vec![Expr::DelegateProperty(none)],
+                ty: Ty::of(Kind::Delegate),
+                konst: None,
+            });
+        }
         let (konst, ty) = self.convert_constant(konst, required)?;
         let expr = match &konst {
             Const::Int(0) => Expr::IntZero,
@@ -1645,7 +1692,8 @@ impl Compiler<'_> {
                             // UCC checks that the class expands itself, which
                             // any does.
                             let ancestor = self.env.find_class_by_name(&own, &named.string)?;
-                            let function = self.function_in(&ancestor, &target.string)?;
+                            let function =
+                                self.function_named_in(&ancestor, &target.string, true)?;
                             let (frag, ty) =
                                 self.call_function(&function, arguments, true, &target.string)?;
                             return Ok(Typed {
@@ -1861,6 +1909,36 @@ impl Compiler<'_> {
     }
 
     fn function_in(&mut self, class: &Scope, name: &str) -> Result<Arc<FunctionDecl>> {
+        self.function_named_in(class, name, false)
+    }
+
+    /// `function_in`; `named` for `super(Class)`, which in a state looks
+    /// first in that class's state of the same name.
+    fn function_named_in(
+        &mut self,
+        class: &Scope,
+        name: &str,
+        named: bool,
+    ) -> Result<Arc<FunctionDecl>> {
+        // In a state, its functions come first, then those of the states it
+        // extends; `super` starts at the state it extends.
+        if let (Some(state), true) = (&self.state, self.env.is_child_of(&self.class, class)) {
+            let packages = &self.env.packages;
+            if let Some(own) = packages.find_state(&self.class, state) {
+                let start = if *class == self.class {
+                    Some(own)
+                } else if named {
+                    packages.find_state(class, state)
+                } else {
+                    packages.superclass(&own).flatten()
+                };
+                if let Some(function) =
+                    start.and_then(|start| packages.find_in_state_chain(&start, name))
+                {
+                    return Ok(function);
+                }
+            }
+        }
         match self.env.find_field(class, name)? {
             Some(Field::Function(function)) => Ok(function),
             Some(Field::Property(..)) => bail!("'{name}' is a variable, not a function"),
@@ -1936,6 +2014,8 @@ impl Compiler<'_> {
         name: &str,
     ) -> Result<(Frag, Ty)> {
         self.got_affector = true;
+        // Not for the calls in its arguments.
+        let global = std::mem::take(&mut self.global);
         let mut args: Vec<&Option<Box<AstNode<Expression>>>> =
             arguments.expressions.iter().collect();
         // `F()` has one empty argument.
@@ -2030,6 +2110,7 @@ impl Compiler<'_> {
             frag.push(Expr::EndFunctionParms);
             return Ok((frag, ty));
         }
+        self.global = global;
         let frag = self.function_call(function, force_final, compiled);
         Ok((frag, ty))
     }

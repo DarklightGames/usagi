@@ -600,6 +600,48 @@ impl Packages {
         None
     }
 
+    /// The state called `state` that `scope` or its nearest superclass
+    /// declares. `None` if it has none, or a class on the way can't be read.
+    pub fn find_state(&self, scope: &Scope, state: &str) -> Option<Scope> {
+        let mut scope = scope.clone();
+        for _ in 0..MAX_CHAIN {
+            let info = self.functions_info(&scope)?;
+            if let Some((_, export)) = info
+                .states
+                .iter()
+                .find(|(declared, _)| declared.eq_ignore_ascii_case(state))
+            {
+                return Some(Scope {
+                    package: Arc::clone(&scope.package),
+                    export: *export,
+                });
+            }
+            scope = self.superclass(&scope)??;
+        }
+        None
+    }
+
+    /// The function called `name` that the state `state` declares or
+    /// inherits: its own, then those of the states it extends (the same
+    /// state of a superclass, or the one named by `extends`), nearest
+    /// first. `None` if there is none.
+    pub fn find_in_state_chain(&self, state: &Scope, name: &str) -> Option<Arc<FunctionDecl>> {
+        let mut state = state.clone();
+        for _ in 0..MAX_CHAIN {
+            let found = self
+                .functions_info(&state)?
+                .functions
+                .iter()
+                .find(|function| function.friendly_name.eq_ignore_ascii_case(name))
+                .cloned();
+            if found.is_some() {
+                return found;
+            }
+            state = self.superclass(&state)??;
+        }
+        None
+    }
+
     /// The functions that the state `state` of `scope` (or of its
     /// superclasses, nearest first) declares, named `name`. `None` if a
     /// class on the way can't be read.

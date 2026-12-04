@@ -82,7 +82,9 @@ fn package(dir: &Path) {
     let delta2 = b.property(derived, "Delta", PropertyKind::Float, 1, CPF_PARM, 0);
     let tick2 = b.function(derived, "Tick", "Tick", delta2, 0, 0, 0, 0);
     let idle2 = b.state(derived, "Idle", tick2, 0);
-    let foo2 = b.function(derived, "foo", "foo", 0, idle2, 0, 0, 0);
+    // A state that extends Idle, with no functions of its own.
+    let busy = b.state_extending(derived, "Busy", idle, 0, idle2);
+    let foo2 = b.function(derived, "foo", "foo", 0, busy, 0, 0, 0);
     b.set_class(derived, base, foo2, vec![]);
 
     // A class cut short, and a class that isn't one.
@@ -317,4 +319,31 @@ fn a_property_is_found_with_the_class_that_declares_it() {
             name
         );
     }
+}
+
+#[test]
+fn a_function_is_found_through_the_states_a_state_extends() {
+    let (_dir, packages, package) = setup();
+    let derived = scope(&package, "Derived");
+    // The state of the nearest class that has it.
+    let busy = packages.find_state(&derived, "busy").unwrap();
+    assert_eq!(busy.export, scope(&package, "Busy").export);
+    let idle = packages.find_state(&derived, "Idle").unwrap();
+    assert_ne!(idle.export, scope(&package, "Base").export);
+    assert!(packages.find_state(&derived, "Nope").is_none());
+    // Busy has no Tick: Idle's, the one it extends.
+    let tick = packages.find_in_state_chain(&busy, "tick").unwrap();
+    assert_eq!(tick.parameters[0].name, "Delta");
+    assert!(packages.find_in_state_chain(&busy, "Nope").is_none());
+    // A class that can't be read has no states.
+    assert!(
+        packages
+            .find_state(&scope(&package, "Short"), "Idle")
+            .is_none()
+    );
+    assert!(
+        packages
+            .find_state(&scope(&package, "Orphan"), "Idle")
+            .is_none()
+    );
 }

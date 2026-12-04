@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use usagi_compiler::{Env, Linker, compile_function};
+use usagi_compiler::{Env, Linker, compile_function, compile_state_function};
 use usagi_core::ast::{ProgramStatement, StateStatement};
 use usagi_core::source::decode;
 use usagi_pkg::archive::NameRef;
@@ -149,17 +149,47 @@ fn check_package(game: &Game, source: &Path, package_name: &str, tally: &mut Tal
         let path = format!("{package_name}.{class_name}");
         let class = packages.class_scope(&path).expect("the compiled class");
         let functions = packages.own_functions(&class).expect("its functions");
+        // Every function with a body: the class's, then each state's.
+        let mut jobs: Vec<(Option<String>, &usagi_core::ast::FunctionDeclaration)> = Vec::new();
         for statement in &parsed.program.statements {
-            let ProgramStatement::FunctionDeclaration(declaration) = &statement.data else {
-                continue;
-            };
+            match &statement.data {
+                ProgramStatement::FunctionDeclaration(declaration) => {
+                    jobs.push((None, &declaration.data))
+                }
+                ProgramStatement::StateDeclaration(state) => {
+                    for inner in &state.statements {
+                        if let StateStatement::FunctionDeclaration(declaration) = inner {
+                            jobs.push((Some(state.name.string.clone()), &declaration.data));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (state, declaration) in jobs {
             if declaration.body.is_none() {
                 continue;
             }
             let name = &declaration.name.string;
-            let label = format!("{path}.{name}");
-            let Some(function) = functions.iter().find(|f| f.name.eq_ignore_ascii_case(name))
-            else {
+            let label = match &state {
+                Some(state) => format!("{path}.{state}.{name}"),
+                None => format!("{path}.{name}"),
+            };
+            let in_state;
+            let found = match &state {
+                None => functions.iter().find(|f| f.name.eq_ignore_ascii_case(name)),
+                Some(state) => {
+                    in_state = packages
+                        .find_state_functions(&class, state, name)
+                        .unwrap_or_default();
+                    // The state of this class, not one it inherits.
+                    in_state.iter().find(|f| {
+                        env.path(&f.scope).to_lowercase()
+                            == format!("{path}.{state}.{}", f.name).to_lowercase()
+                    })
+                }
+            };
+            let Some(function) = found else {
                 tally.different.push(format!("{label}: not in the package"));
                 continue;
             };
@@ -170,7 +200,19 @@ fn check_package(game: &Game, source: &Path, package_name: &str, tally: &mut Tal
                 )
                 .expect("the function");
             let mut linker = OracleLinker::new(Arc::clone(&package));
-            match compile_function(&env, &mut linker, &class, function, declaration, &text) {
+            let result = match &state {
+                None => compile_function(&env, &mut linker, &class, function, declaration, &text),
+                Some(state) => compile_state_function(
+                    &env,
+                    &mut linker,
+                    &class,
+                    state,
+                    function,
+                    declaration,
+                    &text,
+                ),
+            };
+            match result {
                 Ok(exprs) => {
                     let expected: &Vec<Expr> = &compiled.structure.script.exprs;
                     if &exprs == expected && linker.missing.is_empty() {

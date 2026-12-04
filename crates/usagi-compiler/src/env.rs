@@ -268,24 +268,60 @@ impl Env {
     /// found in `from`'s package and the packages it imports from.
     pub fn find_class_by_name(&self, from: &Scope, name: &str) -> Result<Scope> {
         let name = name.rsplit('.').next().unwrap_or(name);
-        for package in self.visible_packages(from) {
-            if let Some(scope) = self.packages.class_scope(&format!("{package}.{name}")) {
-                return Ok(scope);
-            }
+        let found: Vec<(String, Scope)> = self
+            .visible_packages(from)
+            .into_iter()
+            .filter_map(|package| {
+                let scope = self.packages.class_scope(&format!("{package}.{name}"))?;
+                Some((package, scope))
+            })
+            .collect();
+        match self.latest(found) {
+            Some(scope) => Ok(scope),
+            None => bail!("Class '{name}' not found"),
         }
-        bail!("Class '{name}' not found")
+    }
+
+    /// Of the same name in several packages, the one `FindObject( ANY_PACKAGE,
+    /// ...)` finds: the newest object in its hash chain, which is the one
+    /// of the package loaded last. A package loads after those it
+    /// imports, so that is the one that imports the rest, or else the
+    /// first.
+    fn latest<T>(&self, mut found: Vec<(String, T)>) -> Option<T> {
+        let names: Vec<String> = found.iter().map(|(p, _)| p.clone()).collect();
+        let imports_the_rest = |package: &str| {
+            let Some(package) = self.packages.get(package) else {
+                return false;
+            };
+            let imported = self.visible_packages_of(&package);
+            names.iter().all(|n| {
+                n.eq_ignore_ascii_case(&package.name)
+                    || imported.iter().any(|i| i.eq_ignore_ascii_case(n))
+            })
+        };
+        let index = names.iter().position(|n| imports_the_rest(n)).unwrap_or(0);
+        if found.is_empty() {
+            return None;
+        }
+        Some(found.swap_remove(index).1)
     }
 
     /// `find_class_by_name`, where the classes the engine declares in C++
     /// alone are allowed.
     pub fn find_cls_by_name(&self, from: &Scope, name: &str) -> Result<Cls> {
         let name = name.rsplit('.').next().unwrap_or(name);
-        for package in self.visible_packages(from) {
-            if let Ok(class) = self.cls(&format!("{package}.{name}")) {
-                return Ok(class);
-            }
+        let found: Vec<(String, Cls)> = self
+            .visible_packages(from)
+            .into_iter()
+            .filter_map(|package| {
+                let class = self.cls(&format!("{package}.{name}")).ok()?;
+                Some((package, class))
+            })
+            .collect();
+        match self.latest(found) {
+            Some(class) => Ok(class),
+            None => bail!("Class '{name}' not found"),
         }
-        bail!("Class '{name}' not found")
     }
 
     /// The type of an object of class `class`.
@@ -428,7 +464,10 @@ impl Env {
     /// The packages a class's code can refer to: its own, and those its
     /// package imports from.
     fn visible_packages(&self, from: &Scope) -> Vec<String> {
-        let package = &from.package;
+        self.visible_packages_of(&from.package)
+    }
+
+    fn visible_packages_of(&self, package: &Arc<usagi_pkg::Package>) -> Vec<String> {
         let mut packages = vec![package.name.clone()];
         for import in package.imports() {
             if import.outer == ObjectRef::Null {

@@ -13,7 +13,7 @@ mod env;
 mod link;
 mod types;
 
-pub use compile::compile_function;
+pub use compile::{compile_function, compile_state_function};
 pub use env::Env;
 pub use link::Linker;
 pub use types::{Cls, Kind, Ty};

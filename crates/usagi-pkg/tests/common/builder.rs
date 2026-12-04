@@ -212,9 +212,21 @@ impl Builder {
     /// A state in `outer`, whose first function is `children`, followed by
     /// `next`.
     pub fn state(&mut self, outer: i32, name: &str, children: i32, next: i32) -> i32 {
+        self.state_extending(outer, name, 0, children, next)
+    }
+
+    /// A state that extends another (`state_super`).
+    pub fn state_extending(
+        &mut self,
+        outer: i32,
+        name: &str,
+        state_super: i32,
+        children: i32,
+        next: i32,
+    ) -> i32 {
         let class = self.core_class("State");
         let export = self.export(class, outer, name);
-        let mut structure = self.structure(name, 0, children);
+        let mut structure = self.structure(name, state_super, children);
         structure.field.next = ObjectRef::from_raw(next);
         let data = [
             vec![0],
