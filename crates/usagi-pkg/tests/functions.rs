@@ -163,6 +163,8 @@ fn a_class_has_its_own_functions_with_their_parameters() {
     let arguments: Vec<&str> = foo.arguments().map(|d| d.name.as_str()).collect();
     // The local isn't a parameter.
     assert_eq!(arguments, ["A", "B"]);
+    let locals: Vec<&str> = foo.locals.iter().map(|d| d.name.as_str()).collect();
+    assert_eq!(locals, ["L"]);
     assert_eq!(foo.parameters.len(), 3);
     assert_eq!(
         foo.arguments().nth(1).unwrap().flags & CPF_OPTIONAL_PARM,
@@ -288,6 +290,28 @@ fn what_cant_be_read_has_no_functions() {
         assert_eq!(packages.find_functions(&class, "Foo"), None, "{}", name);
         assert_eq!(
             packages.find_state_functions(&class, "Idle", "Tick"),
+            None,
+            "{}",
+            name
+        );
+    }
+}
+
+#[test]
+fn a_property_is_found_with_the_class_that_declares_it() {
+    let (_dir, packages, package) = setup();
+    let base = scope(&package, "Base");
+    // Through the superclass, in any case.
+    let (declared_in, decl) = packages
+        .find_declaration(&scope(&package, "Derived"), "v")
+        .unwrap();
+    assert_eq!(declared_in, base);
+    assert_eq!(decl.name, "V");
+    assert_eq!(packages.find_declaration(&base, "Nope"), None);
+    // Unreadable: cut short, a superclass that isn't anywhere, a loop.
+    for name in ["Short", "Orphan", "Looped"] {
+        assert_eq!(
+            packages.find_declaration(&scope(&package, name), "V"),
             None,
             "{}",
             name

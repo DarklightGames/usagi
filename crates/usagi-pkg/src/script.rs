@@ -360,6 +360,21 @@ pub struct Context {
 }
 
 impl Expr {
+    /// The size of the expression in memory, which jump offsets and a
+    /// context's `skip` count in: the token, and each operand at the size
+    /// it has in memory, not in the file (an object reference is 4 bytes
+    /// there). `version` and `licensee_version` are the package's.
+    pub fn memory_size(&mut self, version: u16, licensee_version: u16) -> usize {
+        let mut scratch = Saver::new(version, licensee_version);
+        let mut code = Code {
+            offset: 0,
+            size: usize::MAX,
+        };
+        self.serialize_in(&mut scratch, &mut code)
+            .expect("saving can't fail");
+        code.offset
+    }
+
     /// The token that starts the expression. For a native call, its first
     /// byte.
     fn token(&self) -> u8 {

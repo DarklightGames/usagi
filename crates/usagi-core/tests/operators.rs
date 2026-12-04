@@ -30,6 +30,7 @@ fn operator(symbol: &str, precedence: u8) -> Arc<FunctionDecl> {
         native: 0,
         operator_precedence: precedence,
         parameters: vec![parameter("A"), parameter("B")],
+        locals: vec![],
         scope: Scope { package, export: 0 },
     })
 }

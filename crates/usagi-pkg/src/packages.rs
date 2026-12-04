@@ -196,8 +196,11 @@ pub struct FunctionDecl {
     pub operator_precedence: u8,
     /// Its parameters in the order they're passed, then its return value
     /// (`CPF_ReturnParm`, named `ReturnValue`) if it has one. Its locals
-    /// aren't here.
+    /// aren't here: they're [`locals`](FunctionDecl::locals).
     pub parameters: Vec<Arc<Decl>>,
+    /// Its local variables, in the order they're linked after its
+    /// parameters.
+    pub locals: Vec<Arc<Decl>>,
     /// The function's export.
     pub scope: Scope,
 }
@@ -520,6 +523,28 @@ impl Packages {
         Lookup::Unknown
     }
 
+    /// [`find_property`](Packages::find_property), and the class or struct
+    /// that declares the property it finds. `None` if there isn't one, or
+    /// it can't be told.
+    pub fn find_declaration(&self, scope: &Scope, name: &str) -> Option<(Scope, Arc<Decl>)> {
+        let mut scope = scope.clone();
+        for _ in 0..MAX_CHAIN {
+            let info = self.struct_info(&scope)?;
+            if let Some(decl) = info
+                .properties
+                .iter()
+                .find(|d| d.name.eq_ignore_ascii_case(name))
+            {
+                return Some((scope, Arc::clone(decl)));
+            }
+            match &info.super_scope {
+                Some(Some(parent)) => scope = parent.clone(),
+                _ => return None,
+            }
+        }
+        None
+    }
+
     /// The properties of `scope` and its superclasses, in the order
     /// `UStruct::SerializeBin` writes them: the struct's own, then its
     /// superclass's. `None` if one of them can't be read.
@@ -644,14 +669,18 @@ impl Packages {
                     let (function, _) = package
                         .read_native::<crate::Function>(export, package.native_start(export)?)?;
                     let mut parameters = Vec::new();
+                    let mut locals = Vec::new();
                     let mut param = function.structure.children;
                     for _ in 0..package.exports().len() {
                         let ObjectRef::Export(index) = param else {
                             break;
                         };
                         let decl = package.property_decl(index)?;
+                        let declared = Arc::new(self.decl(package, index, &decl));
                         if decl.flags & CPF_PARM != 0 {
-                            parameters.push(Arc::new(self.decl(package, index, &decl)));
+                            parameters.push(declared);
+                        } else {
+                            locals.push(declared);
                         }
                         param = decl.field.next;
                     }
@@ -664,6 +693,7 @@ impl Packages {
                         native: function.native,
                         operator_precedence: function.operator_precedence,
                         parameters,
+                        locals,
                         scope: Scope {
                             package: Arc::clone(package),
                             export,
