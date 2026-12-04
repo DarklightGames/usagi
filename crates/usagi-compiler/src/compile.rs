@@ -27,6 +27,7 @@ use crate::{Result, bail};
 /// `FUNC_Final`, `FUNC_Native`, `FUNC_PreOperator`, `FUNC_Operator`
 /// (`Core/Inc/UnStack.h`).
 const FUNC_FINAL: u32 = 0x0000_0001;
+const FUNC_ITERATOR: u32 = 0x0000_0004;
 const FUNC_PRE_OPERATOR: u32 = 0x0000_0010;
 const FUNC_NATIVE: u32 = 0x0000_0400;
 const FUNC_STATIC: u32 = 0x0000_2000;
@@ -66,13 +67,16 @@ enum Const {
 /// `EX_EndOfScript`.
 ///
 /// `class` is the class the function is in, `function` its declaration in
-/// a compiled package (its parameters and locals), and `body` its source.
+/// a compiled package (its parameters and locals), `declaration` its syntax
+/// tree, and `source` the text of its file (for the line numbers `assert`
+/// records).
 pub fn compile_function(
     env: &Env,
     linker: &mut dyn Linker,
     class: &Scope,
     function: &FunctionDecl,
     declaration: &FunctionDeclaration,
+    source: &str,
 ) -> Result<Vec<Expr>> {
     let Some(body) = &declaration.body else {
         bail!("'{}' has no body", declaration.name.string);
@@ -86,6 +90,9 @@ pub fn compile_function(
         pos: 0,
         got_affector: false,
         version: (env_version(env, class), licensee_version(env, class)),
+        nests: Vec::new(),
+        last_call_iterates: false,
+        source,
     };
     compiler.body(body)?;
     if function.flags & FUNC_NATIVE == 0 {
@@ -116,6 +123,29 @@ struct Compiler<'a> {
     got_affector: bool,
     /// The package's version and licensee version.
     version: (u16, u16),
+    /// The loops and switches the code is in, innermost last.
+    nests: Vec<Nest>,
+    /// Whether the last function called is an iterator.
+    last_call_iterates: bool,
+    /// The source text, for the line numbers `assert` records.
+    source: &'a str,
+}
+
+/// What a statement can be inside of: where `break` and `continue` go.
+struct Nest {
+    kind: NestKind,
+    /// The jumps of `break`s, to go to the end.
+    breaks: Vec<usize>,
+    /// The jumps of `continue`s.
+    continues: Vec<usize>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum NestKind {
+    Loop,
+    For,
+    ForEach,
+    Switch,
 }
 
 impl Compiler<'_> {
@@ -134,11 +164,33 @@ impl Compiler<'_> {
     /// Sets the offset of the jump at `index` to the end of the code so
     /// far.
     fn patch(&mut self, index: usize) {
-        let to = u16::try_from(self.pos).expect("code smaller than 64 KiB");
+        self.patch_to(index, self.pos);
+    }
+
+    /// Sets the offset of the jump (or case, or iterator) at `index`.
+    fn patch_to(&mut self, index: usize, to: usize) {
+        let to = u16::try_from(to).expect("code smaller than 64 KiB");
         match &mut self.out[index] {
-            Expr::Jump(offset) | Expr::JumpIfNot { offset, .. } => *offset = to,
+            Expr::Jump(offset)
+            | Expr::JumpIfNot { offset, .. }
+            | Expr::Case { offset, .. }
+            | Expr::Iterator { offset, .. } => *offset = to,
             other => unreachable!("{other:?} isn't a jump"),
         }
+    }
+
+    /// Adds a jump to be given its offset later; its index.
+    fn jump(&mut self) -> usize {
+        let at = self.out.len();
+        self.push(vec![Expr::Jump(0)]);
+        at
+    }
+
+    /// The number of the line at `offset` in the source (`InputLine`).
+    fn line(&self, offset: usize) -> u16 {
+        let before = &self.source.as_bytes()[..offset.min(self.source.len())];
+        let newlines = before.iter().filter(|&&b| b == b'\n').count();
+        u16::try_from(newlines + 1).unwrap_or(u16::MAX)
     }
 
     // Statements.
@@ -172,6 +224,13 @@ impl Compiler<'_> {
             CodeStatement::Expression(e) => self.affector(e),
             CodeStatement::Return(value) => self.return_statement(value.as_deref()),
             CodeStatement::Conditional(c) => self.conditional(c),
+            CodeStatement::While(w) => self.while_loop(w),
+            CodeStatement::DoUntil(d) => self.do_until(d),
+            CodeStatement::For(f) => self.for_loop(f),
+            CodeStatement::ForEach(f) => self.for_each(f),
+            CodeStatement::Switch(sw) => self.switch(sw),
+            CodeStatement::Break => self.break_statement(),
+            CodeStatement::Continue => self.continue_statement(),
             other => bail!("not yet compiled: {}", statement_name(other)),
         }
     }
@@ -193,6 +252,15 @@ impl Compiler<'_> {
             (None, None) => vec![Expr::Return(Box::new(Expr::Nothing))],
             (None, Some(_)) => bail!("'Return': this function has no return value"),
         };
+        // Leaving a `foreach` ends its iterator.
+        let iterators = self
+            .nests
+            .iter()
+            .filter(|n| n.kind == NestKind::ForEach)
+            .count();
+        for _ in 0..iterators {
+            self.push(vec![Expr::IteratorPop]);
+        }
         self.push(frag);
         Ok(())
     }
@@ -201,6 +269,12 @@ impl Compiler<'_> {
     /// assignment.
     fn affector(&mut self, e: &AstNode<Expression>) -> Result<()> {
         self.got_affector = false;
+        if let Expression::Call { operand, arguments } = &e.data {
+            if matches!(&operand.data, Expression::Identifier(name) if name.string.eq_ignore_ascii_case("assert"))
+            {
+                return self.assert(e.span.start, arguments);
+            }
+        }
         let frag = if let Expression::DyadicExpression {
             lhs,
             verb: DyadicVerb::Assign,
@@ -294,6 +368,220 @@ impl Compiler<'_> {
         for end in ends {
             self.patch(end);
         }
+        Ok(())
+    }
+
+    /// `assert(condition)`.
+    fn assert(&mut self, at: usize, arguments: &AstNode<ExpressionList>) -> Result<()> {
+        let [Some(condition)] = arguments.expressions.as_slice() else {
+            bail!("'Assert': Bad or missing expression");
+        };
+        let line = self.line(at);
+        let condition = self.expr(condition, &Ty::of(Kind::Bool), Some("'Assert'"), None)?;
+        self.push(node(1, vec![condition.frag], |mut s| Expr::Assert {
+            line,
+            condition: Box::new(s.remove(0)),
+        }));
+        Ok(())
+    }
+
+    fn enter(&mut self, kind: NestKind) {
+        self.nests.push(Nest {
+            kind,
+            breaks: Vec::new(),
+            continues: Vec::new(),
+        });
+    }
+
+    /// Leaves a loop or switch, sending its `break`s to `end` and its
+    /// `continue`s to `next`.
+    fn leave(&mut self, end: usize, next: usize) {
+        let nest = self.nests.pop().expect("a nest to leave");
+        for jump in nest.breaks {
+            self.patch_to(jump, end);
+        }
+        for jump in nest.continues {
+            self.patch_to(jump, next);
+        }
+    }
+
+    /// `break`: out of the nearest loop or switch.
+    fn break_statement(&mut self) -> Result<()> {
+        if self.nests.is_empty() {
+            bail!("'Break': not in a loop or switch");
+        }
+        let at = self.jump();
+        self.nests.last_mut().expect("a nest").breaks.push(at);
+        Ok(())
+    }
+
+    /// `continue`: to the next iteration of the nearest loop.
+    fn continue_statement(&mut self) -> Result<()> {
+        let Some(index) = self.nests.iter().rposition(|n| n.kind != NestKind::Switch) else {
+            bail!("'Continue': not in a loop");
+        };
+        if self.nests[index].kind == NestKind::ForEach {
+            self.push(vec![Expr::IteratorNext]);
+        }
+        let at = self.jump();
+        self.nests[index].continues.push(at);
+        Ok(())
+    }
+
+    /// `while (condition) body`.
+    fn while_loop(&mut self, w: &usagi_core::ast::WhileStatement) -> Result<()> {
+        let start = self.pos;
+        let condition = self.expr(&w.predicate, &Ty::of(Kind::Bool), Some("'While'"), None)?;
+        let test = self.out.len();
+        self.push(node(1, vec![condition.frag], |mut s| Expr::JumpIfNot {
+            offset: 0,
+            condition: Box::new(s.remove(0)),
+        }));
+        self.enter(NestKind::Loop);
+        self.block(&w.body)?;
+        let next = self.pos;
+        self.push(vec![Expr::Jump(
+            u16::try_from(start).expect("code smaller than 64 KiB"),
+        )]);
+        let end = self.pos;
+        self.patch_to(test, end);
+        self.leave(end, next);
+        Ok(())
+    }
+
+    /// `do body until (condition)`.
+    fn do_until(&mut self, d: &usagi_core::ast::DoUntil) -> Result<()> {
+        let start = self.pos;
+        self.enter(NestKind::Loop);
+        self.block(&d.body)?;
+        let next = self.pos;
+        let start = u16::try_from(start).expect("code smaller than 64 KiB");
+        match &d.predicate {
+            Some(predicate) => {
+                let condition = self.expr(predicate, &Ty::of(Kind::Bool), Some("'Until'"), None)?;
+                self.push(node(1, vec![condition.frag], |mut s| Expr::JumpIfNot {
+                    offset: start,
+                    condition: Box::new(s.remove(0)),
+                }));
+            }
+            None => self.push(vec![Expr::Jump(start)]),
+        }
+        let end = self.pos;
+        self.leave(end, next);
+        Ok(())
+    }
+
+    /// `for (init; condition; step) body`.
+    fn for_loop(&mut self, f: &usagi_core::ast::ForStatement) -> Result<()> {
+        let Some(init) = &f.init else {
+            bail!("'For': Bad command or expression");
+        };
+        self.affector(init)?;
+        let start = self.pos;
+        let Some(predicate) = &f.predicate else {
+            bail!("Bad or missing expression in 'For'");
+        };
+        let condition = self.expr(predicate, &Ty::of(Kind::Bool), Some("'For'"), None)?;
+        let test = self.out.len();
+        self.push(node(1, vec![condition.frag], |mut s| Expr::JumpIfNot {
+            offset: 0,
+            condition: Box::new(s.remove(0)),
+        }));
+        self.enter(NestKind::For);
+        self.block(&f.body)?;
+        let next = self.pos;
+        let Some(post) = &f.post else {
+            bail!("'For': Bad command or expression");
+        };
+        self.affector(post)?;
+        self.push(vec![Expr::Jump(
+            u16::try_from(start).expect("code smaller than 64 KiB"),
+        )]);
+        let end = self.pos;
+        self.patch_to(test, end);
+        self.leave(end, next);
+        Ok(())
+    }
+
+    /// `foreach iterator body`.
+    fn for_each(&mut self, f: &usagi_core::ast::ForEach) -> Result<()> {
+        self.got_affector = false;
+        self.last_call_iterates = false;
+        let call = self.expr(&f.predicate, &Ty::of(Kind::None), Some("'ForEach'"), None)?;
+        if !self.last_call_iterates {
+            bail!("'ForEach': An iterator expression is required");
+        }
+        let at = self.out.len();
+        self.push(node(1, vec![call.frag], |mut s| Expr::Iterator {
+            expr: Box::new(s.remove(0)),
+            offset: 0,
+        }));
+        self.enter(NestKind::ForEach);
+        self.block(&f.body)?;
+        self.push(vec![Expr::IteratorNext]);
+        let end = self.pos;
+        self.push(vec![Expr::IteratorPop]);
+        self.patch_to(at, end);
+        self.leave(end, end);
+        Ok(())
+    }
+
+    /// `switch (expression) { case ...: ... default: ... }`.
+    fn switch(&mut self, sw: &usagi_core::ast::SwitchStatement) -> Result<()> {
+        use usagi_core::ast::SwitchCaseType;
+        let selector = self.expr(&sw.predicate, &Ty::of(Kind::None), Some("'Switch'"), None)?;
+        if selector.ty.array_dim != 1 {
+            bail!("Can't switch on arrays");
+        }
+        let size = u8::try_from(selector.ty.size(self.env)?)
+            .map_err(|_| crate::CompileError("'Switch': Variable is too large".to_string()))?;
+        let required = selector.ty.without_out();
+        self.push(node(1, vec![selector.frag], |mut s| Expr::Switch {
+            size,
+            expr: Box::new(s.remove(0)),
+        }));
+        self.enter(NestKind::Switch);
+        // The `case` waiting for the next one's address.
+        let mut chain: Option<usize> = None;
+        let mut has_default = false;
+        for case in &sw.cases {
+            if let Some(previous) = chain.take() {
+                self.patch(previous);
+            }
+            match &case.type_ {
+                SwitchCaseType::Expression(value) => {
+                    let value = self.expr(value, &required, Some("'Case'"), None)?;
+                    let at = self.out.len();
+                    self.push(node(1, vec![value.frag], |mut s| Expr::Case {
+                        offset: 0,
+                        value: Some(Box::new(s.remove(0))),
+                    }));
+                    chain = Some(at);
+                }
+                SwitchCaseType::Default => {
+                    self.push(vec![Expr::Case {
+                        offset: 0xFFFF,
+                        value: None,
+                    }]);
+                    has_default = true;
+                }
+            }
+            for statement in &case.statements {
+                self.statement(statement)?;
+            }
+        }
+        // With no `default`, one ends the cases.
+        if !has_default {
+            if let Some(previous) = chain.take() {
+                self.patch(previous);
+            }
+            self.push(vec![Expr::Case {
+                offset: 0xFFFF,
+                value: None,
+            }]);
+        }
+        let end = self.pos;
+        self.leave(end, end);
         Ok(())
     }
 
@@ -1139,6 +1427,7 @@ impl Compiler<'_> {
         name: &str,
     ) -> Result<(Frag, Ty)> {
         self.got_affector = true;
+        self.last_call_iterates = function.flags & FUNC_ITERATOR != 0;
         let mut args: Vec<&Option<Box<AstNode<Expression>>>> =
             arguments.expressions.iter().collect();
         // `F()` has one empty argument.

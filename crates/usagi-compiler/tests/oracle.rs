@@ -147,7 +147,7 @@ fn check_package(game: &Game, source: &Path, package_name: &str, tally: &mut Tal
                 )
                 .expect("the function");
             let mut linker = OracleLinker::new(Arc::clone(&package));
-            match compile_function(&env, &mut linker, &class, function, declaration) {
+            match compile_function(&env, &mut linker, &class, function, declaration, &text) {
                 Ok(exprs) => {
                     let expected: &Vec<Expr> = &compiled.structure.script.exprs;
                     if &exprs == expected && linker.missing.is_empty() {
