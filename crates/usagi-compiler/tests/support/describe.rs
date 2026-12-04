@@ -1,3 +1,4 @@
+#![allow(dead_code, unused_imports)]
 //! A package's objects as text with their references written as paths, so
 //! that two packages with the objects in another order can be compared.
 

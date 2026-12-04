@@ -106,7 +106,13 @@ fn objects(package: &Package) -> BTreeMap<String, String> {
         );
         // Names have the spelling their first use gave them (table order
         // isn't built yet), so case is left out.
-        map.insert(path.to_lowercase(), without_code(&text.to_lowercase()));
+        let lower = text.to_lowercase();
+        let lower = if std::env::var("USAGI_BUILD_CODE").is_ok() {
+            lower
+        } else {
+            without_code(&lower)
+        };
+        map.insert(path.to_lowercase(), lower);
     }
     map
 }
@@ -165,6 +171,7 @@ fn built_package_is_the_same_as_uccs() {
         .collect();
     let editor = Builder::new(Arc::clone(&packages), &name, visible)
         .expect("a builder")
+        .lenient()
         .build(&sources)
         .unwrap_or_else(|e| panic!("building failed: {e}"));
     let bytes = editor.to_bytes(&packages).expect("the package writes");

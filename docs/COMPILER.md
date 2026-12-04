@@ -355,6 +355,24 @@ for every class of the mod packages tried:
   its `RepOffset` (`net_flags`); a state's function overrides the class's
   own of the same name as well as the parent state's.
 
+- `Builder` (`build.rs`) builds a package's objects from source into a
+  `PackageEditor`, against the compiled base packages: every class first as a
+  stub (the export, its `ScriptText`, its super), then each class after the
+  one it extends: constants, enums, structs, variables, functions (with
+  parameters, `ReturnValue`, delegates' properties) and states, then, in a
+  second pass, replication, locals, function and state code, and the class's
+  dependencies (with each class's script-text checksum). The oracle
+  (`tests/build_oracle.rs`, ignored) compares the objects by path with UCC's
+  package; `DH_LevelActors` is identical (376 of 376, code included) and
+  `DH_Artillery` too. Where the source is newer than the compiled packages,
+  `Builder::lenient` leaves the classes that can't be built out.
+- A function's `Line` and `TextPos` are where UCC's first pass stops reading
+  it: at its first token that isn't a `local` or `const` (the `}` if there
+  is none; a function with no body, at its `;`), found in the class's script
+  text by counting the characters before it that aren't line ends
+  (`code_position`, `token_position`). A state's are those of its first label,
+  or just past its `}`.
+
 What whole-package parity needs, from reading `UObject::SavePackage`
 (`Core/Src/UnObj.cpp`) and `GetVarType`:
 

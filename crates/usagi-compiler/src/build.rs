@@ -156,11 +156,12 @@ struct FnWork<'a> {
     declaration: &'a usagi_core::ast::FunctionDeclaration,
     /// Its parameters and return value, then its locals.
     children: Vec<Added>,
+    /// The function it overrides.
+    overridden: Option<Arc<usagi_pkg::FunctionDecl>>,
 }
 
 /// A state whose code is still to be compiled.
 struct StateWork<'a> {
-    added: Added,
     slot: Slot<State>,
     declaration: &'a usagi_core::ast::StateDeclaration,
     /// Its functions, the last declared first.
@@ -186,12 +187,6 @@ struct ClassWork<'a> {
     items: Vec<Item<'a>>,
 }
 
-/// What a class's building keeps until its record is filled in.
-struct ClassObjects {
-    object: ObjectRef,
-    record: Slot<Class>,
-}
-
 /// The package being built.
 pub struct Builder<'a> {
     packages: Arc<Packages>,
@@ -201,9 +196,13 @@ pub struct Builder<'a> {
     paths: HashMap<String, ObjectRef>,
     /// Whether what's in the editor is what `packages` has for the package.
     synced: bool,
+    /// Whether a class that can't be built is left out (and said so on
+    /// stderr), not an error: for sources that aren't what the packages
+    /// were compiled from.
+    lenient: bool,
     /// The packages classes are looked for in, besides this one.
     visible: Vec<String>,
-    classes: HashMap<String, ClassObjects>,
+    classes: std::collections::HashSet<String>,
     /// The classes' second passes, in the order they were declared.
     work: Vec<ClassWork<'a>>,
     /// The source of each class of the package, by lowercase name.
@@ -239,8 +238,9 @@ impl<'a> Builder<'a> {
             editor,
             paths: HashMap::new(),
             synced: false,
+            lenient: false,
             visible,
-            classes: HashMap::new(),
+            classes: std::collections::HashSet::new(),
             work: Vec::new(),
             sources: HashMap::new(),
             todo: HashMap::new(),
@@ -251,6 +251,12 @@ impl<'a> Builder<'a> {
     /// The package, as the editor has it.
     pub fn editor(&self) -> &PackageEditor {
         &self.editor
+    }
+
+    /// Leaves out the classes that can't be built, instead of failing.
+    pub fn lenient(mut self) -> Self {
+        self.lenient = true;
+        self
     }
 
     /// Builds the package: each class's objects, a class after the one it
@@ -266,7 +272,7 @@ impl<'a> Builder<'a> {
             for source in pending {
                 let parent = parent_name(source);
                 let waits = parent.as_ref().is_some_and(|p| {
-                    !self.classes.contains_key(&p.to_lowercase()) && sources_named(sources, p)
+                    !self.classes.contains(&p.to_lowercase()) && sources_named(sources, p)
                 });
                 if waits {
                     rest.push(source);
@@ -296,13 +302,28 @@ impl<'a> Builder<'a> {
             };
             // It may have been declared already, for another class.
             if let Some((source, object, record)) = self.todo.remove(&name.to_lowercase()) {
-                self.declarations(source, object, &record)?;
+                let name_of = class_name_of(source).unwrap_or_default();
+                if let Err(e) = self.declarations(source, object, &record) {
+                    if !self.lenient {
+                        return Err(crate::CompileError(format!("{name_of}: {e}")));
+                    }
+                    eprintln!("left out {name_of}: {e}");
+                    self.synced = false;
+                }
             }
         }
         // The second pass: the code, each class after the other.
         let work = std::mem::take(&mut self.work);
         for mut class in work {
-            self.second_pass(&mut class)?;
+            let object = class.object;
+            if let Err(e) = self.second_pass(&mut class) {
+                let path = self.editor_path(object);
+                if !self.lenient {
+                    return Err(crate::CompileError(format!("{path}: {e}")));
+                }
+                eprintln!("left out the code of {path}: {e}");
+                self.synced = false;
+            }
         }
         Ok(self.editor)
     }
@@ -552,6 +573,7 @@ impl<'a> Builder<'a> {
 
     /// A class's objects.
     fn stub(&mut self, source: &Source) -> Result<(ObjectRef, Slot<Class>)> {
+        self.sync()?;
         let declaration = source
             .program
             .statements
@@ -654,13 +676,7 @@ impl<'a> Builder<'a> {
         self.editor
             .set_super_struct(object, super_ref)
             .map_err(|e| crate::CompileError(e.to_string()))?;
-        self.classes.insert(
-            class_name.to_lowercase(),
-            ClassObjects {
-                object,
-                record: record.clone(),
-            },
-        );
+        self.classes.insert(class_name.to_lowercase());
         // Its text.
         let imported = crate::import::class_text(&source.text);
         let text_class = self.core("TextBuffer")?;
@@ -691,6 +707,14 @@ impl<'a> Builder<'a> {
         record: &Slot<Class>,
     ) -> Result<()> {
         let program = &source.program;
+        // The class it extends is complete before it is.
+        if let Some(parent) = parent_name(source) {
+            if let Some((parent_source, parent_object, parent_record)) =
+                self.todo.remove(&parent.to_lowercase())
+            {
+                self.declarations(parent_source, parent_object, &parent_record)?;
+            }
+        }
         let class_path = self.editor_path(object);
         let class_name = class_path.rsplit('.').next().unwrap_or("").to_string();
         // The class's fields, first first: a new field goes to the front,
@@ -725,7 +749,7 @@ impl<'a> Builder<'a> {
                     fields.insert(0, added);
                 }
                 ProgramStatement::FunctionDeclaration(f) => {
-                    let (added, delegate, slot, children) =
+                    let (added, delegate, slot, children, overridden) =
                         self.declare_function(source, &class_path, object, None, &f.data)?;
                     fields.insert(0, added.clone());
                     items.insert(
@@ -735,6 +759,7 @@ impl<'a> Builder<'a> {
                             slot,
                             declaration: &f.data,
                             children,
+                            overridden,
                         }),
                     );
                     if let Some(delegate) = delegate {
@@ -743,8 +768,15 @@ impl<'a> Builder<'a> {
                     }
                 }
                 ProgramStatement::StateDeclaration(st) => {
-                    let work =
-                        self.declare_state(source, &class_path, object, st, &mut fields, record)?;
+                    let work = self.declare_state(
+                        source,
+                        &class_path,
+                        object,
+                        st,
+                        statement.span.end,
+                        &mut fields,
+                        record,
+                    )?;
                     items.insert(0, Item::State(work));
                 }
                 ProgramStatement::VarDeclaration(v) => {
@@ -791,6 +823,7 @@ impl<'a> Builder<'a> {
                 _ => {}
             }
             relink(&fields, record);
+            self.synced = false;
         }
         self.finish_class(source, object, record, &held)?;
         self.work.push(ClassWork {
@@ -901,7 +934,13 @@ impl<'a> Builder<'a> {
         outer: ObjectRef,
         state: Option<&Scope>,
         declaration: &usagi_core::ast::FunctionDeclaration,
-    ) -> Result<(Added, Option<Added>, Slot<usagi_pkg::Function>, Vec<Added>)> {
+    ) -> Result<(
+        Added,
+        Option<Added>,
+        Slot<usagi_pkg::Function>,
+        Vec<Added>,
+        Option<Arc<usagi_pkg::FunctionDecl>>,
+    )> {
         let env = self.env()?;
         let class = env.class(class_path)?;
         let inherited = crate::declare::inherited_flags(
@@ -914,7 +953,7 @@ impl<'a> Builder<'a> {
         let header = function_header(declaration, inherited)?;
         // What it overrides: in a state, the same function of the state it
         // extends, else the class's; in a class, the superclass's.
-        let super_path = {
+        let overridden = {
             let packages = &env.packages;
             let named = |f: &usagi_pkg::FunctionDecl| f.name.eq_ignore_ascii_case(&header.name);
             let found = match state {
@@ -933,26 +972,30 @@ impl<'a> Builder<'a> {
                         .and_then(|all| all.into_iter().find(|f| named(f)))
                 }),
             };
-            found
-                .filter(|f| f.flags & FUNC_PRIVATE == 0)
-                .map(|f| env.path(&f.scope))
+            found.filter(|f| f.flags & FUNC_PRIVATE == 0)
         };
-        let super_ref = match &super_path {
-            Some(path) => self.object(path)?,
+        let super_ref = match &overridden {
+            Some(f) => self.object(&env.path(&f.scope))?,
             None => ObjectRef::Null,
         };
         let net = crate::declare::net_flags(inherited, None);
         let friendly = self.name_ref(&header.friendly_name);
         let function_class = self.core("Function")?;
+        // UCC notes where the code starts in its first pass: at the first
+        // token that isn't a declaration (or the `}` if there is none).
+        let script_text = crate::import::class_text(&source.text).script_text;
         let (position_line, position_at) = match &declaration.body {
-            Some(body) => crate::import::code_position(
-                &source.text,
-                &crate::import::class_text(&source.text).script_text,
-                body_start(&source.text, body.span.start),
-            ),
+            Some(body) => {
+                let first = body.statements.iter().find_map(|s| match s {
+                    usagi_core::ast::FunctionBodyStatement::CodeStatement(c) => Some(c.span.start),
+                    _ => None,
+                });
+                let at = first.unwrap_or_else(|| body.span.end.saturating_sub(1));
+                crate::import::token_position(&source.text, &script_text, at)
+            }
             None => crate::import::code_position(
                 &source.text,
-                &crate::import::class_text(&source.text).script_text,
+                &script_text,
                 declaration_end(&source.text, declaration.name.span.end),
             ),
         };
@@ -1045,7 +1088,7 @@ impl<'a> Builder<'a> {
         } else {
             None
         };
-        Ok((added, delegate, slot, children))
+        Ok((added, delegate, slot, children, overridden))
     }
 
     /// A state: its object and the functions it declares.
@@ -1055,6 +1098,7 @@ impl<'a> Builder<'a> {
         class_path: &str,
         outer: ObjectRef,
         declaration: &'a usagi_core::ast::StateDeclaration,
+        end: usize,
         class_fields: &mut Vec<Added>,
         class_record: &Slot<Class>,
     ) -> Result<StateWork<'a>> {
@@ -1076,6 +1120,20 @@ impl<'a> Builder<'a> {
             Some(p) => self.object(&env.path(p))?,
             None => ObjectRef::Null,
         };
+        // Where its code starts: at its first label, or past the `}` and
+        // its line end.
+        let script_text = crate::import::class_text(&source.text).script_text;
+        let (state_line, state_pos) = match declaration.labels.first() {
+            Some(label) => crate::import::token_position(
+                &source.text,
+                &script_text,
+                skip_space(&source.text, label.label.span.start),
+            ),
+            None => {
+                let (line, at) = crate::import::code_position(&source.text, &script_text, end);
+                (line, at - 1)
+            }
+        };
         let state_class = self.core("State")?;
         let friendly = self.name_ref(&declaration.name.string);
         let (added, slot) = self.add_field(
@@ -1091,8 +1149,8 @@ impl<'a> Builder<'a> {
                     },
                     friendly_name: friendly,
                     struct_flags: Some(0),
-                    line: -1,
-                    text_pos: -1,
+                    line: state_line,
+                    text_pos: state_pos,
                     ..Struct::default()
                 },
                 probe_mask: header.probe_mask,
@@ -1106,6 +1164,7 @@ impl<'a> Builder<'a> {
             .map_err(|e| crate::CompileError(e.to_string()))?;
         class_fields.insert(0, added.clone());
         relink(class_fields, class_record);
+        self.synced = false;
         let env = self.env()?;
         let class = env.class(class_path)?;
         let Some(state_scope) = env.packages.find_state(&class, &declaration.name.string) else {
@@ -1116,13 +1175,14 @@ impl<'a> Builder<'a> {
         for statement in &declaration.statements {
             match statement {
                 usagi_core::ast::StateStatement::FunctionDeclaration(f) => {
-                    let (function, _, function_slot, children) = self.declare_function(
-                        source,
-                        class_path,
-                        added.object,
-                        Some(&state_scope),
-                        &f.data,
-                    )?;
+                    let (function, _, function_slot, children, overridden) = self
+                        .declare_function(
+                            source,
+                            class_path,
+                            added.object,
+                            Some(&state_scope),
+                            &f.data,
+                        )?;
                     functions.insert(0, function.clone());
                     works.insert(
                         0,
@@ -1131,6 +1191,7 @@ impl<'a> Builder<'a> {
                             slot: function_slot,
                             declaration: &f.data,
                             children,
+                            overridden,
                         },
                     );
                     chain(&functions);
@@ -1153,6 +1214,7 @@ impl<'a> Builder<'a> {
                     )?;
                     class_fields.insert(0, constant);
                     relink(class_fields, class_record);
+                    self.synced = false;
                 }
             }
         }
@@ -1161,8 +1223,8 @@ impl<'a> Builder<'a> {
             slot.with(|s| s.structure.children = first.object);
         }
         relink(class_fields, class_record);
+        self.synced = false;
         Ok(StateWork {
-            added,
             slot,
             declaration,
             functions: works,
@@ -1218,6 +1280,7 @@ impl<'a> Builder<'a> {
                 }
             }
         }
+        self.synced = false;
         for item in &mut work.items {
             match item {
                 Item::Function(function) => {
@@ -1288,6 +1351,36 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// A function takes the network flags of the one it overrides, which its
+    /// class's replication (or that class's) has given it by now.
+    fn inherit_net(&mut self, work: &FnWork<'a>) -> Result<()> {
+        let Some(overridden) = &work.overridden else {
+            return Ok(());
+        };
+        self.sync()?;
+        let scope = &overridden.scope;
+        let flags = scope
+            .package
+            .native_start(scope.export)
+            .ok()
+            .and_then(|start| {
+                scope
+                    .package
+                    .read_native::<usagi_pkg::Function>(scope.export, start)
+                    .ok()
+            })
+            .map_or(0, |(f, _)| f.flags);
+        let net = flags & (FUNC_NET | FUNC_NET_RELIABLE);
+        if net != 0 {
+            work.slot.with(|f| {
+                f.flags |= net;
+                f.rep_offset.get_or_insert(0xFFFF);
+            });
+            self.synced = false;
+        }
+        Ok(())
+    }
+
     /// A function's locals and code. The classes its code uses come back.
     fn compile_function_item(
         &mut self,
@@ -1296,6 +1389,7 @@ impl<'a> Builder<'a> {
         state: Option<&str>,
         work: &mut FnWork<'a>,
     ) -> Result<Vec<String>> {
+        self.inherit_net(work)?;
         let declaration = work.declaration;
         let program = &source.program;
         // Its locals follow its parameters.
@@ -1544,6 +1638,7 @@ impl<'a> Builder<'a> {
             r.hide_categories = Some(hide);
             r.state.probe_mask = probe;
         });
+        self.synced = false;
         if header.native {
             self.editor
                 .set_flags(object, ObjectFlags(CLASS_OBJECT_FLAGS | RF_NATIVE))
@@ -1908,23 +2003,11 @@ fn class_object_of(paths: &HashMap<String, ObjectRef>, path: &str) -> ObjectRef 
         .unwrap_or(ObjectRef::Null)
 }
 
-/// The byte offset just after the `{` a function's body starts with, given
-/// where the body's span starts (at the `{`, or after it).
-fn body_start(text: &str, start: usize) -> usize {
-    if text.get(start..).is_some_and(|rest| rest.starts_with('{')) {
-        return start + 1;
-    }
-    match text.get(..start).and_then(|before| before.rfind('{')) {
-        Some(at) => at + 1,
-        None => start,
-    }
-}
-
 /// The byte offset just after the `;` that ends a function's declaration
 /// with no body, given where its name ends.
 fn declaration_end(text: &str, from: usize) -> usize {
     match text.get(from..).and_then(|rest| rest.find(';')) {
-        Some(at) => from + at + 1,
+        Some(at) => from + at,
         None => from,
     }
 }
@@ -1981,4 +2064,10 @@ impl crate::Linker for BuildLinker<'_, '_> {
 /// Whether `found` is the path `lower` itself.
 fn package_exact(lower: &str, found: &str) -> bool {
     lower == found
+}
+
+/// Where the next token starts: past the white space from `at`.
+fn skip_space(text: &str, at: usize) -> usize {
+    let rest = text.get(at..).unwrap_or("");
+    at + (rest.len() - rest.trim_start().len())
 }

@@ -306,67 +306,51 @@ pub fn replication_position(script_text: &str) -> Option<(i32, i32)> {
 /// of that line when nothing is on it, in the class's `script_text`. The
 /// offset is in UTF-16 units; the line is 1-based.
 pub fn code_position(original: &str, script_text: &str, offset: usize) -> (i32, i32) {
-    let before = &original[..offset.min(original.len())];
-    let line = before.matches('\n').count();
-    let column = before
-        .rsplit('\n')
-        .next()
-        .map_or(0, |rest| rest.chars().count());
-    // Recount: the units of everything before the line starts.
-    let mut start = 0usize;
-    let mut lines_passed = 0;
-    for c in script_text.chars() {
-        if lines_passed == line {
-            break;
-        }
-        start += c.len_utf16();
-        if c == '\n' {
-            lines_passed += 1;
-        }
-    }
-    let rest: Vec<char> = script_text
+    position(original, script_text, offset, false)
+}
+
+/// Like [`code_position`], for the start of a token: one at the start of a
+/// line is on that line, not at the end of the one before.
+pub fn token_position(original: &str, script_text: &str, offset: usize) -> (i32, i32) {
+    position(original, script_text, offset, true)
+}
+
+fn position(original: &str, script_text: &str, offset: usize, token: bool) -> (i32, i32) {
+    // How many characters that aren't line ends come before the offset: the
+    // script text has the same, with its own line ends (and lines too long
+    // cut in two).
+    let wanted = original[..offset.min(original.len())]
+        .chars()
+        .filter(|c| !matches!(c, '\n' | '\r'))
+        .count();
+    let rest_all: Vec<(usize, char)> = script_text
         .chars()
         .scan(0usize, |u, c| {
             let at = *u;
             *u += c.len_utf16();
             Some((at, c))
         })
-        .filter(|(at, _)| *at >= start)
-        .map(|(_, c)| c)
         .collect();
-    let mut pos = start;
+    let mut seen = 0;
     let mut index = 0;
-    for _ in 0..column {
-        if let Some(c) = rest.get(index) {
-            pos += c.len_utf16();
-            index += 1;
+    let mut line = 0usize;
+    while index < rest_all.len() && seen < wanted {
+        match rest_all[index].1 {
+            '\n' => line += 1,
+            '\r' => {}
+            _ => seen += 1,
         }
+        index += 1;
     }
-    let mut line_no = line as i32 + 1;
-    // The rest of the line, if there's nothing but space on it.
-    let mut look = index;
-    let mut extra = 0;
-    while let Some(c) = rest.get(look) {
-        match c {
-            '\n' => {
-                pos += extra + c.len_utf16();
-                line_no += 1;
-                // And the indentation of the next line.
-                for next in &rest[look + 1..] {
-                    if matches!(next, ' ' | '\t') {
-                        pos += 1;
-                    } else {
-                        break;
-                    }
-                }
-                break;
-            }
-            ' ' | '\t' | '\r' => {
-                extra += c.len_utf16();
-                look += 1;
-            }
-            _ => break,
+    while token && index < rest_all.len() && matches!(rest_all[index].1, '\r' | '\n') {
+        if rest_all[index].1 == '\n' {
+            line += 1;
         }
+        index += 1;
     }
+    let pos = rest_all
+        .get(index)
+        .map_or(script_text.encode_utf16().count(), |(at, _)| *at);
+    let line_no = line as i32 + 1;
     (line_no, pos as i32)
 }
