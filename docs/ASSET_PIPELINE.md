@@ -164,7 +164,10 @@ isn't given more, as that would decode and compress it again. `MipZero`
 is the engine's, a quarter of the average (`Image::mip_zero`, exact on all
 of Darkest Hour's `RGBA8` textures). The saved properties are those that
 differ from `Engine.Texture`'s defaults (`usagi_runtime::changed_tags`),
-and `Texture::problems` is checked before anything is added.
+and `Texture::problems` is checked before anything is added. The values of the
+enum properties (`Format`, `LODSet`) are the game's own, read from the
+declarations of those properties (`ETextureFormat`, `ELODSet`) by the names
+the engine gives them (`TEXF_DXT1`), not from a table.
 
 `Image::compress` makes DXT1, DXT3 and DXT5 images from `P8` and `RGBA8`
 ones, with box-filtered mipmaps down to 1×1, as `UTexture::Compress`

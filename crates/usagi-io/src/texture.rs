@@ -21,8 +21,9 @@ use usagi_runtime::{CompiledClasses, Defaults, Type, Value, changed_tags};
 use crate::{Image, Level, Unusable};
 
 /// The flags of a texture other packages can use: `RF_Public`,
-/// `RF_Standalone` and the three `RF_LoadFor*`, as most of Darkest Hour's
-/// textures have.
+/// `RF_Standalone` and the three `RF_LoadFor*`, as UnrealEd saves an
+/// imported one (values from `Core/Inc/UnObjBas.h`; the packages don't say
+/// which flags an importer gives).
 pub const TEXTURE_FLAGS: ObjectFlags = ObjectFlags(0x000F_0004);
 
 /// The class that textures are of.
@@ -387,9 +388,11 @@ pub fn import_texture(
     let mip_zero = image
         .mip_zero()
         .expect("a texture is made of formats that have a MipZero");
+    // The format's value is the game's `ETextureFormat`'s, by its name.
+    let format = enumerated(&layout, "Format", &spec.format.name())?;
     let transparency = options.transparency.unwrap_or_else(|| image.transparency());
     let mut wanted = vec![
-        ("Format", Value::Byte(format_byte(spec.format))),
+        ("Format", Value::Byte(format)),
         ("USize", Value::Int(spec.u_size)),
         ("VSize", Value::Int(spec.v_size)),
         ("UBits", Value::Byte(spec.u_bits)),
@@ -407,22 +410,7 @@ pub fn import_texture(
         ("bMasked", Value::Bool(transparency == Transparency::Masked)),
     ];
     if let Some(text) = &options.lod_set {
-        // The enum is the game's: its names and their values are read from
-        // the declaration of the property.
-        let property = layout
-            .find("LODSet")
-            .ok_or_else(|| game(format!("{} has no property LODSet", TEXTURE_CLASS)))?;
-        let Type::Byte(Some(set)) = &layout.properties()[property].ty else {
-            return Err(game(format!("{}'s LODSet isn't an enum", TEXTURE_CLASS)));
-        };
-        let value = set.find(text).ok_or_else(|| {
-            ImportError::Invalid(format!(
-                "{} isn't a {}: it's one of {}",
-                text,
-                set.name,
-                set.values.join(", ")
-            ))
-        })?;
+        let value = enumerated(&layout, "LODSet", text)?;
         wanted.push(("LODSet", Value::Byte(value)));
     }
     let mut values = (*defaults).clone();
@@ -467,12 +455,29 @@ pub fn import_texture(
     )
 }
 
-/// `ETextureFormat`'s value of a format a texture is made in.
-fn format_byte(format: TextureFormat) -> u8 {
-    match format {
-        TextureFormat::Dxt1 => 3,
-        TextureFormat::Rgba8 => 5,
-        TextureFormat::Dxt3 => 7,
-        _ => 8,
-    }
+/// The value of the enum property `property` that `text` means (see
+/// [`usagi_runtime::Enum::find`]), by the game's own declaration of it.
+fn enumerated(
+    layout: &usagi_runtime::Layout,
+    property: &str,
+    text: &str,
+) -> Result<u8, ImportError> {
+    let game = |message: String| ImportError::Game(message);
+    let index = layout
+        .find(property)
+        .ok_or_else(|| game(format!("{} has no property {}", TEXTURE_CLASS, property)))?;
+    let Type::Byte(Some(set)) = &layout.properties()[index].ty else {
+        return Err(game(format!(
+            "{}'s {} isn't an enum",
+            TEXTURE_CLASS, property
+        )));
+    };
+    set.find(text).ok_or_else(|| {
+        ImportError::Invalid(format!(
+            "{} isn't a {}: it's one of {}",
+            text,
+            set.name,
+            set.values.join(", ")
+        ))
+    })
 }

@@ -289,14 +289,62 @@ fn what_a_dds_reader_would_misread_is_refused() {
     assert_eq!(DdsReader.read(&one).unwrap().levels.len(), 1);
 }
 
+/// An enum export `name` with these values, in `b`.
+fn enumeration(b: &mut Builder, name: &str, values: &[&str]) -> i32 {
+    let enum_class = b.core_class("Enum");
+    let export = b.export(enum_class, 0, name);
+    let names: Vec<_> = values.iter().map(|v| NameRef(b.name(v))).collect();
+    let set = Enum {
+        field: Field {
+            super_field: ObjectRef::Null,
+            next: ObjectRef::Null,
+        },
+        names,
+    };
+    let data = [vec![0], b.saved(set)].concat();
+    b.set_data(export, data);
+    export
+}
+
+const LOD_SETS: [&str; 8] = [
+    "LODSET_None",
+    "LODSET_World",
+    "LODSET_PlayerSkin",
+    "LODSET_WeaponSkin",
+    "LODSET_Terrain",
+    "LODSET_Interface",
+    "LODSET_RenderMap",
+    "LODSET_Lightmap",
+];
+
+const FORMATS: [&str; 12] = [
+    "TEXF_P8",
+    "TEXF_RGBA7",
+    "TEXF_RGB16",
+    "TEXF_DXT1",
+    "TEXF_RGB8",
+    "TEXF_RGBA8",
+    "TEXF_NODATA",
+    "TEXF_DXT3",
+    "TEXF_DXT5",
+    "TEXF_L8",
+    "TEXF_G16",
+    "TEXF_RRRGGGBBB",
+];
+
 /// The properties of `Engine.Texture`, in order, with the one a `Color` is
 /// declared as.
-fn texture_properties(color: i32, lod: i32) -> Vec<(&'static str, PropertyKind)> {
+fn texture_properties(color: i32, lod: i32, format: i32) -> Vec<(&'static str, PropertyKind)> {
     let byte = || PropertyKind::Byte {
         enumeration: ObjectRef::Null,
     };
     vec![
-        ("Format", byte()),
+        (
+            "Format",
+            PropertyKind::Byte {
+                enumeration: ob(format),
+            },
+        ),
         (
             "LODSet",
             PropertyKind::Byte {
@@ -354,34 +402,12 @@ fn engine(
     let data = [vec![0], b.saved(s)].concat();
     b.set_data(color, data);
 
-    let enum_class = b.core_class("Enum");
-    let lod = b.export(enum_class, 0, "ELODSet");
-    let names: Vec<_> = [
-        "LODSET_None",
-        "LODSET_World",
-        "LODSET_PlayerSkin",
-        "LODSET_WeaponSkin",
-        "LODSET_Terrain",
-        "LODSET_Interface",
-        "LODSET_RenderMap",
-        "LODSET_Lightmap",
-    ]
-    .iter()
-    .map(|name| NameRef(b.name(name)))
-    .collect();
-    let set = Enum {
-        field: Field {
-            super_field: ObjectRef::Null,
-            next: ObjectRef::Null,
-        },
-        names,
-    };
-    let data = [vec![0], b.saved(set)].concat();
-    b.set_data(lod, data);
+    let lod = enumeration(&mut b, "ELODSet", &LOD_SETS);
+    let format = enumeration(&mut b, "ETextureFormat", &FORMATS);
     let texture = b.export(0, 0, "Texture");
     let mut next = 0;
     // In reverse: the last one made is the first of the chain.
-    for (name, kind) in change(texture_properties(color, lod), color)
+    for (name, kind) in change(texture_properties(color, lod, format), color)
         .into_iter()
         .rev()
     {
@@ -740,6 +766,74 @@ fn a_game_whose_texture_isnt_the_engines_is_refused() {
             p.iter_mut().find(|(name, _)| *name == "LODSet").unwrap().1 = PropertyKind::Int
         }),
         "Engine.Texture's LODSet isn't an enum"
+    );
+    // A `Format` that's missing, isn't an enum, or is another enum, which has
+    // no value for the format's name.
+    let other_enum = |p: &mut Vec<(&'static str, PropertyKind)>| {
+        let lod = p
+            .iter()
+            .find(|(name, _)| *name == "LODSet")
+            .unwrap()
+            .1
+            .clone();
+        p.iter_mut().find(|(name, _)| *name == "Format").unwrap().1 = lod;
+    };
+    for (change, message) in [
+        (
+            (|p: &mut Vec<(&'static str, PropertyKind)>| p.retain(|(n, _)| *n != "Format"))
+                as fn(&mut Vec<(&'static str, PropertyKind)>),
+            "Engine.Texture has no property Format",
+        ),
+        (
+            |p| p.iter_mut().find(|(n, _)| *n == "Format").unwrap().1 = PropertyKind::Int,
+            "Engine.Texture's Format isn't an enum",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        engine(dir.path(), &["A", "R", "G", "B"], |mut p, _| {
+            change(&mut p);
+            p
+        });
+        let classes =
+            CompiledClasses::new(Arc::new(Packages::new(vec![SearchPath::from_pattern(
+                dir.path(),
+                "*.u",
+            )])));
+        let mut editor = PackageEditor::new(classes.packages().get("MyPkg").unwrap());
+        let error = import_texture(
+            &mut editor,
+            &classes,
+            "T",
+            rgba(2, 2, |_| [0; 4]),
+            false,
+            TextureOptions::default(),
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), message);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    engine(dir.path(), &["A", "R", "G", "B"], |mut p, _| {
+        other_enum(&mut p);
+        p
+    });
+    let classes = CompiledClasses::new(Arc::new(Packages::new(vec![SearchPath::from_pattern(
+        dir.path(),
+        "*.u",
+    )])));
+    let mut editor = PackageEditor::new(classes.packages().get("MyPkg").unwrap());
+    let error = import_texture(
+        &mut editor,
+        &classes,
+        "T",
+        rgba(2, 2, |_| [0; 4]),
+        false,
+        TextureOptions::default(),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&error, ImportError::Invalid(m) if m.starts_with("TEXF_RGBA8 isn't a ELODSet")),
+        "{}",
+        error
     );
     // No `USize`.
     let message = refused_by(&["A", "R", "G", "B"], |mut p, _| {

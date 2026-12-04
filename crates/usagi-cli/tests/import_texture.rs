@@ -24,6 +24,49 @@ fn usagi(dir: &Path) -> Command {
     command
 }
 
+/// An enum export `name` with these values, in `b`.
+fn enumeration(b: &mut Builder, name: &str, values: &[&str]) -> i32 {
+    let enum_class = b.core_class("Enum");
+    let export = b.export(enum_class, 0, name);
+    let names: Vec<_> = values.iter().map(|v| NameRef(b.name(v))).collect();
+    let set = Enum {
+        field: Field {
+            super_field: ObjectRef::Null,
+            next: ObjectRef::Null,
+        },
+        names,
+    };
+    let data = [vec![0], b.saved(set)].concat();
+    b.set_data(export, data);
+    export
+}
+
+const LOD_SETS: [&str; 8] = [
+    "LODSET_None",
+    "LODSET_World",
+    "LODSET_PlayerSkin",
+    "LODSET_WeaponSkin",
+    "LODSET_Terrain",
+    "LODSET_Interface",
+    "LODSET_RenderMap",
+    "LODSET_Lightmap",
+];
+
+const FORMATS: [&str; 12] = [
+    "TEXF_P8",
+    "TEXF_RGBA7",
+    "TEXF_RGB16",
+    "TEXF_DXT1",
+    "TEXF_RGB8",
+    "TEXF_RGBA8",
+    "TEXF_NODATA",
+    "TEXF_DXT3",
+    "TEXF_DXT5",
+    "TEXF_L8",
+    "TEXF_G16",
+    "TEXF_RRRGGGBBB",
+];
+
 /// A game: `System/Default.ini` with its `Paths`, `System/Engine.u` with the
 /// class `Texture`, and `Textures/MyPkg.utx` with a group `Walls`.
 fn game() -> TempDir {
@@ -58,30 +101,8 @@ fn game() -> TempDir {
     s.field.next = ObjectRef::Null;
     let data = [vec![0], b.saved(s)].concat();
     b.set_data(color, data);
-    let enum_class = b.core_class("Enum");
-    let lod = b.export(enum_class, 0, "ELODSet");
-    let names: Vec<_> = [
-        "LODSET_None",
-        "LODSET_World",
-        "LODSET_PlayerSkin",
-        "LODSET_WeaponSkin",
-        "LODSET_Terrain",
-        "LODSET_Interface",
-        "LODSET_RenderMap",
-        "LODSET_Lightmap",
-    ]
-    .iter()
-    .map(|name| NameRef(b.name(name)))
-    .collect();
-    let set = Enum {
-        field: Field {
-            super_field: ObjectRef::Null,
-            next: ObjectRef::Null,
-        },
-        names,
-    };
-    let data = [vec![0], b.saved(set)].concat();
-    b.set_data(lod, data);
+    let lod = enumeration(&mut b, "ELODSet", &LOD_SETS);
+    let format = enumeration(&mut b, "ETextureFormat", &FORMATS);
     let texture = b.export(0, 0, "Texture");
     let byte = || PropertyKind::Byte {
         enumeration: ObjectRef::Null,
@@ -108,7 +129,12 @@ fn game() -> TempDir {
                 enumeration: ob(lod),
             },
         ),
-        ("Format", byte()),
+        (
+            "Format",
+            PropertyKind::Byte {
+                enumeration: ob(format),
+            },
+        ),
     ] {
         next = b.property(texture, name, kind, 1, 0, next);
     }
