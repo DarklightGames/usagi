@@ -103,6 +103,12 @@ impl Linker for OracleLinker {
     }
 }
 
+enum Declared<'a> {
+    Const(usagi_compiler::ConstHeader),
+    Enum(Vec<String>),
+    Struct(&'a usagi_core::ast::StructDeclaration),
+}
+
 #[derive(Default)]
 struct Tally {
     same: usize,
@@ -327,6 +333,220 @@ fn check_package(game: &Game, source: &Path, package_name: &str, tally: &mut Tal
                         ours.get(at),
                         theirs.get(at)
                     ));
+                }
+            }
+        }
+        // The class's consts, enums and structs.
+        {
+            let label = format!("{path} (types)");
+            // What the source declares: by name.
+            // Constants an array's size may name, and classes whose objects
+            // are auto-instanced.
+            let constant = |name: &str| -> Option<i32> {
+                for statement in &parsed.program.statements {
+                    if let ProgramStatement::ConstDeclaration(c) = &statement.data {
+                        if c.data.name.string.eq_ignore_ascii_case(name) {
+                            if let usagi_core::ast::Literal::Numeric(n) = &c.data.value.data {
+                                if let usagi_core::ast::NumericLiteral::Integer(i) = n.data {
+                                    return Some(i);
+                                }
+                            }
+                        }
+                    }
+                }
+                match env.find_field(&class, name) {
+                    Ok(Some(usagi_compiler::Field::Const(text))) => text.trim().parse().ok(),
+                    _ => None,
+                }
+            };
+            let auto = |name: &str| {
+                env.find_class_by_name(&class, name)
+                    .ok()
+                    .and_then(|c| c.package.class(c.export).ok())
+                    .is_some_and(|(c, _)| c.flags & 0x0020_0000 != 0)
+            };
+            let mut declared: Vec<(String, Declared)> = Vec::new();
+            for statement in &parsed.program.statements {
+                match &statement.data {
+                    ProgramStatement::ConstDeclaration(c) => {
+                        match usagi_compiler::const_header(&text, &c.data) {
+                            Ok(h) => declared.push((h.name.clone(), Declared::Const(h))),
+                            Err(e) => tally.different.push(format!("{label}: error: {e}")),
+                        }
+                    }
+                    ProgramStatement::EnumDeclaration(e) => {
+                        match usagi_compiler::enum_tags(&e.data) {
+                            Ok(t) => declared.push((e.data.name.string.clone(), Declared::Enum(t))),
+                            Err(e) => tally.different.push(format!("{label}: error: {e}")),
+                        }
+                    }
+                    ProgramStatement::StructDeclaration(st) => {
+                        declared.push((st.data.name.string.clone(), Declared::Struct(&st.data)))
+                    }
+                    ProgramStatement::FunctionDeclaration(f) => {
+                        declare_local_consts(&text, &f.data, &mut declared, tally, &label)
+                    }
+                    ProgramStatement::StateDeclaration(state) => {
+                        for inner in &state.statements {
+                            if let StateStatement::FunctionDeclaration(f) = inner {
+                                declare_local_consts(&text, &f.data, &mut declared, tally, &label)
+                            }
+                        }
+                    }
+                    ProgramStatement::VarDeclaration(var) => {
+                        match &var.data.type_ {
+                            usagi_core::ast::Type::Enum(e) => {
+                                match usagi_compiler::enum_tags(&e.data) {
+                                    Ok(t) => declared
+                                        .push((e.data.name.string.clone(), Declared::Enum(t))),
+                                    Err(e) => tally.different.push(format!("{label}: error: {e}")),
+                                }
+                            }
+                            usagi_core::ast::Type::Struct(st) => declared
+                                .push((st.data.name.string.clone(), Declared::Struct(&st.data))),
+                            _ => {}
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            // What the package has: the class's children that are one of these.
+            let mut compiled: Vec<(String, String, usize)> = Vec::new();
+            if let Ok(Some(structure)) = package.structure(class.export) {
+                let mut child = structure.children;
+                for _ in 0..package.exports().len() {
+                    let ObjectRef::Export(export) = child else {
+                        break;
+                    };
+                    let entry = &package.exports()[export];
+                    let kind = package.class_name(entry).to_string();
+                    let name = package.name(entry.object_name).to_string();
+                    if matches!(kind.as_str(), "Const" | "Enum" | "Struct") {
+                        compiled.push((name, kind.clone(), export));
+                    }
+                    child = match kind.as_str() {
+                        "Const" => package
+                            .read_native::<usagi_pkg::Const>(
+                                export,
+                                package.native_start(export).unwrap(),
+                            )
+                            .map(|(c, _)| c.field.next),
+                        "Enum" => package
+                            .read_native::<usagi_pkg::Enum>(
+                                export,
+                                package.native_start(export).unwrap(),
+                            )
+                            .map(|(c, _)| c.field.next),
+                        "Struct" => package
+                            .read_native::<usagi_pkg::Struct>(
+                                export,
+                                package.native_start(export).unwrap(),
+                            )
+                            .map(|(c, _)| c.field.next),
+                        _ => package
+                            .read_native::<usagi_pkg::Field>(
+                                export,
+                                package.native_start(export).unwrap(),
+                            )
+                            .map(|(c, _)| c.next),
+                    }
+                    .unwrap_or(ObjectRef::Null);
+                }
+            }
+            let mut names: Vec<String> = declared.iter().map(|(n, _)| n.to_lowercase()).collect();
+            names.sort();
+            let mut theirs: Vec<String> =
+                compiled.iter().map(|(n, _, _)| n.to_lowercase()).collect();
+            theirs.sort();
+            if names != theirs {
+                tally
+                    .different
+                    .push(format!("{label}: {names:?} / {theirs:?}"));
+            }
+            for (name, what) in &declared {
+                let Some((_, kind, export)) = compiled
+                    .iter()
+                    .find(|(n, _, _)| n.eq_ignore_ascii_case(name))
+                else {
+                    continue;
+                };
+                let start = package.native_start(*export).unwrap();
+                let wrong: Option<String> = match (what, kind.as_str()) {
+                    (Declared::Const(h), "Const") => {
+                        let (c, _) = package
+                            .read_native::<usagi_pkg::Const>(*export, start)
+                            .unwrap();
+                        let value = c.value.text();
+                        (value != h.value)
+                            .then(|| format!("const {name}: {:?} / {:?}", h.value, value))
+                    }
+                    (Declared::Enum(tags), "Enum") => {
+                        let (e, _) = package
+                            .read_native::<usagi_pkg::Enum>(*export, start)
+                            .unwrap();
+                        let theirs: Vec<String> = e
+                            .names
+                            .iter()
+                            .map(|n| package.name(n.0 as usize).to_lowercase())
+                            .collect();
+                        let ours: Vec<String> = tags.iter().map(|t| t.to_lowercase()).collect();
+                        (ours != theirs).then(|| format!("enum {name}: {ours:?} / {theirs:?}"))
+                    }
+                    (Declared::Struct(st), "Struct") => {
+                        let (c, _) = package
+                            .read_native::<usagi_pkg::Struct>(*export, start)
+                            .unwrap();
+                        let scope = usagi_pkg::Scope {
+                            package: Arc::clone(&package),
+                            export: *export,
+                        };
+                        match usagi_compiler::struct_header(st, 0, constant, auto) {
+                            Err(e) => Some(format!("struct {name}: {e}")),
+                            Ok(h) => {
+                                let own = packages.own_properties(&scope).unwrap_or_default();
+                                let mask = !(0x40_0000 | 0x20 | 0x200_0000);
+                                let a: Vec<_> = h
+                                    .members
+                                    .iter()
+                                    .map(|m| {
+                                        (
+                                            m.name.to_lowercase(),
+                                            m.array_dim,
+                                            m.flags & mask,
+                                            m.category
+                                                .clone()
+                                                .unwrap_or("None".into())
+                                                .to_lowercase(),
+                                        )
+                                    })
+                                    .collect();
+                                let b: Vec<_> = own
+                                    .iter()
+                                    .map(|d| {
+                                        (
+                                            d.name.to_lowercase(),
+                                            d.array_dim,
+                                            d.flags & mask,
+                                            d.category.to_lowercase(),
+                                        )
+                                    })
+                                    .collect();
+                                let flags = c.struct_flags.unwrap_or(0);
+                                if (h.flags & !4) != (flags & !4) && st.parent.is_none() {
+                                    Some(format!("struct {name}: flags {} / {}", h.flags, flags))
+                                } else if a != b {
+                                    Some(format!("struct {name}: members {a:?} / {b:?}"))
+                                } else {
+                                    None
+                                }
+                            }
+                        }
+                    }
+                    _ => Some(format!("{name}: kind {kind}")),
+                };
+                match wrong {
+                    Some(w) => tally.different.push(format!("{label}: {w}")),
+                    None => tally.same += 1,
                 }
             }
         }
@@ -595,4 +815,20 @@ fn compiled_functions_are_the_same_as_uccs() {
         "{} functions differ",
         tally.different.len()
     );
+}
+
+/// The constants a function's body declares, which are the class's.
+fn declare_local_consts<'a>(
+    text: &str,
+    f: &'a usagi_core::ast::FunctionDeclaration,
+    declared: &mut Vec<(String, Declared<'a>)>,
+    tally: &mut Tally,
+    label: &str,
+) {
+    for c in usagi_compiler::function_consts(f) {
+        match usagi_compiler::const_header(text, &c.data) {
+            Ok(h) => declared.push((h.name.clone(), Declared::Const(h))),
+            Err(e) => tally.different.push(format!("{label}: error: {e}")),
+        }
+    }
 }

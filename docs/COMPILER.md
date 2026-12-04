@@ -276,6 +276,19 @@ variable after the variables declared before it; and `array<int> V[2]` is
 a fixed array of `int`, as the size replaces the dynamic dimension. Not yet:
 comment strings, private and protected variables' object flags, offsets.
 
+Consts, enums and structs follow (`const_header`, `enum_tags`,
+`struct_header`, `function_consts`), matching the compiled package's for
+every class of the mod packages tried. A const's value is the source text
+from just after the `=` to the end of its token, so the space after the `=`
+is part of it (`" 163"`); a `const` in a function's code, however deeply
+nested, is the class's; an enum's tags are checked for duplicates and for
+at least one and at most 255; a struct's `STRUCT_` flags come from its
+modifiers and, for `STRUCT_Long`, from the struct it extends, and its
+members follow the rules of variables (an editable member's category is the
+struct's name, and a member of an auto-instanced class gets the inline and
+export flags). Not yet: a struct's extended struct's members and layout, and
+a `cppstruct` text.
+
 What whole-package parity needs, from reading `UObject::SavePackage`
 (`Core/Src/UnObj.cpp`) and `GetVarType`:
 

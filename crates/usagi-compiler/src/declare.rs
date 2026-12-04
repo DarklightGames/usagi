@@ -400,7 +400,7 @@ pub fn variable_headers(
     mut constant: impl FnMut(&str) -> Option<i32>,
     mut auto_instanced: impl FnMut(&str) -> bool,
 ) -> Result<Vec<VariableHeader>> {
-    use usagi_core::ast::{VarModifier, VarSize};
+    use usagi_core::ast::VarModifier;
     let mut flags = 0;
     let mut private = false;
     let mut protected = false;
@@ -458,15 +458,31 @@ pub fn variable_headers(
             flags |= CPF_EDIT_INLINE | CPF_EXPORT_OBJECT;
         }
     }
-    let dynamic = matches!(declaration.type_, Type::Array(_));
+    names_to_headers(
+        &declaration.names,
+        flags,
+        category,
+        private,
+        protected,
+        &mut constant,
+    )
+}
+
+/// One header for each name of a declaration, with its fixed array size.
+fn names_to_headers(
+    names: &[usagi_core::ast::AstNode<usagi_core::ast::VarName>],
+    flags: u32,
+    category: Option<String>,
+    private: bool,
+    protected: bool,
+    constant: &mut dyn FnMut(&str) -> Option<i32>,
+) -> Result<Vec<VariableHeader>> {
+    use usagi_core::ast::VarSize;
     let mut headers = Vec::new();
-    for name in &declaration.names {
+    for name in names {
         let array_dim = match &name.data.size {
             None => 1,
             Some(size) => {
-                if dynamic && matches!(declaration.type_, Type::Array(_)) {
-                    // `array<T> V[N]` is a fixed array of arrays.
-                }
                 let dim = match &size.data {
                     VarSize::IntegerLiteral(n) => match n.data {
                         NumericLiteral::Integer(n) => n,
@@ -604,4 +620,215 @@ pub fn variable_types(
             (ty, _) => resolve_type(env, class, ty),
         })
         .collect()
+}
+
+/// What a `const` declaration makes: its name and the value as written
+/// (`CompileConst` keeps the text from just after the `=` to the end of the
+/// value's token, spaces included).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConstHeader {
+    pub name: String,
+    pub value: String,
+}
+
+/// The constant `declaration` makes, with `source` the text it's in.
+pub fn const_header(
+    source: &str,
+    declaration: &usagi_core::ast::ConstDeclaration,
+) -> Result<ConstHeader> {
+    // From just after the `=`, so with the space after it if there is one.
+    let (name_end, span) = (declaration.name.span.end, &declaration.value.span);
+    let start = source
+        .get(name_end..span.start)
+        .and_then(|between| between.find('='))
+        .map(|at| name_end + at + 1);
+    let Some(text) = start.and_then(|start| source.get(start..span.end)) else {
+        bail!("const {}: Missing value", declaration.name.string);
+    };
+    Ok(ConstHeader {
+        name: declaration.name.string.clone(),
+        value: text.to_string(),
+    })
+}
+
+/// The tags of an enum, checked as `CompileEnum` checks them.
+pub fn enum_tags(declaration: &usagi_core::ast::EnumDeclaration) -> Result<Vec<String>> {
+    let mut tags: Vec<String> = Vec::new();
+    for tag in &declaration.values {
+        if tags.iter().any(|t| t.eq_ignore_ascii_case(&tag.string)) {
+            bail!("Duplicate enumeration tag {}", tag.string);
+        }
+        tags.push(tag.string.clone());
+        if tags.len() > 255 {
+            bail!("Exceeded maximum of 255 enumerators");
+        }
+    }
+    if tags.is_empty() {
+        bail!("Enumeration must contain at least one enumerator");
+    }
+    Ok(tags)
+}
+
+pub const STRUCT_NATIVE: u32 = 0x1;
+pub const STRUCT_EXPORT: u32 = 0x2;
+pub const STRUCT_LONG: u32 = 0x4;
+pub const STRUCT_INIT: u32 = 0x8;
+/// What a struct takes from the struct it extends (`STRUCT_Inherit`).
+pub const STRUCT_INHERIT: u32 = STRUCT_LONG;
+
+/// What a `struct` declaration makes: its flags and member variables.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StructHeader {
+    pub name: String,
+    /// `STRUCT_` flags, taking the extended struct's `parent_flags`.
+    pub flags: u32,
+    pub members: Vec<VariableHeader>,
+}
+
+/// The struct `declaration` makes. `parent_flags` is the flags of the struct
+/// it extends, if any.
+pub fn struct_header(
+    declaration: &usagi_core::ast::StructDeclaration,
+    parent_flags: u32,
+    mut constant: impl FnMut(&str) -> Option<i32>,
+    mut auto_instanced: impl FnMut(&str) -> bool,
+) -> Result<StructHeader> {
+    use usagi_core::ast::{StructModifier, StructVarModifier};
+    let mut flags = 0;
+    for modifier in &declaration.modifiers {
+        flags |= match modifier.data {
+            StructModifier::Native => STRUCT_NATIVE,
+            StructModifier::Export => STRUCT_EXPORT,
+            StructModifier::Long => STRUCT_LONG,
+            StructModifier::Init => STRUCT_INIT,
+            StructModifier::Transient => 0,
+        };
+    }
+    flags |= parent_flags & STRUCT_INHERIT;
+    let name = declaration.name.data.string.clone();
+    let mut members = Vec::new();
+    for member in &declaration.members {
+        let member = &member.data;
+        let mut flags = 0;
+        let (mut private, mut protected) = (false, false);
+        for modifier in &member.modifiers {
+            flags |= match modifier {
+                StructVarModifier::Config => CPF_CONFIG,
+                StructVarModifier::Const => CPF_CONST,
+                StructVarModifier::EdFindable => CPF_ED_FINDABLE,
+                StructVarModifier::EditConst => CPF_EDIT_CONST,
+                StructVarModifier::EditConstArray => CPF_EDIT_CONST_ARRAY,
+                StructVarModifier::EditInline => CPF_EDIT_INLINE,
+                StructVarModifier::EditInlineNotify => CPF_EDIT_INLINE | CPF_EDIT_INLINE_NOTIFY,
+                StructVarModifier::EditInlineUse => CPF_EDIT_INLINE | CPF_EDIT_INLINE_USE,
+                StructVarModifier::Export => CPF_EXPORT_OBJECT,
+                StructVarModifier::GlobalConfig => CPF_GLOBAL_CONFIG | CPF_CONFIG,
+                StructVarModifier::Localized => CPF_LOCALIZED,
+                StructVarModifier::NoExport => CPF_NO_EXPORT,
+                StructVarModifier::Private => {
+                    private = true;
+                    protected = false;
+                    0
+                }
+                StructVarModifier::Protected => {
+                    protected = true;
+                    0
+                }
+                StructVarModifier::Public => {
+                    private = false;
+                    0
+                }
+                StructVarModifier::Transient => CPF_TRANSIENT,
+            };
+        }
+        if let Type::Identifier(class) = &member.type_ {
+            if auto_instanced(&class.string) {
+                flags |= CPF_EDIT_INLINE | CPF_EXPORT_OBJECT;
+            }
+        }
+        // An editable member's category is the struct's name.
+        let mut category = None;
+        if member.is_editable {
+            flags |= CPF_EDIT;
+            category = Some(name.clone());
+        }
+        members.extend(names_to_headers(
+            &member.names,
+            flags,
+            category,
+            private,
+            protected,
+            &mut constant,
+        )?);
+    }
+    Ok(StructHeader {
+        name,
+        flags,
+        members,
+    })
+}
+
+/// The constants a function's code declares, wherever in it. UCC makes
+/// them the class's (`CompileConst( Class )`).
+pub fn function_consts(
+    function: &usagi_core::ast::FunctionDeclaration,
+) -> Vec<&usagi_core::ast::AstNode<usagi_core::ast::ConstDeclaration>> {
+    use usagi_core::ast::{CodeStatement, CodeStatementOrBlock, FunctionBodyStatement};
+
+    fn block<'a>(
+        b: &'a CodeStatementOrBlock,
+        out: &mut Vec<&'a usagi_core::ast::AstNode<usagi_core::ast::ConstDeclaration>>,
+    ) {
+        match b {
+            CodeStatementOrBlock::CodeBlock(block) => {
+                for s in &block.statements {
+                    statement(&s.data, out);
+                }
+            }
+            CodeStatementOrBlock::CodeStatement(s) => statement(&s.data, out),
+        }
+    }
+    fn statement<'a>(
+        s: &'a CodeStatement,
+        out: &mut Vec<&'a usagi_core::ast::AstNode<usagi_core::ast::ConstDeclaration>>,
+    ) {
+        match s {
+            CodeStatement::ConstDeclaration(c) => out.push(c),
+            CodeStatement::ForEach(f) => block(&f.body.data, out),
+            CodeStatement::For(f) => block(&f.body.data, out),
+            CodeStatement::While(w) => block(&w.body.data, out),
+            CodeStatement::DoUntil(d) => block(&d.body.data, out),
+            CodeStatement::Switch(sw) => {
+                for case in &sw.cases {
+                    for s in &case.statements {
+                        statement(&s.data, out);
+                    }
+                }
+            }
+            CodeStatement::Conditional(c) => {
+                if let Some(body) = &c.if_statement.body {
+                    block(&body.data, out);
+                }
+                for elif in &c.elif_statements {
+                    block(&elif.body.data, out);
+                }
+                if let Some(e) = &c.else_statement {
+                    block(&e.body.data, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut out = Vec::new();
+    if let Some(body) = &function.body {
+        for s in &body.statements {
+            match s {
+                FunctionBodyStatement::ConstDeclaration(c) => out.push(c),
+                FunctionBodyStatement::CodeStatement(s) => statement(&s.data, &mut out),
+                FunctionBodyStatement::LocalDeclaration(_) => {}
+            }
+        }
+    }
+    out
 }
