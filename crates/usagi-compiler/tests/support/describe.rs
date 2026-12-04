@@ -104,11 +104,21 @@ pub fn chain(package: &Package, class: &str) -> Vec<String> {
         names.push(format!("{}:{kind}", package.name(e.object_name)));
         let start = package.native_start(i).unwrap_or(0);
         at = match kind.as_str() {
-            "Function" => package.read_native::<Function>(i, start).map(|r| r.0.structure.field.next),
-            "State" => package.read_native::<State>(i, start).map(|r| r.0.structure.field.next),
-            "Struct" => package.read_native::<Struct>(i, start).map(|r| r.0.field.next),
-            "Enum" => package.read_native::<Enum>(i, start).map(|r| r.0.field.next),
-            "Const" => package.read_native::<usagi_pkg::Const>(i, start).map(|r| r.0.field.next),
+            "Function" => package
+                .read_native::<Function>(i, start)
+                .map(|r| r.0.structure.field.next),
+            "State" => package
+                .read_native::<State>(i, start)
+                .map(|r| r.0.structure.field.next),
+            "Struct" => package
+                .read_native::<Struct>(i, start)
+                .map(|r| r.0.field.next),
+            "Enum" => package
+                .read_native::<Enum>(i, start)
+                .map(|r| r.0.field.next),
+            "Const" => package
+                .read_native::<usagi_pkg::Const>(i, start)
+                .map(|r| r.0.field.next),
             _ => package.property_decl(i).map(|r| r.field.next),
         }
         .unwrap_or(ObjectRef::Null);

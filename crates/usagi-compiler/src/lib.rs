@@ -30,7 +30,7 @@ pub use declare::{
     variable_headers, variable_types,
 };
 pub use env::{Env, Field, LayoutItem, layout_size};
-pub use import::{ClassText, class_text, replication_position};
+pub use import::{ClassText, class_text, code_position, replication_position};
 pub use link::Linker;
 pub use types::{Cls, Kind, Ty};
 

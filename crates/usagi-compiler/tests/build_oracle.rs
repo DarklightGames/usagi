@@ -34,6 +34,59 @@ fn source_files(dir: &Path, out: &mut Vec<PathBuf>) {
 
 /// Every object of a package by lowercase path: its class, what it
 /// extends, its flags and its data, all in text with references as paths.
+/// The text without the code in it (`script: Script { ... }`), which isn't
+/// built yet.
+fn without_code(text: &str) -> String {
+    let marker = "script: script {";
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(marker) {
+        out.push_str(&rest[..at]);
+        out.push_str("script: <code>");
+        let mut depth = 0;
+        let mut end = at + marker.len() - 1;
+        for (i, c) in rest[at..].char_indices() {
+            match c {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = at + i + 1;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The text with `line: N, text_pos: N` made the same, for classes whose
+/// source isn't what was compiled.
+fn without_positions(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("line: ") {
+        out.push_str(&rest[..at]);
+        let tail = &rest[at..];
+        match tail.find("script: ") {
+            Some(end) if end < 60 => {
+                out.push_str("line: -, text_pos: -, ");
+                rest = &tail[end..];
+            }
+            _ => {
+                out.push_str("line: ");
+                rest = &tail[6..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 fn objects(package: &Package) -> BTreeMap<String, String> {
     let mut map = BTreeMap::new();
     for i in 0..package.exports().len() {
@@ -53,7 +106,7 @@ fn objects(package: &Package) -> BTreeMap<String, String> {
         );
         // Names have the spelling their first use gave them (table order
         // isn't built yet), so case is left out.
-        map.insert(path.to_lowercase(), text.to_lowercase());
+        map.insert(path.to_lowercase(), without_code(&text.to_lowercase()));
     }
     map
 }
@@ -121,22 +174,50 @@ fn built_package_is_the_same_as_uccs() {
     let mut ours = Package::from_bytes(&bytes).expect("it reads");
     ours.name = name.clone();
     if let Ok(class) = std::env::var("USAGI_BUILD_CHAIN") {
-        println!("OURS   {}", support::describe::chain(&ours, &class).join(" "));
-        println!("THEIRS {}", support::describe::chain(&compiled, &class).join(" "));
+        println!(
+            "OURS   {}",
+            support::describe::chain(&ours, &class).join(" ")
+        );
+        println!(
+            "THEIRS {}",
+            support::describe::chain(&compiled, &class).join(" ")
+        );
     }
     let ours = objects(&ours);
     // Only what the source makes: no defaults yet, so objects UCC makes
     // beyond declarations (and the code in them) are left out.
+    // Classes compiled from the source as it is now.
+    let current: std::collections::BTreeSet<String> = ours
+        .iter()
+        .filter(|(path, text)| {
+            path.ends_with(".scripttext") && theirs.get(*path).is_some_and(|t| t == *text)
+        })
+        .map(|(path, _)| path.trim_end_matches(".scripttext").to_string())
+        .collect();
+    let class_of = |path: &str| -> String {
+        let mut parts: Vec<&str> = path.split('.').collect();
+        parts.truncate(2);
+        parts.join(".")
+    };
     let mut same = 0;
     let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
     let mut shown = 0;
     for (path, text) in &ours {
-        match theirs.get(path) {
+        let normal = |s: &String| {
+            if current.contains(&class_of(path)) {
+                s.clone()
+            } else {
+                without_positions(s)
+            }
+        };
+        let (text, theirs_text) = (normal(text), theirs.get(path).map(&normal));
+        let text = &text;
+        match theirs_text.as_ref() {
             Some(t) if t == text => same += 1,
             Some(t) => {
                 let kind = text.split(" | ").next().unwrap().to_string();
                 *kinds.entry(format!("different {kind}")).or_default() += 1;
-                if shown < 400 {
+                if shown < 40 {
                     shown += 1;
                     let at = text
                         .bytes()
@@ -144,14 +225,20 @@ fn built_package_is_the_same_as_uccs() {
                         .position(|(a, b)| a != b)
                         .unwrap_or(0)
                         .saturating_sub(60);
-                    let cut = |s: &str| s.replace('\n', " ").chars().skip(at).take(260).collect::<String>();
+                    let cut = |s: &str| {
+                        s.replace('\n', " ")
+                            .chars()
+                            .skip(at)
+                            .take(260)
+                            .collect::<String>()
+                    };
                     println!("{path}\n  ours:   {}\n  theirs: {}", cut(text), cut(t));
                 }
             }
             None => {
                 let kind = text.split(" | ").next().unwrap().to_string();
                 *kinds.entry(format!("only ours {kind}")).or_default() += 1;
-                if shown < 400 {
+                if shown < 40 {
                     shown += 1;
                     println!("only ours: {path}");
                 }

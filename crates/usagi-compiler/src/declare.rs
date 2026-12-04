@@ -496,7 +496,7 @@ pub fn variable_headers(
 }
 
 /// One header for each name of a declaration, with its fixed array size.
-fn names_to_headers(
+pub(crate) fn names_to_headers(
     names: &[usagi_core::ast::AstNode<usagi_core::ast::VarName>],
     flags: u32,
     category: Option<String>,

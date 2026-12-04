@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 
 use usagi_core::ast::{Program, ProgramStatement, Type};
 use usagi_pkg::archive::{FString, NameRef, Saver, Serialize};
+use usagi_pkg::script::Expr;
 use usagi_pkg::{
     Class, Const, Enum, Field as PkgField, Guid, ObjectFlags, ObjectRef, Package, PackageEditor,
     Packages, PropertyDecl, PropertyKind, Scope, State, Struct, TextBuffer, write_properties,
@@ -22,14 +23,17 @@ use usagi_pkg::{
 
 use crate::declare::{
     CPF_AUTOMATED, CPF_EDIT_INLINE, CPF_EXPORT_OBJECT, CPF_NATIVE, ParentClass, VarType,
-    VariableHeader, class_header, const_header, enum_tags, struct_has_flag, struct_header,
-    struct_parent, type_has_flag, variable_headers,
+    VariableHeader, class_header, const_header, enum_tags, function_header, struct_has_flag,
+    struct_header, struct_parent, type_has_flag, variable_headers,
 };
 use crate::env::{Env, Field};
 use crate::{Result, bail};
 
 /// `RF_Public | RF_LoadForClient | RF_LoadForServer | RF_LoadForEdit`
 /// (`Core/Inc/UnObjBas.h`): the flags of most things a class declares.
+const CPF_NET: u32 = 0x0000_0020;
+const FUNC_NET: u32 = 0x0000_0040;
+const FUNC_NET_RELIABLE: u32 = 0x0000_0080;
 const OBJECT_FLAGS: u32 = 0x0007_0004;
 /// `RF_Final`: set for a private variable, which isn't public.
 const RF_FINAL: u32 = 0x0000_0080;
@@ -71,11 +75,31 @@ impl<T> Slot<T> {
 /// A record with a `UField`'s link to the next field.
 trait Linked {
     fn field(&mut self) -> &mut PkgField;
+    /// What a replication definition does to it.
+    fn replicate(&mut self, _offset: u16, _reliable: bool) {}
 }
 
 impl Linked for PropertyDecl {
     fn field(&mut self) -> &mut PkgField {
         &mut self.field
+    }
+    fn replicate(&mut self, offset: u16, _reliable: bool) {
+        self.flags |= CPF_NET;
+        self.rep_offset = Some(offset);
+    }
+}
+impl Linked for usagi_pkg::Function {
+    fn field(&mut self) -> &mut PkgField {
+        &mut self.structure.field
+    }
+    fn replicate(&mut self, offset: u16, reliable: bool) {
+        self.flags |= FUNC_NET | if reliable { FUNC_NET_RELIABLE } else { 0 };
+        self.rep_offset = Some(offset);
+    }
+}
+impl Linked for State {
+    fn field(&mut self) -> &mut PkgField {
+        &mut self.structure.field
     }
 }
 impl Linked for Struct {
@@ -102,7 +126,13 @@ struct Added {
     /// Whether it's a property (the first variable of a struct goes first;
     /// the rest follow the last one).
     property: bool,
+    /// Its name, and whether it's a function.
+    name: String,
+    function: bool,
     set_next: Arc<dyn Fn(ObjectRef) + Send + Sync>,
+    /// Makes it replicated, with the offset of its condition and whether
+    /// it's reliable.
+    replicate: Arc<dyn Fn(u16, bool) + Send + Sync>,
 }
 
 /// Makes the fields of a list follow one another.
@@ -110,6 +140,50 @@ fn chain(list: &[Added]) {
     for pair in list.windows(2) {
         (pair[0].set_next)(pair[1].object);
     }
+}
+
+/// Links a class's fields and makes them its children.
+fn relink(fields: &[Added], record: &Slot<Class>) {
+    chain(fields);
+    let first = fields.first().map_or(ObjectRef::Null, |a| a.object);
+    record.with(|c| c.state.structure.children = first);
+}
+
+/// A function whose code is still to be compiled.
+struct FnWork<'a> {
+    added: Added,
+    slot: Slot<usagi_pkg::Function>,
+    declaration: &'a usagi_core::ast::FunctionDeclaration,
+    /// Its parameters and return value, then its locals.
+    children: Vec<Added>,
+}
+
+/// A state whose code is still to be compiled.
+struct StateWork<'a> {
+    added: Added,
+    slot: Slot<State>,
+    declaration: &'a usagi_core::ast::StateDeclaration,
+    /// Its functions, the last declared first.
+    functions: Vec<FnWork<'a>>,
+}
+
+/// A function or state of a class.
+enum Item<'a> {
+    Function(FnWork<'a>),
+    State(StateWork<'a>),
+}
+
+/// What's left to do for a class once every class is declared: the second
+/// pass.
+struct ClassWork<'a> {
+    source: &'a Source,
+    object: ObjectRef,
+    record: Slot<Class>,
+    /// Its fields as linked, for replication.
+    fields: Vec<Added>,
+    /// Its functions and states, the last declared first (the order UCC
+    /// compiles them in).
+    items: Vec<Item<'a>>,
 }
 
 /// What a class's building keeps until its record is filled in.
@@ -130,6 +204,10 @@ pub struct Builder<'a> {
     /// The packages classes are looked for in, besides this one.
     visible: Vec<String>,
     classes: HashMap<String, ClassObjects>,
+    /// The classes' second passes, in the order they were declared.
+    work: Vec<ClassWork<'a>>,
+    /// The source of each class of the package, by lowercase name.
+    sources: HashMap<String, &'a Source>,
     /// The classes whose declarations haven't been made yet, by lowercase
     /// name.
     todo: HashMap<String, (&'a Source, ObjectRef, Slot<Class>)>,
@@ -163,6 +241,8 @@ impl<'a> Builder<'a> {
             synced: false,
             visible,
             classes: HashMap::new(),
+            work: Vec::new(),
+            sources: HashMap::new(),
             todo: HashMap::new(),
             others: HashMap::new(),
         })
@@ -206,6 +286,11 @@ impl<'a> Builder<'a> {
             }
         }
         for (source, _) in &stubs {
+            if let Some(name) = class_name_of(source) {
+                self.sources.insert(name.to_lowercase(), *source);
+            }
+        }
+        for (source, _) in &stubs {
             let Some(name) = class_name_of(source) else {
                 continue;
             };
@@ -213,6 +298,11 @@ impl<'a> Builder<'a> {
             if let Some((source, object, record)) = self.todo.remove(&name.to_lowercase()) {
                 self.declarations(source, object, &record)?;
             }
+        }
+        // The second pass: the code, each class after the other.
+        let work = std::mem::take(&mut self.work);
+        for mut class in work {
+            self.second_pass(&mut class)?;
         }
         Ok(self.editor)
     }
@@ -316,10 +406,16 @@ impl<'a> Builder<'a> {
     ) -> Result<(Added, Slot<T>)> {
         let (object, slot) = self.add(class, outer, name, flags, record, Vec::new())?;
         let setter = slot.clone();
+        let replicator = slot.clone();
         let added = Added {
             object,
             property: false,
+            name: name.to_string(),
+            function: false,
             set_next: Arc::new(move |next| setter.with(|r| r.field().next = next)),
+            replicate: Arc::new(move |offset, reliable| {
+                replicator.with(|r| r.replicate(offset, reliable))
+            }),
         };
         Ok((added, slot))
     }
@@ -330,6 +426,13 @@ impl<'a> Builder<'a> {
         let lower = path.to_lowercase();
         if let Some(found) = self.paths.get(&lower) {
             return Ok(*found);
+        }
+        // A bare name, or a name in a group of a package, is found wherever
+        // it is, as UCC finds it among the objects it has loaded.
+        if let Some(full) = self.find_anywhere(&lower)? {
+            if !full.eq_ignore_ascii_case(path) {
+                return self.object(&full);
+            }
         }
         let mut segments = path.split('.');
         let package = segments.next().unwrap_or(path);
@@ -354,6 +457,57 @@ impl<'a> Builder<'a> {
                 .map_err(|e| crate::CompileError(e.to_string()))?;
         }
         Ok(outer)
+    }
+
+    /// The full path of the object a bare name or a `Package.Name` stands
+    /// for, when it isn't an object by that exact path.
+    fn find_anywhere(&mut self, lower: &str) -> Result<Option<String>> {
+        let (package, name) = match lower.split_once('.') {
+            None => (None, lower),
+            Some((package, name)) if !name.contains('.') => (Some(package), name),
+            _ => return Ok(None),
+        };
+        let suffix = format!(".{name}");
+        let mut packages: Vec<String> = match package {
+            Some(package) => vec![package.to_string()],
+            None => self.visible.iter().map(|p| p.to_lowercase()).collect(),
+        };
+        packages.reverse();
+        for package in packages {
+            if self.packages.get(&package).is_none() {
+                continue;
+            }
+            let index = self.index_of(&package)?;
+            // Only objects of the package itself or of its groups, not a
+            // class's members.
+            let mut keys: Vec<&String> = Vec::new();
+            for key in index.keys() {
+                if !(key.starts_with(&format!("{package}.")) && key.ends_with(&suffix)) {
+                    continue;
+                }
+                let parent = &key[..key.len() - suffix.len()];
+                let in_group = match index.get(parent) {
+                    None => true,
+                    Some(&export) => class_of(&self.packages, &package, export).1 == "Package",
+                };
+                if in_group {
+                    keys.push(key);
+                }
+            }
+            keys.sort();
+            // The object itself, before any in a group.
+            if let Some(found) = keys.iter().min_by_key(|k| k.len()) {
+                if package_exact(lower, found) {
+                    return Ok(None);
+                }
+                let export = index[*found];
+                let loaded = self.packages.get(&package);
+                return Ok(loaded
+                    .and_then(|l| l.full_path(ObjectRef::Export(export)))
+                    .or_else(|| Some((*found).clone())));
+            }
+        }
+        Ok(None)
     }
 
     /// The objects of a package of the game, by path.
@@ -532,7 +686,7 @@ impl<'a> Builder<'a> {
     /// the variables in order.
     fn declarations(
         &mut self,
-        source: &Source,
+        source: &'a Source,
         object: ObjectRef,
         record: &Slot<Class>,
     ) -> Result<()> {
@@ -542,6 +696,7 @@ impl<'a> Builder<'a> {
         // The class's fields, first first: a new field goes to the front,
         // a variable after the last one there is.
         let mut fields: Vec<Added> = Vec::new();
+        let mut items: Vec<Item<'a>> = Vec::new();
         // The flags and types of the class's variables, for its own flags.
         let mut held: Vec<(u32, Option<VarType>)> = Vec::new();
         for statement in &program.statements {
@@ -568,6 +723,29 @@ impl<'a> Builder<'a> {
                 ProgramStatement::StructDeclaration(s) => {
                     let added = self.declare_struct(program, object, &s.data)?;
                     fields.insert(0, added);
+                }
+                ProgramStatement::FunctionDeclaration(f) => {
+                    let (added, delegate, slot, children) =
+                        self.declare_function(source, &class_path, object, None, &f.data)?;
+                    fields.insert(0, added.clone());
+                    items.insert(
+                        0,
+                        Item::Function(FnWork {
+                            added,
+                            slot,
+                            declaration: &f.data,
+                            children,
+                        }),
+                    );
+                    if let Some(delegate) = delegate {
+                        let at = fields.iter().rposition(|a| a.property).map_or(0, |i| i + 1);
+                        fields.insert(at, delegate);
+                    }
+                }
+                ProgramStatement::StateDeclaration(st) => {
+                    let work =
+                        self.declare_state(source, &class_path, object, st, &mut fields, record)?;
+                    items.insert(0, Item::State(work));
                 }
                 ProgramStatement::VarDeclaration(v) => {
                     // A type a variable declares is made first, and is the
@@ -606,20 +784,23 @@ impl<'a> Builder<'a> {
                             name.data.size.is_some(),
                         )?;
                         held.push((flags, t.ok()));
-                        let at = fields
-                            .iter()
-                            .rposition(|a| a.property)
-                            .map_or(0, |i| i + 1);
+                        let at = fields.iter().rposition(|a| a.property).map_or(0, |i| i + 1);
                         fields.insert(at, added);
                     }
                 }
                 _ => {}
             }
+            relink(&fields, record);
         }
-        chain(&fields);
-        let children = fields.first().map_or(ObjectRef::Null, |a| a.object);
-        record.with(|c| c.state.structure.children = children);
-        self.finish_class(source, object, record, &held)
+        self.finish_class(source, object, record, &held)?;
+        self.work.push(ClassWork {
+            source,
+            object,
+            record: record.clone(),
+            fields,
+            items,
+        });
+        Ok(())
     }
 
     fn declare_enum(
@@ -709,6 +890,559 @@ impl<'a> Builder<'a> {
             slot.with(|s| s.children = first.object);
         }
         Ok(added)
+    }
+
+    /// A function: its object, its parameters and what it overrides. A
+    /// delegate also has the property that holds it, which comes back.
+    fn declare_function(
+        &mut self,
+        source: &Source,
+        class_path: &str,
+        outer: ObjectRef,
+        state: Option<&Scope>,
+        declaration: &usagi_core::ast::FunctionDeclaration,
+    ) -> Result<(Added, Option<Added>, Slot<usagi_pkg::Function>, Vec<Added>)> {
+        let env = self.env()?;
+        let class = env.class(class_path)?;
+        let inherited = crate::declare::inherited_flags(
+            &env,
+            &class,
+            state.map(|s| env.name(s)).as_deref(),
+            &declaration.name.string,
+        )
+        .unwrap_or(0);
+        let header = function_header(declaration, inherited)?;
+        // What it overrides: in a state, the same function of the state it
+        // extends, else the class's; in a class, the superclass's.
+        let super_path = {
+            let packages = &env.packages;
+            let named = |f: &usagi_pkg::FunctionDecl| f.name.eq_ignore_ascii_case(&header.name);
+            let found = match state {
+                Some(state) => env
+                    .superclass(state)
+                    .and_then(|parent| packages.find_in_state_chain(&parent, &header.friendly_name))
+                    .filter(|f| named(f))
+                    .or_else(|| {
+                        packages
+                            .find_functions(&class, &header.friendly_name)
+                            .and_then(|all| all.into_iter().find(|f| named(f)))
+                    }),
+                None => env.superclass(&class).and_then(|parent| {
+                    packages
+                        .find_functions(&parent, &header.friendly_name)
+                        .and_then(|all| all.into_iter().find(|f| named(f)))
+                }),
+            };
+            found
+                .filter(|f| f.flags & FUNC_PRIVATE == 0)
+                .map(|f| env.path(&f.scope))
+        };
+        let super_ref = match &super_path {
+            Some(path) => self.object(path)?,
+            None => ObjectRef::Null,
+        };
+        let net = crate::declare::net_flags(inherited, None);
+        let friendly = self.name_ref(&header.friendly_name);
+        let function_class = self.core("Function")?;
+        let (position_line, position_at) = match &declaration.body {
+            Some(body) => crate::import::code_position(
+                &source.text,
+                &crate::import::class_text(&source.text).script_text,
+                body_start(&source.text, body.span.start),
+            ),
+            None => crate::import::code_position(
+                &source.text,
+                &crate::import::class_text(&source.text).script_text,
+                declaration_end(&source.text, declaration.name.span.end),
+            ),
+        };
+        let (mut added, slot) = self.add_field(
+            function_class,
+            outer,
+            &header.name,
+            OBJECT_FLAGS,
+            usagi_pkg::Function {
+                structure: Struct {
+                    field: PkgField {
+                        super_field: super_ref,
+                        next: ObjectRef::Null,
+                    },
+                    friendly_name: friendly,
+                    struct_flags: Some(0),
+                    line: position_line,
+                    text_pos: position_at,
+                    ..Struct::default()
+                },
+                native: header.native,
+                operator_precedence: header.operator_precedence,
+                flags: header.flags | net,
+                ..usagi_pkg::Function::default()
+            },
+        )?;
+        added.function = true;
+        self.editor
+            .set_super_struct(added.object, super_ref)
+            .map_err(|e| crate::CompileError(e.to_string()))?;
+        // Its parameters, then its return value.
+        let mut children: Vec<Added> = Vec::new();
+        let env = self.env()?;
+        let class = env.class(class_path)?;
+        let mut types: Vec<(&Type, bool, i32)> = Vec::new();
+        for a in &declaration.arguments {
+            let mut constant = |n: &str| const_value(&source.program, &env, &class, n);
+            let dim = crate::declare::names_to_headers(
+                std::slice::from_ref(&a.data.name),
+                0,
+                None,
+                false,
+                false,
+                &mut constant,
+            )?[0]
+                .array_dim;
+            types.push((&a.data.type_, a.data.name.data.size.is_some(), dim));
+        }
+        if let Some(ty) = &declaration.return_type {
+            types.push((ty, false, 1));
+        }
+        for (parameter, (ty, sized, array_dim)) in header.parameters.iter().zip(types) {
+            let vh = VariableHeader {
+                name: parameter.name.clone(),
+                array_dim,
+                flags: parameter.flags,
+                category: None,
+                private: false,
+                protected: false,
+            };
+            let (param, _) = self.property(&env, &class, added.object, &vh, ty, sized)?;
+            children.push(param);
+        }
+        chain(&children);
+        if let Some(first) = children.first() {
+            slot.with(|f| f.structure.children = first.object);
+        }
+        // A delegate's property.
+        let delegate = if header.flags & FUNC_DELEGATE != 0 {
+            let vh = crate::declare::delegate_variable(&header.friendly_name);
+            let delegate_class = self.core("DelegateProperty")?;
+            let category = self.name_ref("None");
+            let (mut property, _) = self.add_field(
+                delegate_class,
+                outer,
+                &vh.name,
+                OBJECT_FLAGS,
+                PropertyDecl {
+                    array_dim: 1,
+                    flags: vh.flags | CPF_NEED_CTOR_LINK,
+                    category,
+                    kind: PropertyKind::Delegate {
+                        function: added.object,
+                    },
+                    ..PropertyDecl::default()
+                },
+            )?;
+            property.property = true;
+            Some(property)
+        } else {
+            None
+        };
+        Ok((added, delegate, slot, children))
+    }
+
+    /// A state: its object and the functions it declares.
+    fn declare_state(
+        &mut self,
+        source: &'a Source,
+        class_path: &str,
+        outer: ObjectRef,
+        declaration: &'a usagi_core::ast::StateDeclaration,
+        class_fields: &mut Vec<Added>,
+        class_record: &Slot<Class>,
+    ) -> Result<StateWork<'a>> {
+        let env = self.env()?;
+        let class = env.class(class_path)?;
+        // The state it extends, or the one it overrides.
+        let parent = match &declaration.parent {
+            Some(p) => env.packages.find_state(&class, &p.string),
+            None => env
+                .superclass(&class)
+                .and_then(|c| env.packages.find_state(&c, &declaration.name.string)),
+        };
+        let inherited = match &parent {
+            Some(p) => env.read::<State>(p).map(|(s, _)| s.probe_mask).unwrap_or(0),
+            None => 0,
+        };
+        let header = crate::declare::state_header(declaration, inherited);
+        let parent_ref = match &parent {
+            Some(p) => self.object(&env.path(p))?,
+            None => ObjectRef::Null,
+        };
+        let state_class = self.core("State")?;
+        let friendly = self.name_ref(&declaration.name.string);
+        let (added, slot) = self.add_field(
+            state_class,
+            outer,
+            &declaration.name.string,
+            OBJECT_FLAGS,
+            State {
+                structure: Struct {
+                    field: PkgField {
+                        super_field: parent_ref,
+                        next: ObjectRef::Null,
+                    },
+                    friendly_name: friendly,
+                    struct_flags: Some(0),
+                    line: -1,
+                    text_pos: -1,
+                    ..Struct::default()
+                },
+                probe_mask: header.probe_mask,
+                ignore_mask: header.ignore_mask,
+                label_table_offset: 0xFFFF,
+                state_flags: header.flags,
+            },
+        )?;
+        self.editor
+            .set_super_struct(added.object, parent_ref)
+            .map_err(|e| crate::CompileError(e.to_string()))?;
+        class_fields.insert(0, added.clone());
+        relink(class_fields, class_record);
+        let env = self.env()?;
+        let class = env.class(class_path)?;
+        let Some(state_scope) = env.packages.find_state(&class, &declaration.name.string) else {
+            bail!("state '{}' isn't in the package", declaration.name.string);
+        };
+        let mut functions: Vec<Added> = Vec::new();
+        let mut works: Vec<FnWork<'a>> = Vec::new();
+        for statement in &declaration.statements {
+            match statement {
+                usagi_core::ast::StateStatement::FunctionDeclaration(f) => {
+                    let (function, _, function_slot, children) = self.declare_function(
+                        source,
+                        class_path,
+                        added.object,
+                        Some(&state_scope),
+                        &f.data,
+                    )?;
+                    functions.insert(0, function.clone());
+                    works.insert(
+                        0,
+                        FnWork {
+                            added: function,
+                            slot: function_slot,
+                            declaration: &f.data,
+                            children,
+                        },
+                    );
+                    chain(&functions);
+                    if let Some(first) = functions.first() {
+                        slot.with(|s| s.structure.children = first.object);
+                    }
+                }
+                usagi_core::ast::StateStatement::ConstDeclaration(c) => {
+                    let header = const_header(&source.text, &c.data)?;
+                    let class_ref = self.core("Const")?;
+                    let (constant, _) = self.add_field(
+                        class_ref,
+                        class_object_of(&self.paths, class_path),
+                        &header.name,
+                        OBJECT_FLAGS & !RF_PUBLIC,
+                        Const {
+                            field: PkgField::default(),
+                            value: fstring(&header.value),
+                        },
+                    )?;
+                    class_fields.insert(0, constant);
+                    relink(class_fields, class_record);
+                }
+            }
+        }
+        chain(&functions);
+        if let Some(first) = functions.first() {
+            slot.with(|s| s.structure.children = first.object);
+        }
+        relink(class_fields, class_record);
+        Ok(StateWork {
+            added,
+            slot,
+            declaration,
+            functions: works,
+        })
+    }
+
+    /// The second pass over a class: its replication, then its functions and
+    /// states, each compiled, and the dependencies they leave.
+    fn second_pass(&mut self, work: &mut ClassWork<'a>) -> Result<()> {
+        let source = work.source;
+        let program = &source.program;
+        let class_path = self.editor_path(work.object);
+        let env = self.env()?;
+        let class = env.class(&class_path)?;
+        // The class itself, and the class it extends.
+        let mut depends: Vec<String> = vec![class_path.clone()];
+        if let Some(parent) = env.superclass(&class) {
+            depends.push(env.path(&parent));
+        }
+        for statement in &program.statements {
+            let ProgramStatement::ReplicationBlock(block) = &statement.data else {
+                continue;
+            };
+            let mut linker = BuildLinker::new(self);
+            let result =
+                crate::compile::compile_replication(&env, &mut linker, &class, block, &source.text);
+            let (found, failure) = linker.finish();
+            let replication = result?;
+            if let Some(failure) = failure {
+                return Err(failure);
+            }
+            depends.extend(found);
+            let position = crate::import::replication_position(
+                &crate::import::class_text(&source.text).script_text,
+            );
+            work.record.with(|c| {
+                c.state.structure.script = usagi_pkg::script::Script {
+                    size: 0,
+                    exprs: replication.script.clone(),
+                };
+                if let Some((line, at)) = position {
+                    c.state.structure.line = line;
+                    c.state.structure.text_pos = at;
+                }
+            });
+            for member in &replication.members {
+                if let Some(field) = work.fields.iter().find(|f| {
+                    f.name.eq_ignore_ascii_case(&member.name)
+                        && f.function == member.function
+                        && (f.property || f.function)
+                }) {
+                    (field.replicate)(member.offset, member.reliable);
+                }
+            }
+        }
+        for item in &mut work.items {
+            match item {
+                Item::Function(function) => {
+                    let found = self.compile_function_item(source, &class_path, None, function)?;
+                    depends.extend(found);
+                }
+                Item::State(state) => {
+                    let state_name = state.declaration.name.string.clone();
+                    for function in &mut state.functions {
+                        let found = self.compile_function_item(
+                            source,
+                            &class_path,
+                            Some(&state_name),
+                            function,
+                        )?;
+                        depends.extend(found);
+                    }
+                    let found = self.compile_state_item(source, &class_path, state)?;
+                    depends.extend(found);
+                }
+            }
+        }
+        // The dependencies, each with its class's script text's checksum.
+        let mut list = Vec::new();
+        for (i, path) in depends.iter().enumerate() {
+            let class = self.object(path)?;
+            let crc = self.script_crc(path);
+            list.push(usagi_pkg::Dependency {
+                class,
+                deep: u32::from(i < 2),
+                script_text_crc: crc,
+            });
+        }
+        work.record.with(|c| c.dependencies = list);
+        Ok(())
+    }
+
+    /// The checksum of a class's script text: from this package's source
+    /// if it's one of its classes, else from the compiled package's.
+    fn script_crc(&self, path: &str) -> u32 {
+        if path.eq_ignore_ascii_case("core.class") {
+            return 0;
+        }
+        if let Some((package, name)) = path.split_once('.') {
+            if package.eq_ignore_ascii_case(&self.name) {
+                if let Some(source) = self.sources.get(&name.to_lowercase()) {
+                    return usagi_pkg::str_crc(
+                        &crate::import::class_text(&source.text).script_text,
+                    );
+                }
+            }
+        }
+        let Some(scope) = self.packages.class_scope(path) else {
+            return 0;
+        };
+        let Ok((record, _)) = scope.package.class(scope.export) else {
+            return 0;
+        };
+        let ObjectRef::Export(i) = record.state.structure.script_text else {
+            return 0;
+        };
+        let Ok(start) = scope.package.native_start(i) else {
+            return 0;
+        };
+        match scope.package.read_native::<TextBuffer>(i, start) {
+            Ok((text, _)) => usagi_pkg::str_crc(&text.text.text()),
+            Err(_) => 0,
+        }
+    }
+
+    /// A function's locals and code. The classes its code uses come back.
+    fn compile_function_item(
+        &mut self,
+        source: &Source,
+        class_path: &str,
+        state: Option<&str>,
+        work: &mut FnWork<'a>,
+    ) -> Result<Vec<String>> {
+        let declaration = work.declaration;
+        let program = &source.program;
+        // Its locals follow its parameters.
+        if let Some(body) = &declaration.body {
+            for statement in &body.statements {
+                let usagi_core::ast::FunctionBodyStatement::LocalDeclaration(local) = statement
+                else {
+                    continue;
+                };
+                let env = self.env()?;
+                let class = env.class(class_path)?;
+                let mut constant = |n: &str| const_value(program, &env, &class, n);
+                let headers = crate::declare::names_to_headers(
+                    &local.names,
+                    0,
+                    None,
+                    false,
+                    false,
+                    &mut constant,
+                )?;
+                for (header, name) in headers.iter().zip(&local.names) {
+                    let (added, _) = self.property(
+                        &env,
+                        &class,
+                        work.added.object,
+                        header,
+                        &local.type_,
+                        name.data.size.is_some(),
+                    )?;
+                    work.children.push(added);
+                    chain(&work.children);
+                    let first = work.children[0].object;
+                    work.slot.with(|f| f.structure.children = first);
+                }
+            }
+        }
+        let name = &declaration.name.string;
+        let env = self.env()?;
+        let class = env.class(class_path)?;
+        let scope = match state {
+            Some(state) => env.packages.find_state(&class, state),
+            None => Some(class.clone()),
+        };
+        let Some(scope) = scope else {
+            bail!("state isn't in the package");
+        };
+        let ObjectRef::Export(export) = work.added.object else {
+            bail!("a function isn't an export");
+        };
+        let Some(function) = env
+            .packages
+            .own_functions(&scope)
+            .and_then(|all| all.into_iter().find(|f| f.scope.export == export))
+        else {
+            bail!("function '{name}' isn't in the package");
+        };
+        let mut depends = Vec::new();
+        let exprs = match &declaration.body {
+            Some(_) => {
+                let mut linker = BuildLinker::new(self);
+                let result = match state {
+                    None => crate::compile::compile_function(
+                        &env,
+                        &mut linker,
+                        &class,
+                        &function,
+                        declaration,
+                        &source.text,
+                    ),
+                    Some(state) => crate::compile::compile_state_function(
+                        &env,
+                        &mut linker,
+                        &class,
+                        state,
+                        &function,
+                        declaration,
+                        &source.text,
+                    ),
+                };
+                let (found, failure) = linker.finish();
+                let exprs = result
+                    .map_err(|e| crate::CompileError(format!("{}.{name}: {e}", class_path)))?;
+                if let Some(failure) = failure {
+                    return Err(failure);
+                }
+                depends = found;
+                exprs
+            }
+            // Declared but not defined: nothing to do, or for a native
+            // function its parameters.
+            None => {
+                let mut exprs = Vec::new();
+                if function.flags & FUNC_NATIVE != 0 {
+                    for parameter in &work.children {
+                        if parameter.property {
+                            exprs.push(Expr::NativeParm(parameter.object));
+                        }
+                    }
+                    exprs.push(Expr::Nothing);
+                } else {
+                    exprs.push(Expr::Return(Box::new(Expr::Nothing)));
+                }
+                exprs.push(Expr::EndOfScript);
+                exprs
+            }
+        };
+        work.slot.with(|f| {
+            f.structure.script = usagi_pkg::script::Script { size: 0, exprs };
+        });
+        Ok(depends)
+    }
+
+    /// A state's code. The classes it uses come back.
+    fn compile_state_item(
+        &mut self,
+        source: &Source,
+        class_path: &str,
+        work: &mut StateWork<'a>,
+    ) -> Result<Vec<String>> {
+        let env = self.env()?;
+        let class = env.class(class_path)?;
+        let mut linker = BuildLinker::new(self);
+        let result = crate::compile::compile_state(
+            &env,
+            &mut linker,
+            &class,
+            work.declaration,
+            &source.text,
+        );
+        let (found, failure) = linker.finish();
+        let code = result.map_err(|e| {
+            crate::CompileError(format!(
+                "{}.{}: {e}",
+                class_path, work.declaration.name.string
+            ))
+        })?;
+        if let Some(failure) = failure {
+            return Err(failure);
+        }
+        work.slot.with(|s| {
+            s.structure.script = usagi_pkg::script::Script {
+                size: 0,
+                exprs: code.exprs,
+            };
+            s.label_table_offset = code.label_table_offset;
+        });
+        Ok(found)
     }
 
     /// The class's own record: its flags, config, GUID and the rest.
@@ -1164,4 +1898,87 @@ fn fstring(text: &str) -> FString {
         units.push(0);
         FString::Utf16(units)
     }
+}
+
+/// The export of the class at `path` in this package.
+fn class_object_of(paths: &HashMap<String, ObjectRef>, path: &str) -> ObjectRef {
+    paths
+        .get(&path.to_lowercase())
+        .copied()
+        .unwrap_or(ObjectRef::Null)
+}
+
+/// The byte offset just after the `{` a function's body starts with, given
+/// where the body's span starts (at the `{`, or after it).
+fn body_start(text: &str, start: usize) -> usize {
+    if text.get(start..).is_some_and(|rest| rest.starts_with('{')) {
+        return start + 1;
+    }
+    match text.get(..start).and_then(|before| before.rfind('{')) {
+        Some(at) => at + 1,
+        None => start,
+    }
+}
+
+/// The byte offset just after the `;` that ends a function's declaration
+/// with no body, given where its name ends.
+fn declaration_end(text: &str, from: usize) -> usize {
+    match text.get(from..).and_then(|rest| rest.find(';')) {
+        Some(at) => from + at + 1,
+        None => from,
+    }
+}
+
+const FUNC_PRIVATE: u32 = 0x0004_0000;
+const FUNC_DELEGATE: u32 = 0x0010_0000;
+
+const FUNC_NATIVE: u32 = 0x0000_0400;
+
+/// The linker of a package being built: it finds objects by path, adding
+/// imports, and notes what the code depends on.
+struct BuildLinker<'b, 'a> {
+    builder: &'b mut Builder<'a>,
+    depends: Vec<String>,
+    failure: Option<crate::CompileError>,
+}
+
+impl<'b, 'a> BuildLinker<'b, 'a> {
+    fn new(builder: &'b mut Builder<'a>) -> Self {
+        BuildLinker {
+            builder,
+            depends: Vec::new(),
+            failure: None,
+        }
+    }
+
+    /// What the code depended on, and what went wrong with an object it
+    /// named.
+    fn finish(self) -> (Vec<String>, Option<crate::CompileError>) {
+        (self.depends, self.failure)
+    }
+}
+
+impl crate::Linker for BuildLinker<'_, '_> {
+    fn object(&mut self, path: &str) -> ObjectRef {
+        match self.builder.object(path) {
+            Ok(object) => object,
+            Err(e) => {
+                self.failure.get_or_insert(e);
+                ObjectRef::Null
+            }
+        }
+    }
+
+    fn name(&mut self, name: &str) -> NameRef {
+        self.builder.name_ref(name)
+    }
+
+    fn depend(&mut self, class: &str) {
+        self.depends.push(class.to_string());
+    }
+}
+
+/// Whether `found` is the path `lower` itself.
+fn package_exact(lower: &str, found: &str) -> bool {
+    lower == found
 }
