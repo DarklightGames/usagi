@@ -15,8 +15,11 @@ mod link;
 mod types;
 
 pub use compile::{StateCode, compile_function, compile_state, compile_state_function};
-pub use declare::{FunctionHeader, ParameterHeader, function_header, inherited_flags};
-pub use env::Env;
+pub use declare::{
+    FunctionHeader, ParameterHeader, VarType, VariableHeader, delegate_variable, function_header,
+    inherited_flags, resolve_type, variable_headers, variable_types,
+};
+pub use env::{Env, Field};
 pub use link::Linker;
 pub use types::{Cls, Kind, Ty};
 

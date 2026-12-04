@@ -262,6 +262,20 @@ the one it overrides; and a name has the spelling the engine saw first (a
 name is case-insensitive), so an object's name in a package may differ in
 case from the source.
 
+Variables follow (`variable_headers`, `variable_types`, `delegate_variable`):
+a `var` declaration's names, fixed array sizes (a constant's value too),
+`CPF_` flags, category and type (a byte's enum, an object's or `class<>`'s
+class, a struct, a dynamic array's element), matching the compiled
+package's for every class of the mod packages tried. What the oracle showed:
+variable order is source order (UCC's property sorting is switched off,
+`if( 0 )`); `var()` with no category, or `automated`, takes the class's name
+as its category; a variable of a class with `CLASS_AutoInstancedProps` gets
+`CPF_EditInline | CPF_ExportObject` when the property is saved
+(`UObjectProperty::Serialize`); a delegate declaration adds a `__Name__Delegate`
+variable after the variables declared before it; and `array<int> V[2]` is
+a fixed array of `int`, as the size replaces the dynamic dimension. Not yet:
+comment strings, private and protected variables' object flags, offsets.
+
 What whole-package parity needs, from reading `UObject::SavePackage`
 (`Core/Src/UnObj.cpp`) and `GetVarType`:
 

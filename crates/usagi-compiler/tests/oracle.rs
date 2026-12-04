@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use usagi_compiler::{
-    Env, Linker, compile_function, compile_state, compile_state_function, function_header,
-    inherited_flags,
+    Env, Linker, VarType, compile_function, compile_state, compile_state_function,
+    delegate_variable, function_header, inherited_flags, variable_headers, variable_types,
 };
 use usagi_core::ast::{ProgramStatement, StateStatement};
 use usagi_core::source::decode;
@@ -152,6 +152,184 @@ fn check_package(game: &Game, source: &Path, package_name: &str, tally: &mut Tal
         let path = format!("{package_name}.{class_name}");
         let class = packages.class_scope(&path).expect("the compiled class");
         let functions = packages.own_functions(&class).expect("its functions");
+        // The class's variables.
+        {
+            let mut headers = Vec::new();
+            let mut types: Vec<Result<VarType, usagi_compiler::CompileError>> = Vec::new();
+            let mut failed = None;
+            for statement in &parsed.program.statements {
+                match &statement.data {
+                    ProgramStatement::VarDeclaration(var) => {
+                        let auto = |name: &str| {
+                            env.find_class_by_name(&class, name)
+                                .ok()
+                                .and_then(|c| c.package.class(c.export).ok())
+                                .is_some_and(|(c, _)| c.flags & 0x0020_0000 != 0)
+                        };
+                        let constant = |name: &str| -> Option<i32> {
+                            for statement in &parsed.program.statements {
+                                if let ProgramStatement::ConstDeclaration(c) = &statement.data {
+                                    if c.data.name.string.eq_ignore_ascii_case(name) {
+                                        if let usagi_core::ast::Literal::Numeric(n) =
+                                            &c.data.value.data
+                                        {
+                                            if let usagi_core::ast::NumericLiteral::Integer(i) =
+                                                n.data
+                                            {
+                                                return Some(i);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            match env.find_field(&class, name) {
+                                Ok(Some(usagi_compiler::Field::Const(text))) => {
+                                    text.trim().parse().ok()
+                                }
+                                _ => None,
+                            }
+                        };
+                        match variable_headers(&class_name, &var.data, constant, auto) {
+                            Ok(h) => {
+                                types.extend(variable_types(&env, &class, &var.data));
+                                headers.extend(h)
+                            }
+                            Err(e) => failed = Some(e.to_string()),
+                        }
+                    }
+                    ProgramStatement::FunctionDeclaration(f)
+                        if f.data
+                            .types
+                            .iter()
+                            .any(|t| t.type_ == usagi_core::ast::FunctionTypeType::Delegate) =>
+                    {
+                        headers.push(delegate_variable(&f.data.name.string));
+                        types.push(Ok(VarType::Name));
+                    }
+                    _ => {}
+                }
+            }
+            let label = format!("{path} (variables)");
+            if let Some(e) = failed {
+                tally.different.push(format!("{label}: error: {e}"));
+            } else if let Some(own) = packages.own_properties(&class) {
+                let mask = !(0x40_0000 | 0x20 | 0x200_0000);
+                let ours: Vec<(String, i32, u32, String)> = headers
+                    .iter()
+                    .map(|h| {
+                        (
+                            h.name.to_lowercase(),
+                            h.array_dim,
+                            h.flags & mask,
+                            h.category.clone().unwrap_or("None".into()).to_lowercase(),
+                        )
+                    })
+                    .collect();
+                let theirs: Vec<(String, i32, u32, String)> = own
+                    .iter()
+                    .map(|d| {
+                        (
+                            d.name.to_lowercase(),
+                            d.array_dim,
+                            d.flags & mask,
+                            d.category.to_lowercase(),
+                        )
+                    })
+                    .collect();
+                // Their types, where it's not a delegate.
+                let mut wrong_type = None;
+                for (i, d) in own.iter().enumerate() {
+                    let Some(ty) = types.get(i) else { break };
+                    if d.name.starts_with("__") && d.name.ends_with("__Delegate") {
+                        continue;
+                    }
+                    let norm = |p: &Option<String>| {
+                        p.as_deref()
+                            .map(|p| p.rsplit('.').next().unwrap_or(p).to_lowercase())
+                    };
+                    fn shape(
+                        t: &usagi_pkg::Type,
+                        norm: &dyn Fn(&Option<String>) -> Option<String>,
+                        env: &Env,
+                    ) -> String {
+                        match t {
+                            usagi_pkg::Type::Byte(e) => format!(
+                                "byte {}",
+                                e.as_ref()
+                                    .map(|s| env.path(s).rsplit('.').next().unwrap().to_lowercase())
+                                    .unwrap_or_default()
+                            ),
+                            usagi_pkg::Type::Int => "int".into(),
+                            usagi_pkg::Type::Bool => "bool".into(),
+                            usagi_pkg::Type::Float => "float".into(),
+                            usagi_pkg::Type::Name => "name".into(),
+                            usagi_pkg::Type::Str => "str".into(),
+                            usagi_pkg::Type::Object { class, meta_class } => match meta_class {
+                                Some(_) => {
+                                    format!("class {}", norm(meta_class).unwrap_or_default())
+                                }
+                                None => format!("object {}", norm(class).unwrap_or_default()),
+                            },
+                            usagi_pkg::Type::Struct(name, _) => {
+                                format!("struct {}", name.to_lowercase())
+                            }
+                            usagi_pkg::Type::Array(inner) => {
+                                format!("array {}", shape(inner, norm, env))
+                            }
+                            other => format!("{other:?}"),
+                        }
+                    }
+                    fn ours(t: &VarType) -> String {
+                        match t {
+                            VarType::Byte(e) => {
+                                format!("byte {}", e.as_deref().unwrap_or("").to_lowercase())
+                            }
+                            VarType::Int => "int".into(),
+                            VarType::Bool => "bool".into(),
+                            VarType::Float => "float".into(),
+                            VarType::Name => "name".into(),
+                            VarType::Str => "str".into(),
+                            VarType::Object(c) => format!("object {}", c.to_lowercase()),
+                            VarType::Class(c) => format!("class {}", c.to_lowercase()),
+                            VarType::Struct(s) => format!("struct {}", s.to_lowercase()),
+                            VarType::Array(i) => format!("array {}", ours(i)),
+                        }
+                    }
+                    let theirs_shape = shape(&d.ty, &norm, &env);
+                    match ty {
+                        Ok(t) => {
+                            if ours(t) != theirs_shape {
+                                wrong_type =
+                                    Some(format!("{}: {} / {}", d.name, ours(t), theirs_shape));
+                                break;
+                            }
+                        }
+                        Err(e) => {
+                            wrong_type = Some(format!("{}: {e}", d.name));
+                            break;
+                        }
+                    }
+                }
+                if let Some(wrong) = wrong_type {
+                    tally.different.push(format!("{label}: type {wrong}"));
+                } else if ours == theirs {
+                    tally.same += 1;
+                } else {
+                    let at = ours
+                        .iter()
+                        .zip(theirs.iter())
+                        .position(|(a, b)| a != b)
+                        .unwrap_or(ours.len().min(theirs.len()));
+                    tally.different.push(format!(
+                        "{label}: differs at {at} of {}/{}: {:?} / {:?}",
+                        ours.len(),
+                        theirs.len(),
+                        ours.get(at),
+                        theirs.get(at)
+                    ));
+                }
+            }
+        }
         // Every function with a body: the class's, then each state's.
         let mut jobs: Vec<(Option<String>, &usagi_core::ast::FunctionDeclaration)> = Vec::new();
         for statement in &parsed.program.statements {
