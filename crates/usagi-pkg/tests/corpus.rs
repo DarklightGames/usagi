@@ -15,7 +15,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use std::sync::Arc;
-use usagi_pkg::{Error, ObjectRef, Package, Packages, Resaved, SearchPath, write_properties};
+use usagi_pkg::{
+    Error, ObjectRef, Package, PackageEditor, Packages, Resaved, SearchPath, write_properties,
+};
 
 const EXTENSIONS: &[&str] = &["u", "utx", "ukx", "uax", "usx", "rom", "ut2"];
 
@@ -467,4 +469,68 @@ fn tagged_properties_are_written_as_they_were_read() {
         .filter(|o| *o != "same" && *o != "same properties, other bytes")
         .collect();
     assert!(others.is_empty(), "{:?}", by_outcome);
+}
+
+/// Adding a name to every package, and writing it: the package reads back as
+/// it was with the name added, and writing that again changes nothing.
+#[test]
+#[ignore = "needs a game's packages: set USAGI_PKG_CORPUS"]
+fn packages_are_edited_and_written() {
+    let (root, found) = corpus();
+    let folders = std::env::var("USAGI_PKG_CLASSES").unwrap_or_else(|_| format!("{}/System", root));
+    let packages = Packages::new(
+        folders
+            .split(':')
+            .map(|folder| SearchPath::from_pattern(Path::new(folder), "*.u"))
+            .collect(),
+    );
+    let (mut good, mut bad) = (0, 0);
+    for (path, _) in &found {
+        let shown = path
+            .strip_prefix(&root)
+            .unwrap_or(path)
+            .display()
+            .to_string();
+        let is_class_package = path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("u"));
+        let package = if is_class_package {
+            packages.get(&usagi_pkg::package_name(path)).unwrap()
+        } else {
+            Arc::new(Package::read(path).unwrap())
+        };
+        let mut editor = PackageEditor::new(package.clone());
+        let name = editor.name("UsagiCorpusTestName");
+        let result = editor.to_bytes(&packages).and_then(|bytes| {
+            // `Packages` keeps what it works out by package name.
+            let mut written = Package::from_bytes(&bytes)?;
+            written.name = package.name.clone();
+            let same_objects = written.names()[..name] == *package.names()
+                && written.imports() == package.imports()
+                && written.exports().len() == package.exports().len()
+                && (0..written.exports().len()).all(|i| {
+                    let (a, b) = (&written.exports()[i], &package.exports()[i]);
+                    (a.class, a.super_struct, a.outer, a.object_name, a.flags)
+                        == (b.class, b.super_struct, b.outer, b.object_name, b.flags)
+                });
+            let again = PackageEditor::new(Arc::new(written)).to_bytes(&packages)?;
+            Ok((same_objects, again == bytes))
+        });
+        match result {
+            Ok((true, true)) => good += 1,
+            Ok((objects, stable)) => {
+                println!(
+                    "DIFFERENT {}: objects as they were: {}; written again as it was: {}",
+                    shown, objects, stable
+                );
+                bad += 1;
+            }
+            Err(e) => {
+                println!("ERROR {}: {}", shown, e);
+                bad += 1;
+            }
+        }
+    }
+    println!("{} packages: {} good, {} bad", found.len(), good, bad);
+    assert_eq!(bad, 0);
 }

@@ -214,6 +214,11 @@ impl Package {
         Ok(out)
     }
 
+    /// The tables, for [`PackageEditor`](crate::PackageEditor).
+    pub(crate) fn tables(&self) -> &Tables {
+        &self.tables
+    }
+
     /// The name table.
     pub fn names(&self) -> &[NameEntry] {
         &self.tables.names

@@ -262,7 +262,7 @@ impl Tables {
     /// Checks that every object reference is in range, that imports are
     /// only inside imports (the engine asserts it), and that no object is
     /// inside itself.
-    fn check_references(&self) -> Result<()> {
+    pub(crate) fn check_references(&self) -> Result<()> {
         for (i, import) in self.imports.iter().enumerate() {
             let object = ObjectRef::Import(i);
             if let ObjectRef::Export(_) = import.outer {

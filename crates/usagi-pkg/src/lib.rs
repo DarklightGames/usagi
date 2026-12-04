@@ -40,6 +40,7 @@ mod bsp;
 mod class;
 pub mod diff;
 mod edit;
+mod editor;
 mod error;
 mod flags;
 mod geometry;
@@ -73,6 +74,7 @@ pub use class::{
     Struct, TextBuffer,
 };
 pub use edit::set_package_flags;
+pub use editor::PackageEditor;
 pub use error::{Error, Result};
 pub use flags::{ObjectFlags, PackageFlags};
 pub use geometry::{

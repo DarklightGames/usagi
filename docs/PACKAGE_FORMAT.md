@@ -1237,3 +1237,30 @@ they were, each at its own offset, through its type, with no gaps:
 
 Versions this doesn't read (the engine converts or skips older formats):
 levels before 98, terrains before 83, fonts before licensee version 29.
+
+### Changing a package
+
+`PackageEditor` (`src/editor.rs`) adds names, imports and exports to a package
+and writes it again. Nothing already in a package is changed or removed, so
+every index (names, `ObjectRef`s) stays what it is and what refers to it
+stays right: a name in a tagged property is still the same name.
+
+Adding anything moves the data after it, so `PackageEditor::to_bytes` lays the
+package out as [Writing a package](#writing-a-package) does, and for each
+export in order writes its data at the offset it gets: an original export
+through `Packages::resave`, a new one by the function that was given for it,
+which is told that offset. Every export is written through its type, so what
+has no type is refused (`Error::Unwritable`, naming the export), and nothing
+is copied.
+
+The summary's last generation gets the new name and export counts, as
+`SavePackage` does (`Core/Src/UnObj.cpp`: `Generations.Last()`), and the GUID
+is kept (`PackageEditor::summary` can change it). A name that's added has the
+flags `RF_Public` and the three `RF_LoadFor*`. A package needs its name set
+(`Package::name`, which a package read from a file has): `Packages` keeps what
+it works out about classes by it.
+
+Checked on all 701 packages: each with a name added reads back with the same
+names, imports, and exports (classes, outers, names and flags) and writing
+that again gives the same bytes. `tests/corpus.rs`
+(`packages_are_edited_and_written`) does it.

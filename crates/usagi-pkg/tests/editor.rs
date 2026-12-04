@@ -1,0 +1,284 @@
+//! Changing a package and writing it again (`PackageEditor`).
+
+mod common;
+
+use std::sync::Arc;
+
+use common::builder::Builder;
+use usagi_pkg::archive::{Archive, LazyArray, Saver, Serialize};
+use usagi_pkg::{Error, Mipmap, ObjectFlags, ObjectRef, Package, PackageEditor, Packages, Texture};
+
+const FLAGS: ObjectFlags = ObjectFlags(0x0007_0004);
+
+fn texture() -> Texture {
+    Texture {
+        mips: vec![Mipmap {
+            data: LazyArray {
+                seek_pos: None,
+                items: vec![1, 2, 3, 4],
+            },
+            u_size: 2,
+            v_size: 2,
+            u_bits: 1,
+            v_bits: 1,
+        }],
+    }
+}
+
+/// An export's data: no tagged properties (`None`), then a texture, as saved
+/// at `offset`.
+fn texture_data(offset: usize) -> Vec<u8> {
+    let mut saver = Saver::new(128, 29).at(offset);
+    saver.bytes(&mut vec![0], 0, "raw").unwrap();
+    texture().serialize(&mut saver).unwrap();
+    saver.into_bytes()
+}
+
+/// A package with a texture, `Thing`, saved where it is.
+fn package() -> Arc<Package> {
+    let mut b = Builder::new();
+    let package = b.package("Engine");
+    let class = b.import("Core", "Class", package, "Texture");
+    let export = b.export(class, 0, "Thing");
+    b.set_flags(export, FLAGS.0);
+    b.set_data(export, texture_data(0));
+    let offset = Package::from_bytes(&b.bytes()).unwrap().exports()[0]
+        .serial_offset
+        .unwrap();
+    b.set_data(export, texture_data(offset as usize));
+    let mut package = Package::from_bytes(&b.bytes()).unwrap();
+    package.name = "MyPkg".to_string();
+    Arc::new(package)
+}
+
+fn packages() -> Packages {
+    Packages::new(Vec::new())
+}
+
+/// The mipmaps' pixels an export's texture has, which are the same wherever
+/// the texture is saved.
+fn mips(package: &Package, export: usize) -> Vec<Vec<u8>> {
+    let texture: Texture = package.read_native(export, 1).unwrap().0;
+    texture.mips.into_iter().map(|m| m.data.items).collect()
+}
+
+#[test]
+fn a_package_that_isnt_changed_is_written_as_it_was() {
+    let package = package();
+    let editor = PackageEditor::new(package.clone());
+    let bytes = editor.to_bytes(&packages()).unwrap();
+    // Only the summary's last generation is different: the engine saves it
+    // with the counts (the test's package has zeros).
+    let written = Package::from_bytes(&bytes).unwrap();
+    assert_eq!(written.export_data(0), package.export_data(0));
+    assert_eq!(written.names(), package.names());
+    assert_eq!(written.imports(), package.imports());
+    assert_eq!(written.exports(), package.exports());
+    // And once it has them, writing is the identity.
+    let again = PackageEditor::new(Arc::new(written))
+        .to_bytes(&packages())
+        .unwrap();
+    assert_eq!(again, bytes);
+}
+
+#[test]
+fn adding_a_name_moves_the_data_and_what_is_in_it() {
+    let package = package();
+    let mut editor = PackageEditor::new(package.clone());
+    let before = editor.names().len();
+    let name = editor.name("BrandNewName");
+    assert_eq!(name, before);
+    // Names are case-insensitive, and not added twice.
+    assert_eq!(editor.name("brandnewname"), name);
+    assert_eq!(editor.name("BrandNewName"), name);
+    assert_eq!(editor.find_name("BRANDNEWNAME"), Some(name));
+    assert_eq!(editor.find_name("Absent"), None);
+    assert_eq!(editor.names().len(), before + 1);
+
+    let bytes = editor.to_bytes(&packages()).unwrap();
+    let written = Package::from_bytes(&bytes).unwrap();
+    assert_eq!(written.names().len(), before + 1);
+    assert_eq!(written.names()[name].name, "BrandNewName");
+    assert!(written.exports()[0].serial_offset > package.exports()[0].serial_offset);
+    // The texture's mipmaps' offsets are those of where it is now.
+    assert_eq!(
+        written.export_data(0),
+        texture_data(written.exports()[0].serial_offset.unwrap() as usize)
+    );
+    assert_eq!(mips(&written, 0), mips(&package, 0));
+    // What was written is what's read as it was written: again, no changes.
+    let again = PackageEditor::new(Arc::new(written))
+        .to_bytes(&packages())
+        .unwrap();
+    assert_eq!(again, bytes);
+}
+
+#[test]
+fn a_new_export_is_made_for_the_offset_it_gets() {
+    let package = package();
+    let mut editor = PackageEditor::new(package.clone());
+    let class = ObjectRef::Import(1);
+    let name = editor.name("Fresh");
+    let outer = ObjectRef::Null;
+    let export = editor.add(class, outer, "Fresh", FLAGS, |at| Ok(texture_data(at)));
+    assert_eq!(export, ObjectRef::Export(1));
+    assert_eq!(editor.exports()[1].object_name, name);
+    assert_eq!(editor.exports().len(), 2);
+
+    let bytes = editor.to_bytes(&packages()).unwrap();
+    let written = Package::from_bytes(&bytes).unwrap();
+    assert_eq!(written.exports().len(), 2);
+    assert_eq!(written.object_name(export), Some("Fresh"));
+    let at = written.exports()[1].serial_offset.unwrap() as usize;
+    assert_eq!(written.export_data(1), texture_data(at));
+    assert_eq!(mips(&written, 1), mips(&package, 0));
+    // After the first one's data, and the original is as it was.
+    assert_eq!(
+        at,
+        written.exports()[0].serial_offset.unwrap() as usize
+            + written.exports()[0].serial_size as usize
+    );
+    assert_eq!(mips(&written, 0), mips(&package, 0));
+    assert_eq!(package.exports().len(), 1);
+}
+
+#[test]
+fn an_export_with_no_data_has_no_offset() {
+    let mut editor = PackageEditor::new(package());
+    let package_class = editor.import("Core", "Class", ObjectRef::Null, "Package");
+    let class = package_class.unwrap();
+    let group = editor.add_empty(class, ObjectRef::Null, "Group", FLAGS);
+    let bytes = editor.to_bytes(&packages()).unwrap();
+    let written = Package::from_bytes(&bytes).unwrap();
+    let export = &written.exports()[1];
+    assert_eq!(group, ObjectRef::Export(1));
+    assert_eq!((export.serial_size, export.serial_offset), (0, None));
+}
+
+#[test]
+fn imports_are_found_before_they_are_added() {
+    let mut editor = PackageEditor::new(package());
+    let imports = editor.imports().len();
+    let engine = editor
+        .import("Core", "Package", ObjectRef::Null, "Engine")
+        .unwrap();
+    // `Engine` is the package the original has.
+    assert_eq!(engine, ObjectRef::Import(0));
+    assert_eq!(editor.imports().len(), imports);
+    let again = editor
+        .import("core", "package", ObjectRef::Null, "ENGINE")
+        .unwrap();
+    assert_eq!(again, engine);
+    let class = editor.import("Core", "Class", engine, "Cubemap").unwrap();
+    assert_eq!(class, ObjectRef::Import(imports));
+    assert_eq!(
+        editor.import("Core", "Class", engine, "Cubemap").unwrap(),
+        class
+    );
+    assert_eq!(editor.imports().len(), imports + 1);
+    // An import is in an import, never in an export or one that isn't there.
+    for outer in [ObjectRef::Export(0), ObjectRef::Import(50)] {
+        match editor.import("Core", "Class", outer, "Nope") {
+            Err(Error::Unwritable(message)) => assert!(message.contains("import"), "{}", message),
+            other => panic!("expected an error, got {:?}", other),
+        }
+    }
+    let bytes = editor.to_bytes(&packages()).unwrap();
+    let written = Package::from_bytes(&bytes).unwrap();
+    assert_eq!(written.object_name(class), Some("Cubemap"));
+    assert_eq!(written.full_path(class).as_deref(), Some("Engine.Cubemap"));
+}
+
+#[test]
+fn the_last_generation_gets_the_new_counts() {
+    let mut editor = PackageEditor::new(package());
+    editor.name("Another");
+    let bytes = editor.to_bytes(&packages()).unwrap();
+    let written = Package::from_bytes(&bytes).unwrap();
+    let last = written.summary.generations.last().unwrap();
+    assert_eq!(last.name_count as usize, written.names().len());
+    assert_eq!(last.export_count as usize, written.exports().len());
+    // The GUID stays.
+    assert_eq!(written.summary.guid, editor.package().summary.guid);
+}
+
+#[test]
+fn data_that_cant_be_written_again_is_refused_with_its_export() {
+    // An actor with a byte after its properties: nothing says what it is.
+    let mut b = Builder::new();
+    let package = b.package("Engine");
+    let class = b.import("Core", "Class", package, "Actor");
+    let export = b.export(class, 0, "Odd");
+    b.set_data(export, vec![0, 7]);
+    let package = Arc::new(Package::from_bytes(&b.bytes()).unwrap());
+    let editor = PackageEditor::new(package);
+    match editor.to_bytes(&packages()) {
+        Err(Error::Unwritable(message)) => {
+            assert!(message.contains("export 1 (Odd)"), "{}", message)
+        }
+        other => panic!("expected an error, got {:?}", other),
+    }
+}
+
+#[test]
+fn a_failing_new_export_is_reported_with_its_name() {
+    let mut editor = PackageEditor::new(package());
+    editor.add(ObjectRef::Import(1), ObjectRef::Null, "Bad", FLAGS, |_| {
+        Err(Error::InvalidData {
+            offset: 0,
+            reason: "made wrong".into(),
+        })
+    });
+    match editor.to_bytes(&packages()) {
+        Err(Error::InvalidData { reason, .. }) => {
+            assert_eq!(reason, "export 2 (Bad): made wrong")
+        }
+        other => panic!("expected an error, got {:?}", other),
+    }
+}
+
+#[test]
+fn other_errors_are_reported_as_they_are() {
+    let mut editor = PackageEditor::new(package());
+    editor.add(ObjectRef::Import(1), ObjectRef::Null, "Bad", FLAGS, |_| {
+        Err(Error::InvalidTable("made wrong".into()))
+    });
+    assert!(matches!(
+        editor.to_bytes(&packages()),
+        Err(Error::InvalidTable(message)) if message == "made wrong"
+    ));
+}
+
+#[test]
+fn tables_that_refer_to_objects_that_arent_there_are_refused() {
+    let mut editor = PackageEditor::new(package());
+    editor.add_empty(ObjectRef::Import(1), ObjectRef::Export(40), "Lost", FLAGS);
+    assert!(matches!(
+        editor.to_bytes(&packages()),
+        Err(Error::InvalidTable(_))
+    ));
+}
+
+#[test]
+fn a_summary_that_cant_be_written_is_refused() {
+    let mut editor = PackageEditor::new(package());
+    editor.summary.file_version = 60;
+    assert!(matches!(
+        editor.to_bytes(&packages()),
+        Err(Error::Unwritable(_))
+    ));
+}
+
+#[test]
+fn a_summary_with_no_generations_stays_so() {
+    let mut editor = PackageEditor::new(package());
+    editor.summary.generations.clear();
+    let bytes = editor.to_bytes(&packages()).unwrap();
+    assert!(
+        Package::from_bytes(&bytes)
+            .unwrap()
+            .summary
+            .generations
+            .is_empty()
+    );
+}

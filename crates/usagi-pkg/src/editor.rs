@@ -1,0 +1,301 @@
+//! Changing a package: adding names, imports and exports, then writing the
+//! whole package again.
+//!
+//! Adding names moves every export's data, and some of that data has
+//! absolute file offsets inside it (`LazyArray`). So nothing is moved by
+//! copying: [`PackageEditor::to_bytes`] lays the package out as the engine
+//! does and writes each export's data again through its type
+//! ([`Packages::resave`]) at the offset it gets, and each new export's data
+//! is made for the offset it gets. What can't be written again is refused
+//! ([`Error::Unwritable`]), never copied.
+
+use std::sync::Arc;
+
+use crate::tables::Tables;
+use crate::{
+    Error, Export, Import, NameEntry, ObjectFlags, ObjectRef, Package, Packages, Result, Summary,
+};
+
+/// The flags of a name the editor adds: `RF_Public` and the three
+/// `RF_LoadFor*` flags, which the engine loads a name for.
+const NEW_NAME_FLAGS: u32 = 0x0007_0004;
+
+/// Makes the data of a new export, given the file offset it's saved at.
+type MakeData = Box<dyn Fn(usize) -> Result<Vec<u8>> + Send + Sync>;
+
+/// Where an export's data comes from.
+enum Data {
+    /// Export `n` of the package being changed, written again.
+    Original(usize),
+    /// Made when the package is written, once its offset is known.
+    New(MakeData),
+}
+
+/// A package that's being changed.
+///
+/// Names, imports and exports are only ever added, so the index of
+/// anything already in the package stays what it is, and what refers to it
+/// (object references, names in tagged properties) stays right.
+pub struct PackageEditor {
+    package: Arc<Package>,
+    /// The package's summary. Its counts and offsets are worked out when
+    /// the package is written; its GUID, flags and version are as set here.
+    pub summary: Summary,
+    tables: Tables,
+    /// What each export's data is, in step with the export table.
+    data: Vec<Data>,
+}
+
+impl PackageEditor {
+    /// Starts changing `package`, which stays as it is. It needs its
+    /// [`name`](Package::name), which `packages` keeps what it works out
+    /// about its classes under (a package read from a file has it).
+    pub fn new(package: Arc<Package>) -> PackageEditor {
+        let tables = package.tables().clone();
+        let data = (0..tables.exports.len()).map(Data::Original).collect();
+        PackageEditor {
+            summary: package.summary.clone(),
+            package,
+            tables,
+            data,
+        }
+    }
+
+    /// The package being changed, as it was.
+    pub fn package(&self) -> &Arc<Package> {
+        &self.package
+    }
+
+    /// The name table, with what's been added.
+    pub fn names(&self) -> &[NameEntry] {
+        &self.tables.names
+    }
+
+    /// The import table, with what's been added.
+    pub fn imports(&self) -> &[Import] {
+        &self.tables.imports
+    }
+
+    /// The export table, with what's been added. The `serial_size` and
+    /// `serial_offset` of its exports are those of the original package
+    /// (0 and `None` for new ones): they're worked out when it's written.
+    pub fn exports(&self) -> &[Export] {
+        &self.tables.exports
+    }
+
+    /// The index of a name, added if the package doesn't have it. Names are
+    /// case-insensitive, as in the engine: a name that's there in another
+    /// case is that one.
+    pub fn name(&mut self, name: &str) -> usize {
+        match self.find_name(name) {
+            Some(index) => index,
+            None => {
+                self.tables.names.push(NameEntry {
+                    name: name.to_string(),
+                    flags: NEW_NAME_FLAGS,
+                });
+                self.tables.names.len() - 1
+            }
+        }
+    }
+
+    /// The index of a name the package has.
+    pub fn find_name(&self, name: &str) -> Option<usize> {
+        let names = &self.tables.names;
+        names
+            .iter()
+            .position(|entry| entry.name == name)
+            .or_else(|| {
+                names
+                    .iter()
+                    .position(|entry| entry.name.eq_ignore_ascii_case(name))
+            })
+    }
+
+    /// The import of the object `object_name` in `outer`, of class
+    /// `class_package.class_name`, added if the package doesn't have it.
+    /// `outer` is [`ObjectRef::Null`] for a package.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unwritable`] if `outer` isn't an import of the package
+    /// (an import can only be inside an import).
+    pub fn import(
+        &mut self,
+        class_package: &str,
+        class_name: &str,
+        outer: ObjectRef,
+        object_name: &str,
+    ) -> Result<ObjectRef> {
+        let valid = match outer {
+            ObjectRef::Null => true,
+            ObjectRef::Import(i) => i < self.tables.imports.len(),
+            ObjectRef::Export(_) => false,
+        };
+        if !valid {
+            return Err(Error::Unwritable(format!(
+                "an import can only be in another import of the package, not object {}",
+                outer.raw()
+            )));
+        }
+        let wanted = (
+            self.name(class_package),
+            self.name(class_name),
+            self.name(object_name),
+        );
+        let found = self.tables.imports.iter().position(|import| {
+            import.outer == outer
+                && (import.class_package, import.class_name, import.object_name) == wanted
+        });
+        Ok(ObjectRef::Import(found.unwrap_or_else(|| {
+            self.tables.imports.push(Import {
+                class_package: wanted.0,
+                class_name: wanted.1,
+                outer,
+                object_name: wanted.2,
+            });
+            self.tables.imports.len() - 1
+        })))
+    }
+
+    /// Adds an export, after the others, and its reference. `data` makes
+    /// its data (tagged properties, then its native data) given the file
+    /// offset it's saved at, so the absolute offsets inside it come out
+    /// right; it's called each time the package is written, and not at all
+    /// if it's [`PackageEditor::add_empty`]. The names it uses must be added
+    /// first, since adding one moves it.
+    pub fn add(
+        &mut self,
+        class: ObjectRef,
+        outer: ObjectRef,
+        name: &str,
+        flags: ObjectFlags,
+        data: impl Fn(usize) -> Result<Vec<u8>> + Send + Sync + 'static,
+    ) -> ObjectRef {
+        self.push(class, outer, name, flags, Data::New(Box::new(data)))
+    }
+
+    /// Adds an export with no data (a package, or a group).
+    pub fn add_empty(
+        &mut self,
+        class: ObjectRef,
+        outer: ObjectRef,
+        name: &str,
+        flags: ObjectFlags,
+    ) -> ObjectRef {
+        self.push(
+            class,
+            outer,
+            name,
+            flags,
+            Data::New(Box::new(|_| Ok(Vec::new()))),
+        )
+    }
+
+    fn push(
+        &mut self,
+        class: ObjectRef,
+        outer: ObjectRef,
+        name: &str,
+        flags: ObjectFlags,
+        data: Data,
+    ) -> ObjectRef {
+        let object_name = self.name(name);
+        self.tables.exports.push(Export {
+            class,
+            super_struct: ObjectRef::Null,
+            outer,
+            object_name,
+            flags,
+            serial_size: 0,
+            serial_offset: None,
+        });
+        self.data.push(data);
+        ObjectRef::Export(self.tables.exports.len() - 1)
+    }
+
+    /// The package as the bytes of a file, laid out as
+    /// [`Package::to_bytes`] does: each export's data is written again, in
+    /// export order, at the offset it gets (`packages` finds the classes
+    /// their declarations are in, as for [`Packages::resave`]).
+    ///
+    /// The last generation in the summary gets the new counts, as
+    /// `UObject::SavePackage` does; the GUID is kept.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unwritable`] if the summary can't be written (see
+    /// [`Summary::write`]), an export's data can't be written again (the
+    /// error says which), or the tables are wrong: an object refers to
+    /// another that isn't there.
+    pub fn to_bytes(&self, packages: &Packages) -> Result<Vec<u8>> {
+        let (version, licensee) = (self.summary.version(), self.summary.licensee_version());
+        self.tables.check_references()?;
+        let summary_size = self.summary.write()?.len();
+        let names = self.tables.write_names(version, licensee);
+        let imports = self.tables.write_imports(version, licensee);
+
+        let mut tables = self.tables.clone();
+        let mut body = Vec::new();
+        let mut at = summary_size + names.len();
+        for (i, (export, data)) in tables.exports.iter_mut().zip(&self.data).enumerate() {
+            let bytes = match data {
+                Data::Original(original) => packages
+                    .resave(&self.package, *original, at)
+                    .map(|(_, bytes)| bytes),
+                Data::New(make) => make(at),
+            }
+            .map_err(|error| {
+                let which = format!(
+                    "export {} ({})",
+                    ObjectRef::Export(i).raw(),
+                    self.name_of(export.object_name)
+                );
+                match error {
+                    Error::Unwritable(message) => {
+                        Error::Unwritable(format!("{}: {}", which, message))
+                    }
+                    Error::InvalidData { offset, reason } => Error::InvalidData {
+                        offset,
+                        reason: format!("{}: {}", which, reason),
+                    },
+                    other => other,
+                }
+            })?;
+            export.serial_size =
+                u32::try_from(bytes.len()).expect("an export's data is under 4 GiB");
+            export.serial_offset = (!bytes.is_empty()).then_some(at as u32);
+            at += bytes.len();
+            body.push(bytes);
+        }
+        let import_offset = at;
+        let export_offset = import_offset + imports.len();
+        let exports = tables.write_exports(version, licensee);
+
+        let mut summary = self.summary.clone();
+        let offset = |value: usize| u32::try_from(value).expect("a package under 4 GiB");
+        summary.name_count = tables.names.len() as u32;
+        summary.name_offset = offset(summary_size);
+        summary.import_count = tables.imports.len() as u32;
+        summary.import_offset = offset(import_offset);
+        summary.export_count = tables.exports.len() as u32;
+        summary.export_offset = offset(export_offset);
+        if let Some(last) = summary.generations.last_mut() {
+            last.export_count = summary.export_count;
+            last.name_count = summary.name_count;
+        }
+
+        let mut out = summary.write().expect("written above");
+        out.extend_from_slice(&names);
+        for bytes in body {
+            out.extend_from_slice(&bytes);
+        }
+        out.extend_from_slice(&imports);
+        out.extend_from_slice(&exports);
+        Ok(out)
+    }
+
+    fn name_of(&self, name: usize) -> &str {
+        &self.tables.names[name].name
+    }
+}
