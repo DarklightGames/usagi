@@ -121,6 +121,19 @@ pushed. It also publishes `usagi-pkg`, `usagi-runtime`, `usagi-core`,
 crates' `Cargo.toml` files (`usagi-runtime`, `usagi-core`, `usagi-io` and
 `usagi-cli`) to the same.
 
+## Don't hard-code what the packages say
+
+Take values from the game's compiled packages through the runtime, not from
+tables written into usagi: enum values and their names (`ELODSet`, found by
+`Enum::find` from a property's declaration), property names, types, layouts
+and defaults, class chains, flags a class or property declares, and the file
+format of a game (`pkg new` reads it from `Engine`). A game or mod can differ
+from the engine's source, and a table copied from it goes stale without
+notice. Hard-code only what the engine itself fixes and the packages can't
+say (the file format's own constants, `CPF_`/`RF_` flag values from the
+engine's headers, the classes it declares in C++ alone in `usagi-pkg`'s
+`native.rs`), and cite the engine source where you do.
+
 ## Packages
 
 `crates/usagi-pkg` reads UE2 package files. **Keep

@@ -201,34 +201,6 @@ pub enum TransparencyArg {
     Masked,
 }
 
-/// A texture's `LODSet`, by name (`World`, `LODSET_World`) or number.
-fn parse_lod_set(text: &str) -> Result<u8, String> {
-    const NAMES: [&str; 8] = [
-        "None",
-        "World",
-        "PlayerSkin",
-        "WeaponSkin",
-        "Terrain",
-        "Interface",
-        "RenderMap",
-        "Lightmap",
-    ];
-    let name = text
-        .get(..7)
-        .filter(|prefix| prefix.eq_ignore_ascii_case("LODSET_"))
-        .map_or(text, |_| &text[7..]);
-    if let Some(i) = NAMES.iter().position(|n| n.eq_ignore_ascii_case(name)) {
-        return Ok(i as u8);
-    }
-    match text.parse::<u8>() {
-        Ok(n) if usize::from(n) < NAMES.len() => Ok(n),
-        _ => Err(format!(
-            "expected a number from 0 to 7 or one of {}",
-            NAMES.join(", ")
-        )),
-    }
-}
-
 #[derive(Debug, Args)]
 pub struct PkgImportTextureArgs {
     /// The package file to add the texture to. A `.uz2` file is decompressed
@@ -251,9 +223,11 @@ pub struct PkgImportTextureArgs {
     #[arg(long, value_enum, default_value = "auto")]
     pub transparency: TransparencyArg,
 
-    /// Its `LODSet`, by name or number. Default: the class's (`World`).
-    #[arg(long, value_name = "SET", value_parser = parse_lod_set)]
-    pub lod_set: Option<u8>,
+    /// Its `LODSet`: one of the values of the game's `ELODSet` (read from
+    /// its `Engine` package), by name with or without its prefix
+    /// (`Interface`, `LODSET_Interface`) or by number. Default: the class's.
+    #[arg(long, value_name = "SET")]
+    pub lod_set: Option<String>,
 
     /// Don't make mipmaps for an uncompressed image that has only one.
     #[arg(long)]

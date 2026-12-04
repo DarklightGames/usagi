@@ -1281,7 +1281,7 @@ error.
 | Flag | Meaning |
 |---|---|
 | `--transparency auto\|none\|alpha\|masked` | How the alpha is used. `none` sets neither property, `alpha` sets `bAlphaTexture`, `masked` sets `bMasked`. `auto` (the default) looks at the image's alpha: all opaque is `none`; only fully transparent and fully opaque pixels is `masked`; anything between is `alpha`. |
-| `--lod-set SET` | `LODSet`, by name (`Interface`, `LODSET_Interface`) or number from 0 to 7. Default: the class's (`World`). |
+| `--lod-set SET` | `LODSet`: a value of the game's own `ELODSet`, read from its `Engine` package, by name with or without its prefix (`Interface`, `LODSET_Interface`; any letter case) or by number. A value the enum doesn't have is an error that lists the ones it does. Default: the class's (`World`). |
 | `--no-mipmaps` | Don't make mipmaps for an `RGBA8` image that has only one. |
 | `-o FILE`, `--output FILE` | Write the package to `FILE` instead of over `PATH`. |
 

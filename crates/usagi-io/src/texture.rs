@@ -16,7 +16,7 @@ use usagi_pkg::{
     Color, Error, Mipmap, ObjectFlags, ObjectRef, PackageEditor, Texture, TextureFormat,
     TextureSpec, write_properties,
 };
-use usagi_runtime::{CompiledClasses, Defaults, Value, changed_tags};
+use usagi_runtime::{CompiledClasses, Defaults, Type, Value, changed_tags};
 
 use crate::{Image, Level, Unusable};
 
@@ -287,13 +287,14 @@ impl Image {
 }
 
 /// What to make a texture with, besides its image.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TextureOptions {
     /// How its alpha is used; detected from the image
     /// ([`Image::transparency`]) if `None`.
     pub transparency: Option<Transparency>,
-    /// `LODSet`, if it isn't the class's default (`LODSET_World`).
-    pub lod_set: Option<u8>,
+    /// `LODSet`, if it isn't the class's default: a value of the game's
+    /// `ELODSet` by name (`Interface` or `LODSET_Interface`) or number.
+    pub lod_set: Option<String>,
 }
 
 /// Why a texture wasn't added to a package.
@@ -306,6 +307,8 @@ pub enum ImportError {
     /// Something it needs of the game isn't there: `Engine.Texture`, or one
     /// of its properties.
     Game(String),
+    /// A value that isn't one the game's declaration allows.
+    Invalid(String),
 }
 
 impl fmt::Display for ImportError {
@@ -313,7 +316,7 @@ impl fmt::Display for ImportError {
         match self {
             ImportError::Image(e) => write!(f, "can't make a texture of the image: {}", e),
             ImportError::Package(e) => write!(f, "{}", e),
-            ImportError::Game(message) => f.write_str(message),
+            ImportError::Game(message) | ImportError::Invalid(message) => f.write_str(message),
         }
     }
 }
@@ -403,8 +406,24 @@ pub fn import_texture(
         ),
         ("bMasked", Value::Bool(transparency == Transparency::Masked)),
     ];
-    if let Some(lod_set) = options.lod_set {
-        wanted.push(("LODSet", Value::Byte(lod_set)));
+    if let Some(text) = &options.lod_set {
+        // The enum is the game's: its names and their values are read from
+        // the declaration of the property.
+        let property = layout
+            .find("LODSet")
+            .ok_or_else(|| game(format!("{} has no property LODSet", TEXTURE_CLASS)))?;
+        let Type::Byte(Some(set)) = &layout.properties()[property].ty else {
+            return Err(game(format!("{}'s LODSet isn't an enum", TEXTURE_CLASS)));
+        };
+        let value = set.find(text).ok_or_else(|| {
+            ImportError::Invalid(format!(
+                "{} isn't a {}: it's one of {}",
+                text,
+                set.name,
+                set.values.join(", ")
+            ))
+        })?;
+        wanted.push(("LODSet", Value::Byte(value)));
     }
     let mut values = (*defaults).clone();
     for (name, value) in wanted {

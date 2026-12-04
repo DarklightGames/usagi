@@ -13,7 +13,10 @@ use common::builder::*;
 use predicates::prelude::*;
 use tempfile::TempDir;
 use usagi_io::{DdsWriter, Image, Level, TgaWriter, Writer};
-use usagi_pkg::{ObjectRef, Package, Packages, PropertyKind, SearchPath, TextureFormat, Value};
+use usagi_pkg::archive::NameRef;
+use usagi_pkg::{
+    Enum, Field, ObjectRef, Package, Packages, PropertyKind, SearchPath, TextureFormat, Value,
+};
 
 fn usagi(dir: &Path) -> Command {
     let mut command = Command::cargo_bin("usagi").unwrap();
@@ -55,6 +58,30 @@ fn game() -> TempDir {
     s.field.next = ObjectRef::Null;
     let data = [vec![0], b.saved(s)].concat();
     b.set_data(color, data);
+    let enum_class = b.core_class("Enum");
+    let lod = b.export(enum_class, 0, "ELODSet");
+    let names: Vec<_> = [
+        "LODSET_None",
+        "LODSET_World",
+        "LODSET_PlayerSkin",
+        "LODSET_WeaponSkin",
+        "LODSET_Terrain",
+        "LODSET_Interface",
+        "LODSET_RenderMap",
+        "LODSET_Lightmap",
+    ]
+    .iter()
+    .map(|name| NameRef(b.name(name)))
+    .collect();
+    let set = Enum {
+        field: Field {
+            super_field: ObjectRef::Null,
+            next: ObjectRef::Null,
+        },
+        names,
+    };
+    let data = [vec![0], b.saved(set)].concat();
+    b.set_data(lod, data);
     let texture = b.export(0, 0, "Texture");
     let byte = || PropertyKind::Byte {
         enumeration: ObjectRef::Null,
@@ -75,7 +102,12 @@ fn game() -> TempDir {
         ("USize", PropertyKind::Int),
         ("VBits", byte()),
         ("UBits", byte()),
-        ("LODSet", byte()),
+        (
+            "LODSet",
+            PropertyKind::Byte {
+                enumeration: ob(lod),
+            },
+        ),
         ("Format", byte()),
     ] {
         next = b.property(texture, name, kind, 1, 0, next);
@@ -268,19 +300,22 @@ fn what_cant_be_added_is_refused_with_the_reason() {
         ])
         .assert()
         .code(2);
+    write(&dir.path().join("Ok.tga"), &TgaWriter, &rgba(2, |_| 255));
     usagi(dir.path())
         .args([
             "pkg",
             "import-texture",
             "Textures/MyPkg.utx",
             "T",
-            "Gray.tga",
+            "Ok.tga",
             "--lod-set",
             "9",
         ])
         .assert()
         .code(2)
-        .stderr(predicate::str::contains("expected a number from 0 to 7"));
+        .stderr(predicate::str::contains(
+            "9 isn't a ELODSet: it's one of LODSET_None, LODSET_World",
+        ));
 }
 
 fn summary(path: &Path) -> usagi_pkg::Summary {

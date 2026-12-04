@@ -43,6 +43,27 @@ impl Enum {
             .position(|value| value.eq_ignore_ascii_case(name))
             .and_then(|i| u8::try_from(i).ok())
     }
+
+    /// The value that `text` means, as a user would write it: a value's
+    /// name (as [`Enum::value`]), the name without what the enum's values
+    /// start with (`World` for `LODSET_World`: the part after a `_`), or its
+    /// number.
+    pub fn find(&self, text: &str) -> Option<u8> {
+        self.value(text)
+            .or_else(|| {
+                let suffix = format!("_{}", text.to_ascii_lowercase());
+                let position = self
+                    .values
+                    .iter()
+                    .position(|value| value.to_ascii_lowercase().ends_with(&suffix));
+                position.and_then(|i| u8::try_from(i).ok())
+            })
+            .or_else(|| {
+                text.parse::<u8>()
+                    .ok()
+                    .filter(|&n| usize::from(n) < self.values.len())
+            })
+    }
 }
 
 /// A property's type.

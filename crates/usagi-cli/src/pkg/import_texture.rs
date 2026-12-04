@@ -78,7 +78,7 @@ pub fn import_texture(args: &PkgImportTextureArgs, out: &mut impl Write) -> Resu
             TransparencyArg::Alpha => Some(Transparency::Alpha),
             TransparencyArg::Masked => Some(Transparency::Masked),
         },
-        lod_set: args.lod_set,
+        lod_set: args.lod_set.clone(),
     };
     let (format, size) = (
         image.format,

@@ -349,3 +349,30 @@ fn changes_are_what_the_engine_would_save() {
     // Without a parent, everything is compared with zero.
     assert_eq!(child.changes(None).len(), 4);
 }
+
+#[test]
+fn enum_values_are_found_as_a_user_would_write_them() {
+    let e = Enum {
+        name: "ELODSet".to_string(),
+        values: ["LODSET_None", "LODSET_World", "LODSET_Lightmap"]
+            .map(String::from)
+            .to_vec(),
+    };
+    // A name, in any case; its part after the prefix; its number.
+    assert_eq!(e.find("LODSET_world"), Some(1));
+    assert_eq!(e.find("lightmap"), Some(2));
+    assert_eq!(e.find("None"), Some(0));
+    assert_eq!(e.find("2"), Some(2));
+    // Not a value, a number past the end, and a part that isn't after a `_`.
+    assert_eq!(e.find("3"), None);
+    assert_eq!(e.find("-1"), None);
+    assert_eq!(e.find("Nope"), None);
+    assert_eq!(e.find("map"), None);
+    // Past what a byte holds, a value that matches is still not one.
+    let big = Enum {
+        name: "EBig".to_string(),
+        values: (0..300).map(|i| format!("E_V{}", i)).collect(),
+    };
+    assert_eq!(big.find("V299"), None);
+    assert_eq!(big.find("V255"), Some(255));
+}

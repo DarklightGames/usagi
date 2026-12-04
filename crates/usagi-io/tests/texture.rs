@@ -12,9 +12,10 @@ use usagi_io::{
     DdsReader, DdsWriter, Image, ImportError, Level, Reader, TEXTURE_FLAGS, TextureOptions,
     Transparency, Unusable, Writer, import_texture, texture_from_image,
 };
+use usagi_pkg::archive::NameRef;
 use usagi_pkg::{
-    Color, ObjectRef, Package, PackageEditor, Packages, PropertyKind, SearchPath, Texture,
-    TextureFormat, Value,
+    Color, Enum, Field, ObjectRef, Package, PackageEditor, Packages, PropertyKind, SearchPath,
+    Texture, TextureFormat, Value,
 };
 use usagi_runtime::CompiledClasses;
 
@@ -290,13 +291,18 @@ fn what_a_dds_reader_would_misread_is_refused() {
 
 /// The properties of `Engine.Texture`, in order, with the one a `Color` is
 /// declared as.
-fn texture_properties(color: i32) -> Vec<(&'static str, PropertyKind)> {
+fn texture_properties(color: i32, lod: i32) -> Vec<(&'static str, PropertyKind)> {
     let byte = || PropertyKind::Byte {
         enumeration: ObjectRef::Null,
     };
     vec![
         ("Format", byte()),
-        ("LODSet", byte()),
+        (
+            "LODSet",
+            PropertyKind::Byte {
+                enumeration: ob(lod),
+            },
+        ),
         ("UBits", byte()),
         ("VBits", byte()),
         ("USize", PropertyKind::Int),
@@ -348,10 +354,37 @@ fn engine(
     let data = [vec![0], b.saved(s)].concat();
     b.set_data(color, data);
 
+    let enum_class = b.core_class("Enum");
+    let lod = b.export(enum_class, 0, "ELODSet");
+    let names: Vec<_> = [
+        "LODSET_None",
+        "LODSET_World",
+        "LODSET_PlayerSkin",
+        "LODSET_WeaponSkin",
+        "LODSET_Terrain",
+        "LODSET_Interface",
+        "LODSET_RenderMap",
+        "LODSET_Lightmap",
+    ]
+    .iter()
+    .map(|name| NameRef(b.name(name)))
+    .collect();
+    let set = Enum {
+        field: Field {
+            super_field: ObjectRef::Null,
+            next: ObjectRef::Null,
+        },
+        names,
+    };
+    let data = [vec![0], b.saved(set)].concat();
+    b.set_data(lod, data);
     let texture = b.export(0, 0, "Texture");
     let mut next = 0;
     // In reverse: the last one made is the first of the chain.
-    for (name, kind) in change(texture_properties(color), color).into_iter().rev() {
+    for (name, kind) in change(texture_properties(color, lod), color)
+        .into_iter()
+        .rev()
+    {
         next = b.property(texture, name, kind, 1, 0, next);
     }
     // Defaults: `LODSet=1`, and `MipZero=(64,128,64,0)` where it's a colour.
@@ -549,7 +582,7 @@ fn options_and_groups() {
         false,
         TextureOptions {
             transparency: Some(Transparency::Masked),
-            lod_set: Some(3),
+            lod_set: Some("lodset_terrain".to_string()),
         },
     )
     .unwrap();
@@ -563,7 +596,7 @@ fn options_and_groups() {
     let (tags, _) = world.texture(&package, 3);
     assert_eq!(tag(&tags, "bMasked"), Some(&Value::Bool(true)));
     assert_eq!(tag(&tags, "bAlphaTexture"), None);
-    assert_eq!(tag(&tags, "LODSet"), Some(&Value::Byte(3)));
+    assert_eq!(tag(&tags, "LODSet"), Some(&Value::Byte(4)));
 }
 
 #[test]
@@ -670,6 +703,44 @@ fn refused_by(
 
 #[test]
 fn a_game_whose_texture_isnt_the_engines_is_refused() {
+    // No `LODSet`, or one that isn't an enum, when it's asked for.
+    let lod = |change: fn(&mut Vec<(&'static str, PropertyKind)>)| {
+        let dir = tempfile::tempdir().unwrap();
+        engine(dir.path(), &["A", "R", "G", "B"], |mut p, _| {
+            change(&mut p);
+            p
+        });
+        let classes =
+            CompiledClasses::new(Arc::new(Packages::new(vec![SearchPath::from_pattern(
+                dir.path(),
+                "*.u",
+            )])));
+        let mut editor = PackageEditor::new(classes.packages().get("MyPkg").unwrap());
+        let options = TextureOptions {
+            lod_set: Some("World".to_string()),
+            ..TextureOptions::default()
+        };
+        import_texture(
+            &mut editor,
+            &classes,
+            "T",
+            rgba(2, 2, |_| [0; 4]),
+            false,
+            options,
+        )
+        .unwrap_err()
+        .to_string()
+    };
+    assert_eq!(
+        lod(|p| p.retain(|(name, _)| *name != "LODSet")),
+        "Engine.Texture has no property LODSet"
+    );
+    assert_eq!(
+        lod(|p| {
+            p.iter_mut().find(|(name, _)| *name == "LODSet").unwrap().1 = PropertyKind::Int
+        }),
+        "Engine.Texture's LODSet isn't an enum"
+    );
     // No `USize`.
     let message = refused_by(&["A", "R", "G", "B"], |mut p, _| {
         p.retain(|(name, _)| *name != "USize");
@@ -881,5 +952,41 @@ fn a_texture_is_given_the_transparency_its_image_has_unless_told_otherwise() {
         let (tags, _) = world.texture(&package, 1);
         let flag = |name| tag(&tags, name) == Some(&Value::Bool(true));
         assert_eq!((flag("bAlphaTexture"), flag("bMasked")), (alpha, masked));
+    }
+}
+
+#[test]
+fn a_lod_set_is_a_value_of_the_games_enum() {
+    let world = world();
+    let lod = |text: &str| {
+        let mut editor = world.editor();
+        let options = TextureOptions {
+            lod_set: Some(text.to_string()),
+            ..TextureOptions::default()
+        };
+        let image = rgba(2, 2, |_| [0; 4]);
+        import_texture(&mut editor, &world.classes, "T", image, false, options)?;
+        let package = world.written(&editor);
+        Ok::<_, ImportError>(world.texture(&package, 1).0)
+    };
+    // By name, with or without what the values start with, in any case, or
+    // by number. The default, `World`, isn't a tag.
+    for text in ["Interface", "LODSET_Interface", "interface", "5"] {
+        assert_eq!(
+            tag(&lod(text).unwrap(), "LODSet"),
+            Some(&Value::Byte(5)),
+            "{}",
+            text
+        );
+    }
+    assert_eq!(tag(&lod("World").unwrap(), "LODSet"), None);
+    for text in ["Nope", "8", "-1"] {
+        let message = lod(text).unwrap_err().to_string();
+        assert!(
+            message.starts_with(&format!("{} isn't a ", text))
+                && message.contains("LODSET_Interface, LODSET_RenderMap"),
+            "{}",
+            message
+        );
     }
 }
