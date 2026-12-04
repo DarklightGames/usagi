@@ -223,3 +223,37 @@ fn probe_masks_follow_defined_probes() {
     assert_eq!(h.probe_mask, (1 << 5) | (1 << 6));
     assert_eq!(h.ignore_mask, !((1u64 << 8) | (1 << 15)));
 }
+
+#[test]
+fn replication_block_position() {
+    use usagi_compiler::replication_position;
+    // The line and offset just past the block's brace.
+    let text = "class A;\r\nvar int X;\r\nreplication\r\n{\r\n    reliable if (true) X;\r\n}\r\n";
+    let brace = text.find('{').unwrap() as i32 + 1;
+    assert_eq!(replication_position(text), Some((4, brace)));
+    // On the same line, in any case.
+    assert_eq!(
+        replication_position("class A;\nREPLICATION {\n}\n"),
+        Some((2, 22))
+    );
+    // Not in comments, strings or function bodies.
+    let hidden = "// replication {\n/* replication\n{ */ var string S = \"replication {\";\nfunction F() { replication {} }\n";
+    assert_eq!(replication_position(hidden), None);
+    assert_eq!(replication_position("class A;"), None);
+    // Characters outside the basic plane count as two units.
+    assert_eq!(
+        replication_position("//\u{1F430}\nreplication{"),
+        Some((2, 5 + 12))
+    );
+}
+
+#[test]
+fn replicated_functions_flags() {
+    use usagi_compiler::net_flags;
+    assert_eq!(net_flags(0x2, None), 0);
+    assert_eq!(net_flags(0x2, Some(false)), 0x40);
+    assert_eq!(net_flags(0x2, Some(true)), 0xC0);
+    // An override takes the function's it overrides.
+    assert_eq!(net_flags(0xC2, None), 0xC0);
+    assert_eq!(net_flags(0x42, None), 0x40);
+}

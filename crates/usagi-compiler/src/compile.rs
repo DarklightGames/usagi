@@ -11,7 +11,7 @@ use std::sync::Arc;
 use usagi_core::ast::{
     AstNode, CodeStatement, CodeStatementOrBlock, DyadicVerb, Expression, ExpressionList,
     FunctionBody, FunctionBodyStatement, FunctionDeclaration, Identifier, Literal, MonadicVerb,
-    NumericLiteral, StateDeclaration,
+    NumericLiteral, ReplicationBlock, ReplicationReliability, StateDeclaration,
 };
 use usagi_pkg::script::{Call, Context, Expr, Label};
 use usagi_pkg::{FunctionDecl, ObjectRef, Scope, StructRef};
@@ -240,6 +240,134 @@ pub fn compile_state(
     Ok(StateCode {
         exprs: compiler.out,
         label_table_offset,
+    })
+}
+
+/// What a class's `replication` block does to one of its members.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Replicated {
+    /// The member's name, as the block wrote it.
+    pub name: String,
+    /// Whether it's a function (else a variable).
+    pub function: bool,
+    /// `reliable` (`FUNC_NetReliable`, for a function).
+    pub reliable: bool,
+    /// Where its condition starts in the class's script (`RepOffset`).
+    pub offset: u16,
+}
+
+/// A class's replication definitions, compiled (`CompileSecondPass` for the
+/// class node).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Replication {
+    /// The class's script: each condition, then `EX_EndOfScript`.
+    pub script: Vec<Expr>,
+    /// The variables and functions it names, in order.
+    pub members: Vec<Replicated>,
+}
+
+/// Compiles a class's `replication` block: each condition as a `bool`
+/// expression, one after the other in the class's script, and the members
+/// each one governs. Errors are UCC's.
+pub fn compile_replication(
+    env: &Env,
+    linker: &mut dyn Linker,
+    class: &Scope,
+    block: &ReplicationBlock,
+    source: &str,
+) -> Result<Replication> {
+    let function = FunctionDecl {
+        name: String::new(),
+        friendly_name: String::new(),
+        flags: 0,
+        native: 0,
+        operator_precedence: 0,
+        parameters: Vec::new(),
+        locals: Vec::new(),
+        scope: class.clone(),
+    };
+    let mut compiler = Compiler {
+        env,
+        linker,
+        class: class.clone(),
+        function: &function,
+        out: Vec::new(),
+        pos: 0,
+        got_affector: false,
+        local_constants: Vec::new(),
+        version: (env_version(env, class), licensee_version(env, class)),
+        nests: Vec::new(),
+        last_call_iterates: false,
+        global: false,
+        state: None,
+        state_code: false,
+        labels: vec![Labels::default()],
+        source,
+    };
+    let properties = env.packages.own_properties(class).unwrap_or_default();
+    let functions = env.packages.own_functions(class).unwrap_or_default();
+    let bool_ty = Ty::of(Kind::Bool);
+    let mut members: Vec<Replicated> = Vec::new();
+    for statement in &block.statements {
+        let offset = u16::try_from(compiler.pos).expect("code smaller than 64 KiB");
+        let condition = compiler.expr(
+            &statement.condition,
+            &bool_ty,
+            Some("Replication condition"),
+            None,
+        )?;
+        compiler.push(condition.frag);
+        let reliable = statement.reliability == ReplicationReliability::Reliable;
+        for variable in &statement.variables {
+            let name = variable.string.as_str();
+            let taken = members.iter().any(|m| m.name.eq_ignore_ascii_case(name));
+            let function =
+                if properties.iter().any(|p| p.name.eq_ignore_ascii_case(name)) {
+                    if taken {
+                        bail!("Variable '{name}' already has a replication definition");
+                    }
+                    false
+                } else if let Some(own) = functions
+                    .iter()
+                    .find(|f| f.friendly_name.eq_ignore_ascii_case(name))
+                {
+                    let inherited = env
+                        .packages
+                        .find_functions(class, name)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .find(|f| f.scope != own.scope);
+                    if let Some(base) = inherited {
+                        bail!(
+                            "Function '{name}' is defined in base class '{}'",
+                            env.path(&base.scope).rsplit_once('.').map_or(
+                                String::new(),
+                                |(c, _)| c.rsplit('.').next().unwrap_or(c).to_string()
+                            )
+                        );
+                    }
+                    if taken {
+                        bail!("Function '{name}' already has a replication definition");
+                    }
+                    if own.flags & FUNC_NATIVE != 0 && own.flags & FUNC_FINAL != 0 {
+                        bail!("Native final functions may not be replicated");
+                    }
+                    true
+                } else {
+                    bail!("Bad variable or function '{name}' in replication definition");
+                };
+            members.push(Replicated {
+                name: name.to_string(),
+                function,
+                reliable,
+                offset,
+            });
+        }
+    }
+    compiler.push(vec![Expr::EndOfScript]);
+    Ok(Replication {
+        script: compiler.out,
+        members,
     })
 }
 

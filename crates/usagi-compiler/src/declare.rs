@@ -342,13 +342,36 @@ pub fn inherited_flags(env: &Env, class: &Scope, state: Option<&str>, name: &str
             }
         }
     }
-    let Some(parent) = env.superclass(class) else {
+    // A state's function overrides the class's own too (UCC looks through
+    // each enclosing node, state then class, with their supers).
+    let parent = if state.is_some() {
+        Some(class.clone())
+    } else {
+        env.superclass(class)
+    };
+    let Some(parent) = parent else {
         return Ok(0);
     };
     Ok(match packages.find_functions(&parent, name) {
         Some(found) => found.first().map_or(0, |f| f.flags),
         None => 0,
     })
+}
+
+/// `FUNC_Net` and `FUNC_NetReliable` (`Core/Inc/UnStack.h`).
+const FUNC_NET: u32 = 0x0000_0040;
+const FUNC_NET_RELIABLE: u32 = 0x0000_0080;
+
+/// The network flags of a function (`FUNC_NetFuncFlags`), which aren't
+/// known until the second pass: those of the function it overrides
+/// (`inherited`, its flags), else those its class's `replication` block
+/// gives it (`own`: `Some(reliable)` if the block names it).
+pub fn net_flags(inherited: u32, own: Option<bool>) -> u32 {
+    let from_base = inherited & (FUNC_NET | FUNC_NET_RELIABLE);
+    match own {
+        Some(reliable) => from_base | FUNC_NET | if reliable { FUNC_NET_RELIABLE } else { 0 },
+        None => from_base,
+    }
 }
 
 pub const CPF_EDIT: u32 = 0x0000_0001;

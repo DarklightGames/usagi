@@ -341,8 +341,19 @@ for every class of the mod packages tried:
   (`Level`, `Client`, `VertexBuffer`, ...), are in `usagi-pkg`'s native
   table.
 
-Not yet in the record: replication (the class's `line`, `text_pos` and
-`script`, which are `-1`, `-1` and empty without it).
+- Replication (`compile_replication`) is compiled first in the class's second
+  pass, before its functions and states: each condition is a `bool`
+  expression written one after the other into the class's script (then
+  `EX_EndOfScript`, which `UStruct::Link` appends), with its offset as the
+  `RepOffset` of every variable and function it names (`CPF_Net`;
+  `FUNC_Net`, and `FUNC_NetReliable` for `reliable`). Its dependencies come
+  right after the class's and its superclass's. The class records where the
+  block starts: its `Line` and `TextPos` are the line and the UTF-16 offset
+  just past the `{` in the class's script text (`replication_position`),
+  and `-1`, `-1` and an empty script without a block. A function that
+  overrides another takes the net flags of the one it overrides, not
+  its `RepOffset` (`net_flags`); a state's function overrides the class's
+  own of the same name as well as the parent state's.
 
 What whole-package parity needs, from reading `UObject::SavePackage`
 (`Core/Src/UnObj.cpp`) and `GetVarType`:

@@ -13,8 +13,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use usagi_compiler::{
-    Env, Linker, VarType, compile_function, compile_state, compile_state_function,
-    delegate_variable, function_header, inherited_flags, variable_headers, variable_types,
+    Env, Linker, VarType, compile_function, compile_replication, compile_state,
+    compile_state_function, delegate_variable, function_header, inherited_flags, variable_headers,
+    variable_types,
 };
 use usagi_core::ast::{ProgramStatement, StateStatement};
 use usagi_core::source::decode;
@@ -747,7 +748,28 @@ fn check_package(game: &Game, source: &Path, package_name: &str, tally: &mut Tal
             {
                 let inherited = inherited_flags(&env, &class, state.as_deref(), name).unwrap_or(0);
                 let header = function_header(declaration, inherited);
-                let mask = !(0x40 | 0x80 | 0x20_0000);
+                // What the replication block gives it, if it's in the class's.
+                let own_net = if state.is_none() {
+                    parsed
+                        .program
+                        .statements
+                        .iter()
+                        .filter_map(|s| match &s.data {
+                            ProgramStatement::ReplicationBlock(b) => Some(b),
+                            _ => None,
+                        })
+                        .flat_map(|b| &b.statements)
+                        .find(|r| {
+                            r.variables
+                                .iter()
+                                .any(|v| v.string.eq_ignore_ascii_case(name))
+                        })
+                        .map(|r| r.reliability == usagi_core::ast::ReplicationReliability::Reliable)
+                } else {
+                    None
+                };
+                let net = usagi_compiler::net_flags(inherited, own_net);
+                let mask = !0x20_0000u32;
                 let parms_mask = 0x10 | 0x80 | 0x100 | 0x200 | 0x400 | 0x800;
                 let wrong = match header {
                     Err(e) => Some(format!("error: {e}")),
@@ -774,10 +796,10 @@ fn check_package(game: &Game, source: &Path, package_name: &str, tally: &mut Tal
                                 "friendly {} / {}",
                                 h.friendly_name, function.friendly_name
                             ))
-                        } else if h.flags & mask != function.flags & mask {
+                        } else if (h.flags | net) & mask != function.flags & mask {
                             Some(format!(
                                 "flags {:#x} / {:#x}",
-                                h.flags & mask,
+                                (h.flags | net) & mask,
                                 function.flags & mask
                             ))
                         } else if h.native != function.native {
@@ -867,21 +889,100 @@ fn check_package(game: &Game, source: &Path, package_name: &str, tally: &mut Tal
                 }
             }
         }
+        // The class's replication: the conditions, where the block is, and
+        // what each condition governs.
+        let mut replication_deps: Vec<String> = Vec::new();
+        for statement in &parsed.program.statements {
+            let ProgramStatement::ReplicationBlock(block) = &statement.data else {
+                continue;
+            };
+            let label = format!("{path} (replication)");
+            let mut linker = OracleLinker::new(Arc::clone(&package));
+            let result = compile_replication(&env, &mut linker, &class, block, &text);
+            replication_deps = std::mem::take(&mut linker.depends);
+            let (record, _) = package.class(class.export).unwrap();
+            let st = &record.state.structure;
+            match result {
+                Err(e) => {
+                    let message = e.to_string();
+                    if message.starts_with("not yet compiled") {
+                        *tally.unsupported.entry(message).or_default() += 1;
+                    } else {
+                        tally.different.push(format!("{label}: error: {message}"));
+                    }
+                }
+                Ok(rep) => {
+                    let mut wrong: Option<String> = None;
+                    if rep.script != st.script.exprs || !linker.missing.is_empty() {
+                        wrong = Some(format!(
+                            "script {:?} / {:?} (missing {:?})",
+                            rep.script, st.script.exprs, linker.missing
+                        ));
+                    }
+                    let place = usagi_compiler::replication_position(
+                        &usagi_compiler::class_text(&text).script_text,
+                    );
+                    if wrong.is_none() && place != Some((st.line, st.text_pos)) {
+                        wrong = Some(format!("position {place:?} / {:?}", (st.line, st.text_pos)));
+                    }
+                    for member in &rep.members {
+                        if wrong.is_some() {
+                            break;
+                        }
+                        let exports = package.exports();
+                        let found = exports.iter().enumerate().find(|(_, e)| {
+                            e.outer == ObjectRef::Export(class.export)
+                                && package
+                                    .name(e.object_name)
+                                    .eq_ignore_ascii_case(&member.name)
+                        });
+                        let Some((index, _)) = found else {
+                            wrong = Some(format!("{}: not in the package", member.name));
+                            break;
+                        };
+                        if member.function {
+                            let (f, _) = package
+                                .read_native::<Function>(
+                                    index,
+                                    package.native_start(index).unwrap(),
+                                )
+                                .unwrap();
+                            let flags = f.flags & 0xC0;
+                            let expected = 0x40 | if member.reliable { 0x80 } else { 0 };
+                            if flags != expected || f.rep_offset != Some(member.offset) {
+                                wrong = Some(format!(
+                                    "function {}: flags {flags:#x}/{expected:#x} offset {:?}/{}",
+                                    member.name, f.rep_offset, member.offset
+                                ));
+                            }
+                        } else {
+                            let d = package.property_decl(index).unwrap();
+                            if d.flags & 0x20 == 0 || d.rep_offset != Some(member.offset) {
+                                wrong = Some(format!(
+                                    "variable {}: flags {:#x} offset {:?}/{}",
+                                    member.name, d.flags, d.rep_offset, member.offset
+                                ));
+                            }
+                        }
+                    }
+                    match wrong {
+                        None => tally.same += 1,
+                        Some(w) => tally.different.push(format!("{label}: {w}")),
+                    }
+                }
+            }
+        }
         // The class's dependencies: itself and its superclass, then the
         // classes whose members the code reaches, in the order UCC compiles
         // it: a class's functions and states from the last declared back, a
         // state's functions, then its code.
         {
             let label = format!("{path} (dependencies)");
-            let has_replication = parsed
-                .program
-                .statements
-                .iter()
-                .any(|s| matches!(s.data, ProgramStatement::ReplicationBlock(_)));
             let mut ours: Vec<String> = vec![path.clone()];
             if let Some(parent) = env.superclass(&class) {
                 ours.push(env.path(&parent));
             }
+            ours.extend(replication_deps.iter().cloned());
             for statement in parsed.program.statements.iter().rev() {
                 match &statement.data {
                     ProgramStatement::FunctionDeclaration(f) => {
@@ -960,9 +1061,7 @@ fn check_package(game: &Game, source: &Path, package_name: &str, tally: &mut Tal
                 }
             }
             let lower = |v: &[String]| v.iter().map(|s| s.to_lowercase()).collect::<Vec<_>>();
-            if has_replication {
-                // Replication conditions come first; not yet compiled.
-            } else if lower(&ours) == lower(&theirs) {
+            if lower(&ours) == lower(&theirs) {
                 tally.same += 1;
             } else {
                 let at = ours

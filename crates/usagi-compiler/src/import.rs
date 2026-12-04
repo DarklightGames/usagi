@@ -222,3 +222,80 @@ pub fn class_text(text: &str) -> ClassText {
         cpp_text: cpp,
     }
 }
+
+/// Where a class's `replication` block starts, as UCC records it in the
+/// class (`Line` and `TextPos`): the line and the offset in UTF-16 units
+/// just past the block's `{`, in the class's script text (what
+/// [`class_text`] gives). `None` if there's no block.
+pub fn replication_position(script_text: &str) -> Option<(i32, i32)> {
+    let chars: Vec<char> = script_text.chars().collect();
+    let at = |i: usize| chars.get(i).copied().unwrap_or('\0');
+    let (mut i, mut depth, mut line, mut units) = (0, 0usize, 1, 0i32);
+    // Moves past one character, keeping the line and the offset.
+    macro_rules! step {
+        () => {{
+            let c = chars[i];
+            units += c.len_utf16() as i32;
+            if c == '\n' {
+                line += 1;
+            }
+            i += 1;
+        }};
+    }
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '/' && at(i + 1) == '/' {
+            while i < chars.len() && chars[i] != '\n' {
+                step!();
+            }
+        } else if c == '/' && at(i + 1) == '*' {
+            step!();
+            step!();
+            while i < chars.len() && !(chars[i] == '*' && at(i + 1) == '/') {
+                step!();
+            }
+            for _ in 0..2.min(chars.len() - i) {
+                step!();
+            }
+        } else if c == '"' || c == '\'' {
+            step!();
+            while i < chars.len() && chars[i] != c && chars[i] != '\n' {
+                if chars[i] == '\\' && i + 1 < chars.len() {
+                    step!();
+                }
+                step!();
+            }
+            if i < chars.len() && chars[i] == c {
+                step!();
+            }
+        } else if c == '{' {
+            depth += 1;
+            step!();
+        } else if c == '}' {
+            depth = depth.saturating_sub(1);
+            step!();
+        } else if c.is_alphabetic() || c == '_' {
+            let mut word = String::new();
+            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
+                word.push(chars[i]);
+                step!();
+            }
+            if depth == 0 && word.eq_ignore_ascii_case("replication") {
+                // Whitespace, then the brace.
+                let mut j = i;
+                while at(j).is_whitespace() {
+                    j += 1;
+                }
+                if at(j) == '{' {
+                    while i <= j {
+                        step!();
+                    }
+                    return Some((line, units));
+                }
+            }
+        } else {
+            step!();
+        }
+    }
+    None
+}
