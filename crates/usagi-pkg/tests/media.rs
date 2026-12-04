@@ -335,7 +335,10 @@ fn mipmap_sizes_are_what_the_renderer_uploads() {
     // A block is 4 by 4, so a smaller side counts as 4.
     assert_eq!(Dxt1.mip_bytes(1, 1), Some(8));
     assert_eq!(Dxt5.mip_bytes(2, 1), Some(16));
-    for format in [Rgba7, Rgb16, Rgb8, NoData, RrrGggBbb, Unknown(40)] {
+    assert_eq!(Rgba7.mip_bytes(4, 2), Some(32));
+    assert_eq!(Rgb16.mip_bytes(4, 2), Some(16));
+    assert_eq!(Rgb8.mip_bytes(4, 2), Some(24));
+    for format in [NoData, RrrGggBbb, Unknown(40)] {
         assert_eq!(format.mip_bytes(4, 4), None, "{:?}", format);
     }
 }
@@ -400,6 +403,10 @@ fn what_the_engine_would_get_wrong_is_reported() {
     let mut s = spec(TextureFormat::Rgb8, 4);
     s.has_palette = false;
     assert!(problems(&good, &s).contains("TEXF_RGB8 can't be uploaded"));
+    // `L8` has a size, and no way to be drawn.
+    let mut l8 = spec(TextureFormat::L8, 4);
+    l8.has_palette = false;
+    assert!(problems(&good, &l8).contains("TEXF_L8 can't be uploaded"));
     assert!(!problems(&good, &spec(TextureFormat::P8, 4)).is_empty());
     let mut s = spec(TextureFormat::P8, 4);
     s.has_palette = false;

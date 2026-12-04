@@ -13,14 +13,19 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::tables::Tables;
+use crate::write_properties;
 use crate::{
-    Error, Export, Guid, Import, NameEntry, ObjectFlags, ObjectRef, Package, Packages, Result,
-    Summary, uz2,
+    Error, Export, Guid, Import, NameEntry, Names, ObjectFlags, ObjectRef, Package, Packages,
+    Result, Summary, uz2,
 };
 
 /// The flags of a name the editor adds: `RF_Public` and the three
 /// `RF_LoadFor*` flags, which the engine loads a name for.
 const NEW_NAME_FLAGS: u32 = 0x0007_0004;
+
+/// The flags of a group: `RF_Public` and the three `RF_LoadFor*` flags, as
+/// the groups of Darkest Hour's texture packages have.
+const GROUP_FLAGS: ObjectFlags = ObjectFlags(0x0007_0004);
 
 /// Makes the data of a new export, given the file offset it's saved at.
 type MakeData = Box<dyn Fn(usize) -> Result<Vec<u8>> + Send + Sync>;
@@ -31,6 +36,16 @@ enum Data {
     Original(usize),
     /// Made when the package is written, once its offset is known.
     New(MakeData),
+}
+
+/// The package's names, added to as they're asked for, so that tagged
+/// properties can be written with names the package doesn't have yet (see
+/// [`write_properties`](crate::write_properties)). Adding a name moves the
+/// data after it, which the package does when it's written.
+impl Names for PackageEditor {
+    fn index(&mut self, name: &str) -> Result<i32> {
+        Ok(self.name(name) as i32)
+    }
 }
 
 /// A package that's being changed.
@@ -72,6 +87,60 @@ impl PackageEditor {
     /// from the original.
     pub fn keep_guid(&mut self) {
         self.summary.guid = self.package.summary.guid;
+    }
+
+    /// The export in `outer` named `name`, if there is one (names are
+    /// case-insensitive). `outer` is [`ObjectRef::Null`] for the package
+    /// itself.
+    pub fn find_export(&self, outer: ObjectRef, name: &str) -> Option<ObjectRef> {
+        self.tables
+            .exports
+            .iter()
+            .position(|export| {
+                export.outer == outer && self.name_of(export.object_name).eq_ignore_ascii_case(name)
+            })
+            .map(ObjectRef::Export)
+    }
+
+    /// The group at `path` (`Walls.Brick`: a group `Brick` in a group
+    /// `Walls` in the package), with the groups on the way, added if the
+    /// package doesn't have them. A group is an export of class
+    /// `Core.Package` with `RF_Public` and the `RF_LoadFor*` flags, whose
+    /// data is only the `None` that ends its tagged properties. An empty
+    /// path is the package itself ([`ObjectRef::Null`]).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unwritable`] if something on the path is there but isn't a
+    /// group (a texture can't have objects in it).
+    pub fn group(&mut self, path: &str) -> Result<ObjectRef> {
+        let mut outer = ObjectRef::Null;
+        for part in path.split('.').filter(|part| !part.is_empty()) {
+            let class = self.package_class();
+            outer = match self.find_export(outer, part) {
+                Some(ObjectRef::Export(i)) if self.tables.exports[i].class == class => {
+                    ObjectRef::Export(i)
+                }
+                Some(_) => {
+                    return Err(Error::Unwritable(format!(
+                        "{} is there already, and isn't a group",
+                        part
+                    )));
+                }
+                None => {
+                    let data =
+                        write_properties(&[], self).expect("there's nothing in it to refuse");
+                    self.add(class, outer, part, GROUP_FLAGS, move |_| Ok(data.clone()))
+                }
+            };
+        }
+        Ok(outer)
+    }
+
+    /// The import of the class `Core.Package`.
+    fn package_class(&mut self) -> ObjectRef {
+        let core = self.add_import("Core", "Package", ObjectRef::Null, "Core");
+        self.add_import("Core", "Class", core, "Package")
     }
 
     /// The package being changed, as it was.
@@ -151,6 +220,17 @@ impl PackageEditor {
                 outer.raw()
             )));
         }
+        Ok(self.add_import(class_package, class_name, outer, object_name))
+    }
+
+    /// [`PackageEditor::import`], with an `outer` that's known to be right.
+    fn add_import(
+        &mut self,
+        class_package: &str,
+        class_name: &str,
+        outer: ObjectRef,
+        object_name: &str,
+    ) -> ObjectRef {
         let wanted = (
             self.name(class_package),
             self.name(class_name),
@@ -160,7 +240,7 @@ impl PackageEditor {
             import.outer == outer
                 && (import.class_package, import.class_name, import.object_name) == wanted
         });
-        Ok(ObjectRef::Import(found.unwrap_or_else(|| {
+        ObjectRef::Import(found.unwrap_or_else(|| {
             self.tables.imports.push(Import {
                 class_package: wanted.0,
                 class_name: wanted.1,
@@ -168,7 +248,7 @@ impl PackageEditor {
                 object_name: wanted.2,
             });
             self.tables.imports.len() - 1
-        })))
+        }))
     }
 
     /// Adds an export, after the others, and its reference. `data` makes

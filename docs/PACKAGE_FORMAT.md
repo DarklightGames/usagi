@@ -840,7 +840,7 @@ and the renderer's upload (`FD3D9Texture::Cache` in
 - **Formats.** The renderer uploads P8, RGBA8, DXT1, DXT3, DXT5 and G16
   (P8 and G16 are converted to RGBA8). `GetBytesPerPixel` has no size for
   `NODATA` and `RRRGGGBBB`, and the upload has no Direct3D format for RGBA7,
-  RGB16 and RGB8. The factory makes RGBA8 (from 24- and 32-bit images), P8, G16
+  RGB16, RGB8 and L8 (which has a size, and nothing makes it). The factory makes RGBA8 (from 24- and 32-bit images), P8, G16
   and DXT1, DXT3 and DXT5 (from DDS).
 - **Mipmaps.** Mipmap `i` is `max(USize >> i, 1)` by `max(VSize >> i, 1)` with
   `UBits` and `VBits` to match. The factory makes the whole chain of a DDS
@@ -1306,7 +1306,11 @@ is a new one, as the engine saves a package with (`appCreateGuid`, a random
 version 4 GUID: `Guid::generate`), which is what tells a game that the package
 has changed. `PackageEditor::keep_guid` keeps the original's, and
 `PackageEditor::summary` can set any. A name that's added has the
-flags `RF_Public` and the three `RF_LoadFor*`. A package needs its name set
+flags `RF_Public` and the three `RF_LoadFor*`. `PackageEditor::group` adds
+groups (exports of class `Core.Package`, flags `0x00070004`, whose data is
+only the `None` ending their tagged properties, as the corpus's are) and
+`PackageEditor` is a `Names`, so tagged properties can be written with names
+the package gains as they go. A package needs its name set
 (`Package::name`, which a package read from a file has): `Packages` keeps what
 it works out about classes by it.
 

@@ -139,6 +139,22 @@ impl TextureFormat {
         format!("TEXF_{}", name)
     }
 
+    /// Whether the renderer can upload it (`FD3D9Texture::Cache`): P8 and
+    /// G16 are converted to RGBA8, and the DXT formats and RGBA8 are as they
+    /// are. Every other has no Direct3D format (`D3DFMT_UNKNOWN`), including
+    /// `L8`, which the engine has a size for and nothing makes.
+    pub fn is_uploadable(self) -> bool {
+        matches!(
+            self,
+            TextureFormat::P8
+                | TextureFormat::Rgba8
+                | TextureFormat::G16
+                | TextureFormat::Dxt1
+                | TextureFormat::Dxt3
+                | TextureFormat::Dxt5
+        )
+    }
+
     /// Whether it's compressed in DXT blocks (`IsDXTC`).
     pub fn is_dxt(self) -> bool {
         matches!(
@@ -153,25 +169,21 @@ impl TextureFormat {
     /// `GetBytesPerPixel` and the renderer's upload work them out
     /// (`Engine/Inc/UnRenderResource.h`, `D3D9Drv/Src/D3D9Resource.cpp`): DXT
     /// is in blocks of 4 by 4 pixels, so a side under 4 counts as 4. `None`
-    /// for a format no renderer can upload: the engine's `GetBytesPerPixel`
-    /// has no size for `NODATA` and `RRRGGGBBB`, and Direct3D's upload
-    /// has no format for `RGBA7`, `RGB16` or `RGB8`.
+    /// for a format the engine has no size for (`GetBytesPerPixel` knows
+    /// none for `NODATA` and `RRRGGGBBB`).
     pub fn mip_bytes(self, u: i32, v: i32) -> Option<usize> {
         let (u, v) = (u.max(1) as usize, v.max(1) as usize);
         let blocks = u.max(4) * v.max(4);
-        match self {
-            TextureFormat::P8 | TextureFormat::L8 | TextureFormat::Rgba8 | TextureFormat::G16 => {
-                let per_pixel = match self {
-                    TextureFormat::Rgba8 => 4,
-                    TextureFormat::G16 => 2,
-                    _ => 1,
-                };
-                Some(u * v * per_pixel)
-            }
-            TextureFormat::Dxt1 => Some(blocks / 2),
-            TextureFormat::Dxt3 | TextureFormat::Dxt5 => Some(blocks),
-            _ => None,
-        }
+        let per_pixel = match self {
+            TextureFormat::P8 | TextureFormat::L8 => 1,
+            TextureFormat::Rgb16 | TextureFormat::G16 => 2,
+            TextureFormat::Rgb8 => 3,
+            TextureFormat::Rgba7 | TextureFormat::Rgba8 => 4,
+            TextureFormat::Dxt1 => return Some(blocks / 2),
+            TextureFormat::Dxt3 | TextureFormat::Dxt5 => return Some(blocks),
+            _ => return None,
+        };
+        Some(u * v * per_pixel)
     }
 }
 
@@ -197,7 +209,7 @@ impl Texture {
     /// nothing is. Each is something that makes the engine fail, draw wrong,
     /// or change the texture when it loads:
     ///
-    /// - the format has no way to be uploaded ([`TextureFormat::mip_bytes`]);
+    /// - the format has no way to be uploaded ([`TextureFormat::is_uploadable`]);
     /// - a size isn't a power of two (`UTexture::Init` checks), or its bits
     ///   aren't its logarithm;
     /// - there are no mipmaps, or a mipmap isn't half the one before it
@@ -243,7 +255,7 @@ impl Texture {
                 ));
             }
         }
-        if spec.format.mip_bytes(1, 1).is_none() {
+        if !spec.format.is_uploadable() {
             problems.push(format!(
                 "{} can't be uploaded by the renderer",
                 spec.format.name()

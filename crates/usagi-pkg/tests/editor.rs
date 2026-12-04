@@ -350,3 +350,55 @@ fn a_summary_with_no_generations_stays_so() {
             .is_empty()
     );
 }
+
+#[test]
+fn names_are_added_as_properties_are_written() {
+    use usagi_pkg::{Property, PropertyType, Reading, Value, write_properties};
+    let mut editor = PackageEditor::new(package());
+    let property = Property {
+        name: "BrandNew".to_string(),
+        kind: PropertyType::Int,
+        struct_name: None,
+        array_index: 0,
+        offset: 0,
+        value_offset: 0,
+        size: 0,
+        tag_size: 0,
+        value: Value::Int(5),
+        reading: Reading::Declared,
+    };
+    let before = editor.names().len();
+    let bytes = write_properties(&[property], &mut editor).unwrap();
+    assert_eq!(editor.names().len(), before + 1);
+    assert_eq!(bytes[0] as usize, before);
+}
+
+#[test]
+fn groups_are_found_or_added_with_the_groups_on_the_way() {
+    let mut editor = PackageEditor::new(package());
+    assert_eq!(editor.group("").unwrap(), ObjectRef::Null);
+    let walls = editor.group("Walls").unwrap();
+    let brick = editor.group("Walls.Brick").unwrap();
+    assert_eq!(editor.exports().len(), 3);
+    assert_eq!(editor.group("walls.BRICK").unwrap(), brick);
+    assert_eq!(editor.exports().len(), 3);
+    assert_eq!(editor.exports()[2].outer, walls);
+    assert_eq!(editor.find_export(walls, "brick"), Some(brick));
+    assert_eq!(editor.find_export(walls, "Absent"), None);
+    // A texture isn't a group to put things in.
+    assert!(
+        matches!(editor.group("Thing"), Err(Error::Unwritable(m)) if m.contains("isn't a group"))
+    );
+
+    let bytes = editor.to_bytes(&packages()).unwrap();
+    let written = Package::from_bytes(&bytes).unwrap();
+    // The path doesn't have the package's name, which this one hasn't got.
+    assert_eq!(written.full_path(brick).as_deref(), Some(".Walls.Brick"));
+    assert_eq!(
+        written.full_path(written.exports()[1].class),
+        Some("Core.Package".to_string())
+    );
+    // Groups hold nothing but the `None` that ends their properties.
+    assert_eq!(written.export_data(1), [0]);
+    assert_eq!(written.exports()[1].flags.0, 0x0007_0004);
+}
