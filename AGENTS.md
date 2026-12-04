@@ -140,13 +140,14 @@ document, update the document in the same change.
 | `src/archive.rs` | `Archive` and `Serialize`: native data read and written by one function per type, as the engine does (`Loader`, `Saver`), `FString` and `LazyArray`. |
 | `src/class.rs` | Classes, states, functions, structs, property declarations, enums, constants and text buffers (`Package::class`, `Package::read_native`). |
 | `src/script.rs` | UnrealScript bytecode (`Script`, `Expr`). |
+| `src/level.rs` | Levels' native data (`Level`, `Url`): the actor list, URL, model and text blocks. |
 | `src/geometry.rs` | Brushes' polygons' native data (`Polys`, `Poly`, `Vector`). |
 | `src/bsp.rs` | Models' native data: a brush's or a level's BSP (`Model`, with its nodes, surfaces, zones, sections and light maps). |
 | `src/karma.rs` | Karma physics properties' native data (`KMeshProps`: mass and collision shapes). |
 | `src/static_mesh.rs` | Static meshes' native data (`StaticMesh`, with its sections, streams, kDOP tree and raw triangles), static mesh instances' lighting, convex volumes and vertex-animated meshes (`VertMesh`). |
-| `src/terrain.rs` | Terrain sectors' native data (`TerrainSector`). |
+| `src/terrain.rs` | Terrain sectors' and terrains' native data (`TerrainSector`, `TerrainInfo`). |
 | `src/mesh.rs` | Skeletal meshes' and animations' native data (`SkeletalMesh` with its `LodMesh` and `Primitive`, `MeshAnimation`). |
-| `src/media.rs` | Textures', palettes', sounds' and sound groups' native data (`Texture`, `Mipmap`, `TextureFormat`, `Palette`, `Sound`, `SoundGroup`). |
+| `src/media.rs` | Textures', palettes', sounds' and sound groups' native data (`Texture`, `Mipmap`, `TextureFormat`, `Palette`, `Sound`, `SoundGroup`, `ProceduralSound`, `Font`). |
 | `src/diff.rs` | Comparing two versions of a package (`diff`), for `pkg diff`. |
 | `src/native.rs` | Classes the engine declares in C++ alone (`NATIVE_CLASSES`: `StaticMesh` and its superclass), with their properties, structs and defaults, which `Packages` uses for a class no package exports (`StructRef::Native`). Add one with an entry, citing its `StaticConstructor`. |
 | `src/volatile.rs` | Properties whose saved value the engine never uses (`VOLATILE_PROPERTIES`), which `pkg diff` shows only with `--all`. Add one with a row in its table, citing where in the engine's source the value is worked out. |

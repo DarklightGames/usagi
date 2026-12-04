@@ -1049,6 +1049,68 @@ The rest (its index buffer, projectors and render passes) is serialized
 only when neither loading nor saving. All of Red Orchestra's 371,941
 sectors and Killing Floor's 3,492 read to the end of their data.
 
+### Terrain infos (`Engine.TerrainInfo`)
+
+`ATerrainInfo::Serialize` (`Engine/Src/UnTerrain.cpp`; `UnTerrain.h`). After
+the tagged properties, from version 83 (older ones have an old heightmap and
+decoration layers, which aren't read):
+
+| Field | Type |
+|---|---|
+| `Sectors` | array of objects (`TerrainSector`s) |
+| `Vertices` | array of `FVector`: the grid, `HeightmapX` by `HeightmapY` |
+| `SectorsX`, `SectorsY` | `INT`s |
+| `FaceNormals` | array of two `FVector`s (`FTerrainNormalPair`) |
+| `ToWorld`, `ToHeightmap` | `FCoords` |
+| `HeightmapX`, `HeightmapY` | `INT`s |
+| `QuadVisibilityBitmap` | versions 86 and 87 only: array of `DWORD`s |
+| `VertexColors` | from version 117: array of `FColor` |
+
+It's a plain array each time, with no lazy arrays: 10 MB for a large map's
+grid, but nothing in it depends on where it is. The rest (selected vertices,
+decoration layer data, render passes) is serialized only when neither loading
+nor saving.
+
+### Levels (`Engine.Level`)
+
+`ULevelBase::Serialize` and `ULevel::Serialize` (`Engine/Src/UnLevel.cpp`).
+After the tagged properties, from version 98 (older levels start with old reach
+specs, which aren't read):
+
+| Field | Type |
+|---|---|
+| `Actors` | `ArrayNum` and `ArrayMax` (`INT`s, not compact indices), then `ArrayNum` objects, with no length of their own |
+| `URL` | `FURL`, in the order `Protocol`, `Host`, `Map`, `Portal` (strings), `Op` (array of strings), `Port`, `Valid` (`INT`s) |
+| `Model` | object |
+| `ApproxTime` | `FLOAT` |
+| `FirstDeleted` | object |
+| `TextBlocks` | 16 objects |
+| `TravelInfo` | array of `Key`, `Value` strings (`TMap<FString,FString>`'s pairs) |
+
+The level's actors are exports of the package and refer to the level, so a map
+is a package whose tables and level are written together.
+
+### Fonts (`Engine.Font`)
+
+`UFont::Serialize` (`Engine/Src/UnFont.cpp`). After the tagged properties,
+from licensee version 29 (earlier fonts have pages, which the engine converts
+when it reads them, so what it saves isn't what it read; they aren't read):
+
+| Field | Type |
+|---|---|
+| `Characters` | array of `StartU`, `StartV`, `USize`, `VSize` (`INT`s), `TextureIndex` (byte) |
+| `Textures` | array of objects (the glyphs' textures) |
+| `Kerning` | `INT` |
+| `CharRemap` | from version 69: array of pairs of `TCHAR`s (`u16` each: this is a Unicode build) |
+| `IsRemapped` | from version 69: `INT` |
+
+### Procedural sounds (`Engine.ProceduralSound`)
+
+`UProceduralSound::Serialize` (`Engine/Src/UnAudio.cpp`) skips `USound`'s
+data. After the tagged properties: `Likelihood` (`FLOAT`), `BaseSound`
+(object), then `PitchModification`, `VolumeModification`, `PitchVariance` and
+`VolumeVariance` (`FLOAT`s).
+
 ## Compressed packages (`.uz2`)
 
 Packages for redirect downloads are compressed with `ucc compress` into

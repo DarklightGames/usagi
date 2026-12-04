@@ -44,6 +44,7 @@ mod error;
 mod flags;
 mod geometry;
 mod karma;
+mod level;
 mod media;
 mod mesh;
 mod native;
@@ -79,9 +80,12 @@ pub use geometry::{
 pub use karma::{
     KARMA_CONVEX_VERSION, KAggregateGeom, KBox, KConvex, KCylinder, KMeshProps, KSphere,
 };
+pub use level::{LEVEL_MIN_VERSION, LEVEL_TEXT_BLOCKS, Level, TravelItem, Url};
 pub use media::{
-    Color, Mipmap, PALETTE_ALPHA_VERSION, Palette, SOUND_GROUP_SOUNDS_LICENSEE_VERSION, Sound,
-    SoundGroup, TEXTURE_MIPS_VERSION, Texture, TextureFormat,
+    Color, FONT_LICENSEE_VERSION, FONT_REMAP_VERSION, Font, FontCharacter, Mipmap,
+    PALETTE_ALPHA_VERSION, Palette, ProceduralSound, RemappedCharacter,
+    SOUND_GROUP_SOUNDS_LICENSEE_VERSION, Sound, SoundGroup, TEXTURE_MIPS_VERSION, Texture,
+    TextureFormat,
 };
 pub use mesh::{
     ANIM_BOOKMARK_VERSION, ANIM_NOTIFY_OBJECT_VERSION, AnalogTrack, AnimMeshVertex, AnimNotify,
@@ -111,6 +115,7 @@ pub use summary::{
 };
 pub use tables::{Export, Import, NameEntry, ObjectRef};
 pub use terrain::{
-    TERRAIN_SECTOR_BOX_VERSION, TERRAIN_SECTOR_PRIMITIVE_VERSION, TERRAIN_SECTOR_STREAM_VERSION,
+    TERRAIN_INFO_COLORS_VERSION, TERRAIN_INFO_MIN_VERSION, TERRAIN_SECTOR_BOX_VERSION,
+    TERRAIN_SECTOR_PRIMITIVE_VERSION, TERRAIN_SECTOR_STREAM_VERSION, TerrainInfo, TerrainNormals,
     TerrainSector, TerrainSectorBounds, TerrainSectorLightInfo,
 };

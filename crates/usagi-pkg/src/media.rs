@@ -241,3 +241,95 @@ impl Serialize for SoundGroup {
         }
     }
 }
+
+/// `UProceduralSound`'s native data, after its tagged properties
+/// (`UProceduralSound::Serialize`): a sound that varies another. It doesn't
+/// start with a sound's data: the engine skips `USound::Serialize` and
+/// writes `Likelihood` itself.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ProceduralSound {
+    pub likelihood: f32,
+    pub base_sound: ObjectRef,
+    pub pitch_modification: f32,
+    pub volume_modification: f32,
+    pub pitch_variance: f32,
+    pub volume_variance: f32,
+}
+fields!(ProceduralSound {
+    likelihood,
+    base_sound,
+    pitch_modification,
+    volume_modification,
+    pitch_variance,
+    volume_variance
+});
+
+/// The first licensee version with fonts' characters and textures as they
+/// are now. Before it, a font had pages, which the engine converts when it
+/// reads one, so what it saves differs from what it read.
+pub const FONT_LICENSEE_VERSION: u16 = 0x1D;
+
+/// The first version with a character remap.
+pub const FONT_REMAP_VERSION: u16 = 69;
+
+/// A glyph of a font (`FFontCharacter`, `Engine/Inc/UnTex.h`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FontCharacter {
+    pub start_u: i32,
+    pub start_v: i32,
+    pub u_size: i32,
+    pub v_size: i32,
+    pub texture_index: u8,
+}
+fields!(FontCharacter {
+    start_u,
+    start_v,
+    u_size,
+    v_size,
+    texture_index
+});
+
+/// A pair of the character remap (`TMap<TCHAR,TCHAR>`'s `TPair`): a
+/// character, and the glyph used for it. `TCHAR` is 16 bits.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RemappedCharacter {
+    pub character: u16,
+    pub glyph: u16,
+}
+fields!(RemappedCharacter { character, glyph });
+
+/// `UFont`'s native data, after its tagged properties (`UFont::Serialize`,
+/// `Engine/Src/UnFont.cpp`): glyphs in textures.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Font {
+    pub characters: Vec<FontCharacter>,
+    pub textures: Vec<ObjectRef>,
+    pub kerning: i32,
+    /// From version [`FONT_REMAP_VERSION`]: which glyph each character
+    /// (in the order of the map's pairs) uses.
+    pub remap: Vec<RemappedCharacter>,
+    /// From version [`FONT_REMAP_VERSION`]: whether `remap` is used.
+    pub is_remapped: i32,
+}
+
+impl Serialize for Font {
+    fn serialize(&mut self, ar: &mut dyn Archive) -> Result<()> {
+        if ar.licensee_version() < FONT_LICENSEE_VERSION {
+            return Err(Error::InvalidData {
+                offset: ar.pos(),
+                reason: format!(
+                    "fonts before licensee version {} aren't read: the engine converts them when it reads them",
+                    FONT_LICENSEE_VERSION
+                ),
+            });
+        }
+        self.characters.serialize(ar)?;
+        self.textures.serialize(ar)?;
+        ar.i32(&mut self.kerning, "font")?;
+        if ar.version() >= FONT_REMAP_VERSION {
+            self.remap.serialize(ar)?;
+            ar.i32(&mut self.is_remapped, "font")?;
+        }
+        Ok(())
+    }
+}
