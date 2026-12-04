@@ -11,9 +11,9 @@ use std::sync::Arc;
 use usagi_core::ast::{
     AstNode, CodeStatement, CodeStatementOrBlock, DyadicVerb, Expression, ExpressionList,
     FunctionBody, FunctionBodyStatement, FunctionDeclaration, Identifier, Literal, MonadicVerb,
-    NumericLiteral,
+    NumericLiteral, StateDeclaration,
 };
-use usagi_pkg::script::{Call, Context, Expr};
+use usagi_pkg::script::{Call, Context, Expr, Label};
 use usagi_pkg::{FunctionDecl, ObjectRef, Scope, StructRef};
 
 use crate::env::{Env, Field};
@@ -137,14 +137,110 @@ fn compile(
         last_call_iterates: false,
         global: false,
         state: state.map(str::to_string),
+        state_code: false,
+        labels: vec![Labels::default()],
         source,
     };
     compiler.body(body)?;
     if function.flags & FUNC_NATIVE == 0 {
         compiler.push(vec![Expr::Return(Box::new(Expr::Nothing))]);
     }
+    compiler.resolve_labels()?;
     compiler.push(vec![Expr::EndOfScript]);
     Ok(compiler.out)
+}
+
+/// A state's code: what follows its labels.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StateCode {
+    /// The code, with the label table.
+    pub exprs: Vec<Expr>,
+    /// Where the table's entries are, in memory (`LabelTableOffset`), or
+    /// `0xFFFF` if there are none.
+    pub label_table_offset: u16,
+}
+
+/// Compiles a state's code (the statements after its labels), as UCC
+/// writes it: the labels' statements one after another, `stop`, and the
+/// label table.
+///
+/// `state` is the state's name in the class, and `declaration` its syntax
+/// tree.
+pub fn compile_state(
+    env: &Env,
+    linker: &mut dyn Linker,
+    class: &Scope,
+    state: &StateDeclaration,
+    source: &str,
+) -> Result<StateCode> {
+    let state_scope = env
+        .packages
+        .find_state(class, &state.name.string)
+        .ok_or_else(|| crate::CompileError(format!("state '{}' not found", state.name.string)))?;
+    let function = FunctionDecl {
+        name: state.name.string.clone(),
+        friendly_name: state.name.string.clone(),
+        flags: 0,
+        native: 0,
+        operator_precedence: 0,
+        parameters: Vec::new(),
+        locals: Vec::new(),
+        scope: state_scope,
+    };
+    let mut compiler = Compiler {
+        env,
+        linker,
+        class: class.clone(),
+        function: &function,
+        out: Vec::new(),
+        pos: 0,
+        got_affector: false,
+        local_constants: Vec::new(),
+        version: (env_version(env, class), licensee_version(env, class)),
+        nests: Vec::new(),
+        last_call_iterates: false,
+        global: false,
+        state: Some(state.name.string.clone()),
+        state_code: true,
+        labels: vec![Labels::default()],
+        source,
+    };
+    for label in &state.labels {
+        compiler.add_label(&label.label.string)?;
+        for statement in &label.statements {
+            compiler.statement(statement)?;
+        }
+    }
+    compiler.push(vec![Expr::Stop]);
+    compiler.resolve_labels()?;
+    let labels = compiler.labels.pop().expect("the state's labels").labels;
+    let mut label_table_offset = 0xFFFF;
+    if !labels.is_empty() {
+        // The entries are aligned: the table's token is the byte before.
+        while compiler.pos & 3 != 3 {
+            compiler.push(vec![Expr::Nothing]);
+        }
+        label_table_offset = u16::try_from(compiler.pos + 1).expect("code smaller than 64 KiB");
+        // The newest label comes first.
+        let mut entries: Vec<Label> = labels
+            .iter()
+            .rev()
+            .map(|(name, offset)| Label {
+                name: compiler.linker.name(name),
+                offset: *offset as i32,
+            })
+            .collect();
+        entries.push(Label {
+            name: compiler.linker.name("None"),
+            offset: 0xFFFF,
+        });
+        compiler.push(vec![Expr::LabelTable(entries)]);
+    }
+    compiler.push(vec![Expr::EndOfScript]);
+    Ok(StateCode {
+        exprs: compiler.out,
+        label_table_offset,
+    })
 }
 
 fn env_version(_env: &Env, class: &Scope) -> u16 {
@@ -178,8 +274,22 @@ struct Compiler<'a> {
     global: bool,
     /// The state the function is in.
     state: Option<String>,
+    /// Whether the code is a state's, where `goto` takes a name.
+    state_code: bool,
+    /// The places labels are kept, innermost last: the code's own, then
+    /// each `foreach`'s.
+    labels: Vec<Labels>,
     /// The source text, for the line numbers `assert` records.
     source: &'a str,
+}
+
+/// The labels of a block of code, and the jumps to them.
+#[derive(Default)]
+struct Labels {
+    /// Each label, in the order declared, with its offset.
+    labels: Vec<(String, usize)>,
+    /// The jumps to labels (their index in the code), by label.
+    gotos: Vec<(String, usize)>,
 }
 
 /// What a statement can be inside of: where `break` and `continue` go.
@@ -202,7 +312,12 @@ enum NestKind {
 impl Compiler<'_> {
     fn size_of(&self, frag: &mut Frag) -> usize {
         frag.iter_mut()
-            .map(|e| e.memory_size(self.version.0, self.version.1))
+            .map(|e| match e {
+                // The token, and 8 bytes for each entry; its alignment
+                // depends on where it is, which sizing alone can't say.
+                Expr::LabelTable(labels) => 1 + 8 * labels.len(),
+                e => e.memory_size(self.version.0, self.version.1),
+            })
             .sum()
     }
 
@@ -228,6 +343,60 @@ impl Compiler<'_> {
             | Expr::Iterator { offset, .. } => *offset = to,
             other => unreachable!("{other:?} isn't a jump"),
         }
+    }
+
+    /// Notes a label at the current offset (`FLabelRecord`).
+    fn add_label(&mut self, name: &str) -> Result<()> {
+        let pos = self.pos;
+        let labels = self.labels.last_mut().expect("a place for labels");
+        if labels
+            .labels
+            .iter()
+            .any(|(n, _)| n.eq_ignore_ascii_case(name))
+        {
+            bail!("Duplicate label '{name}'");
+        }
+        labels.labels.push((name.to_string(), pos));
+        Ok(())
+    }
+
+    /// Gives the jumps to labels their offsets, at the end of the block
+    /// the labels are in; it leaves them in `labels` for a state's table.
+    fn resolve_labels(&mut self) -> Result<()> {
+        let labels = self.labels.last_mut().expect("a place for labels");
+        let gotos = std::mem::take(&mut labels.gotos);
+        let labels = std::mem::take(&mut labels.labels);
+        for (name, at) in gotos {
+            let Some((_, to)) = labels.iter().find(|(n, _)| n.eq_ignore_ascii_case(&name)) else {
+                bail!("Label '{name}' not found in this block of code");
+            };
+            self.patch_to(at, *to);
+        }
+        self.labels.last_mut().expect("a place for labels").labels = labels;
+        Ok(())
+    }
+
+    /// `goto Label;` in a function, or `goto 'Name';` in state code.
+    fn goto_statement(&mut self, label: &str, quoted: bool) -> Result<()> {
+        if self.state_code {
+            let name = if quoted {
+                vec![Expr::NameConst(self.linker.name(label))]
+            } else {
+                let name = Ty::of(Kind::Name);
+                self.identifier(label, &name, None)?.frag
+            };
+            self.push(node(1, vec![name], |mut s| {
+                Expr::GotoLabel(Box::new(s.remove(0)))
+            }));
+            return Ok(());
+        }
+        let at = self.jump();
+        self.labels
+            .last_mut()
+            .expect("a place for labels")
+            .gotos
+            .push((label.to_string(), at));
+        Ok(())
     }
 
     /// Adds a jump to be given its offset later; its index.
@@ -291,7 +460,34 @@ impl Compiler<'_> {
     fn statement_inner(&mut self, statement: &AstNode<CodeStatement>) -> Result<()> {
         match &statement.data {
             CodeStatement::Empty => Ok(()),
-            CodeStatement::Expression(e) => self.affector(e),
+            CodeStatement::Expression(e) => {
+                if let Expression::Identifier(name) = &e.data {
+                    if name.string.eq_ignore_ascii_case("stop") {
+                        if !self.state_code {
+                            bail!("'Stop': not allowed here");
+                        }
+                        self.push(vec![Expr::Stop]);
+                        return Ok(());
+                    }
+                }
+                // `GoTo('Label')`: `goto` and a parenthesized name.
+                if let (true, Expression::Call { operand, arguments }) = (self.state_code, &e.data)
+                {
+                    if let (Expression::Identifier(name), [Some(label)]) =
+                        (&operand.data, arguments.expressions.as_slice())
+                    {
+                        if name.string.eq_ignore_ascii_case("goto") {
+                            let label =
+                                self.expr(label, &Ty::of(Kind::Name), Some("'Goto'"), None)?;
+                            self.push(node(1, vec![label.frag], |mut s| {
+                                Expr::GotoLabel(Box::new(s.remove(0)))
+                            }));
+                            return Ok(());
+                        }
+                    }
+                }
+                self.affector(e)
+            }
             CodeStatement::Return(value) => self.return_statement(value.as_deref()),
             CodeStatement::Conditional(c) => self.conditional(c),
             CodeStatement::While(w) => self.while_loop(w),
@@ -302,6 +498,8 @@ impl Compiler<'_> {
             CodeStatement::ConstDeclaration(c) => self.declare_constant(c),
             CodeStatement::Break => self.break_statement(),
             CodeStatement::Continue => self.continue_statement(),
+            CodeStatement::Goto { label, quoted } => self.goto_statement(&label.string, *quoted),
+            CodeStatement::JumpLabel(label) => self.add_label(&label.string),
             other => bail!("not yet compiled: {}", statement_name(other)),
         }
     }
@@ -457,6 +655,10 @@ impl Compiler<'_> {
     }
 
     fn enter(&mut self, kind: NestKind) {
+        // A `foreach` has labels of its own.
+        if kind == NestKind::ForEach {
+            self.labels.push(Labels::default());
+        }
         self.nests.push(Nest {
             kind,
             breaks: Vec::new(),
@@ -466,14 +668,20 @@ impl Compiler<'_> {
 
     /// Leaves a loop or switch, sending its `break`s to `end` and its
     /// `continue`s to `next`.
-    fn leave(&mut self, end: usize, next: usize) {
+    fn leave(&mut self, end: usize, next: usize) -> Result<()> {
         let nest = self.nests.pop().expect("a nest to leave");
+        if nest.kind == NestKind::ForEach {
+            // Its labels must be in it.
+            self.resolve_labels()?;
+            self.labels.pop();
+        }
         for jump in nest.breaks {
             self.patch_to(jump, end);
         }
         for jump in nest.continues {
             self.patch_to(jump, next);
         }
+        Ok(())
     }
 
     /// `break`: out of the nearest loop or switch.
@@ -516,7 +724,7 @@ impl Compiler<'_> {
         )]);
         let end = self.pos;
         self.patch_to(test, end);
-        self.leave(end, next);
+        self.leave(end, next)?;
         Ok(())
     }
 
@@ -538,7 +746,7 @@ impl Compiler<'_> {
             None => self.push(vec![Expr::Jump(start)]),
         }
         let end = self.pos;
-        self.leave(end, next);
+        self.leave(end, next)?;
         Ok(())
     }
 
@@ -570,7 +778,7 @@ impl Compiler<'_> {
         )]);
         let end = self.pos;
         self.patch_to(test, end);
-        self.leave(end, next);
+        self.leave(end, next)?;
         Ok(())
     }
 
@@ -593,7 +801,7 @@ impl Compiler<'_> {
         let end = self.pos;
         self.push(vec![Expr::IteratorPop]);
         self.patch_to(at, end);
-        self.leave(end, end);
+        self.leave(end, end)?;
         Ok(())
     }
 
@@ -652,7 +860,7 @@ impl Compiler<'_> {
             }]);
         }
         let end = self.pos;
-        self.leave(end, end);
+        self.leave(end, end)?;
         Ok(())
     }
 

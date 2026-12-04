@@ -233,13 +233,25 @@ dynamic array's element type keeps only `CPF_PropagateToArrayInner`'s flags.
 A call's arguments end at the first `EX_EndFunctionParms`, which a delegate
 call's own is.
 
-On the Darkest Hour mod's packages, 3,504 of 3,523 functions in
-`DH_Engine`, `DH_Interface` and `DH_Guns` are the same; the rest of those
-and the other packages tried (`DH_Vehicles`, `DH_Weapons`, `DH_Effects`,
-`DH_Equipment`, ...) are 98 to 99% the same. What differs is mostly the
-oracle's own limits (objects the compiled package doesn't import) and
-source that isn't the source of the compiled package.
+Also compiled: members of the outer class of a class declared `within`
+another (`EmitOuterContext`: a context through `Object.Outer`, skip 5),
+`global.F()`, `Class'X'.static.F` as a delegate, `None` as a delegate, a
+class's members as `Object`'s, `goto` and labels in functions (jumps fixed up
+at the end of the function or `foreach`), the functions of states (their own
+and those of the states they `extend` or override come first, and `super`
+starts at the state a state extends; `compile_state_function`), and states'
+own code (`compile_state`: each label's statements, `stop`, the label table
+aligned as UCC aligns it with the newest label first, `GotoLabel` for
+`goto 'Name'` and `GoTo('Name')`). A class name found in several packages is
+the one of the package that imports the rest (`FindObject( ANY_PACKAGE`
+finds the newest object).
 
-Not yet: classes `within` another (an outer's members), `goto` and labels,
-states, `EX_DebugInfo` and line numbers, and the rest of what the
-[wishlist](WISHLIST.md) and the stages after function bodies hold.
+On the Darkest Hour mod's packages, 4,763 of 4,766 functions and states'
+code in the packages tried are the same. The three that aren't are the
+oracle's own limits (an object the compiled package doesn't import) and
+source that isn't the source of the compiled package (known).
+
+Not yet: `EX_DebugInfo` and line numbers, `ignores` in states, a state's own
+variables as locals of its code, class and struct layouts, replication, full
+package emission, and the rest of what the [wishlist](WISHLIST.md) and the
+stages after function bodies hold.

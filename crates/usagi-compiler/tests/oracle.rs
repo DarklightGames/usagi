@@ -12,12 +12,12 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use usagi_compiler::{Env, Linker, compile_function, compile_state_function};
+use usagi_compiler::{Env, Linker, compile_function, compile_state, compile_state_function};
 use usagi_core::ast::{ProgramStatement, StateStatement};
 use usagi_core::source::decode;
 use usagi_pkg::archive::NameRef;
 use usagi_pkg::script::Expr;
-use usagi_pkg::{Function, ObjectRef, Package};
+use usagi_pkg::{Function, ObjectRef, Package, State};
 use usagi_runtime::game::Game;
 
 /// Finds objects in a package UCC wrote, by path.
@@ -164,6 +164,66 @@ fn check_package(game: &Game, source: &Path, package_name: &str, tally: &mut Tal
                     }
                 }
                 _ => {}
+            }
+        }
+        // Each state's code.
+        for statement in &parsed.program.statements {
+            let ProgramStatement::StateDeclaration(state) = &statement.data else {
+                continue;
+            };
+            let label = format!("{path}.{} (state code)", state.name.string);
+            let Some(scope) = packages.find_state(&class, &state.name.string) else {
+                tally.different.push(format!("{label}: not in the package"));
+                continue;
+            };
+            let (compiled, _) = package
+                .read_native::<State>(scope.export, package.native_start(scope.export).unwrap())
+                .expect("the state");
+            let mut linker = OracleLinker::new(Arc::clone(&package));
+            match compile_state(&env, &mut linker, &class, state, &text) {
+                Ok(code) => {
+                    let expected = &compiled.structure.script.exprs;
+                    if &code.exprs == expected
+                        && code.label_table_offset == compiled.label_table_offset
+                        && linker.missing.is_empty()
+                    {
+                        tally.same += 1;
+                    } else {
+                        let at = code
+                            .exprs
+                            .iter()
+                            .zip(expected.iter())
+                            .position(|(a, b)| a != b)
+                            .unwrap_or(code.exprs.len().min(expected.len()));
+                        let show = |list: &Vec<Expr>| {
+                            let end = (at + 1).min(list.len());
+                            format!("{:?}", &list[at.min(list.len())..end])
+                                .chars()
+                                .take(600)
+                                .collect::<String>()
+                        };
+                        tally.different.push(format!(
+                            "{label}: differs at token {at} of {}/{} (table {} / {}, missing {:?})\n  ours:     {}\n  expected: {}",
+                            code.exprs.len(),
+                            expected.len(),
+                            code.label_table_offset,
+                            compiled.label_table_offset,
+                            linker.missing,
+                            show(&code.exprs),
+                            show(expected)
+                        ));
+                    }
+                }
+                Err(e) => {
+                    let full = e.to_string();
+                    let message = full.split(" [line ").next().unwrap_or(&full).to_string();
+                    if message.starts_with("not yet compiled") {
+                        *tally.unsupported.entry(message).or_default() += 1;
+                    } else {
+                        *tally.errors.entry(message).or_default() += 1;
+                        tally.different.push(format!("{label}: error: {full}"));
+                    }
+                }
             }
         }
         for (state, declaration) in jobs {
