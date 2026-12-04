@@ -173,13 +173,15 @@ fn check_package(game: &Game, source: &Path, package_name: &str, tally: &mut Tal
                     }
                 }
                 Err(e) => {
-                    let message = e.to_string();
+                    let full = e.to_string();
+                    // The line is for the listing, not for the tally.
+                    let message = full.split(" [line ").next().unwrap_or(&full).to_string();
                     if message.starts_with("not yet compiled") {
                         *tally.unsupported.entry(message).or_default() += 1;
                     } else {
                         // Group by what the message is about, without names.
                         *tally.errors.entry(message.clone()).or_default() += 1;
-                        tally.different.push(format!("{label}: error: {message}"));
+                        tally.different.push(format!("{label}: error: {full}"));
                     }
                 }
             }

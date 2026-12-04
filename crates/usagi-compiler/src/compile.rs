@@ -223,6 +223,18 @@ impl Compiler<'_> {
     }
 
     fn statement(&mut self, statement: &AstNode<CodeStatement>) -> Result<()> {
+        self.statement_inner(statement).map_err(|e| {
+            // The line of the innermost statement that failed.
+            if e.0.contains(" [line ") {
+                e
+            } else {
+                let line = self.line(statement.span.start);
+                crate::CompileError(format!("{} [line {line}]", e.0))
+            }
+        })
+    }
+
+    fn statement_inner(&mut self, statement: &AstNode<CodeStatement>) -> Result<()> {
         match &statement.data {
             CodeStatement::Empty => Ok(()),
             CodeStatement::Expression(e) => self.affector(e),
@@ -604,9 +616,40 @@ impl Compiler<'_> {
         self.require(token, required, tag)
     }
 
+    /// `require` with no tag: what converts is converted, and what doesn't
+    /// is left.
+    fn require_quietly(&mut self, token: Typed, required: &Ty) -> Result<Typed> {
+        if (token.ty.kind == Kind::None && required.kind != Kind::None)
+            || required.matches(&token.ty, false, self.env)
+            || required.flags & CPF_OUT_PARM != 0
+            || required.array_dim != 1
+            || token.ty.array_dim != 1
+            || !required.converts_automatically(&token.ty, self.env)
+            || (required.kind == Kind::Byte && required.enumeration.is_some())
+        {
+            return Ok(token);
+        }
+        let cast = required.cast_token(&token.ty, self.env);
+        let frag = node(1, vec![token.frag], |mut s| Expr::PrimitiveCast {
+            cast,
+            expr: Box::new(s.remove(0)),
+        });
+        Ok(Typed {
+            frag,
+            ty: Ty::of(required.kind),
+            konst: None,
+        })
+    }
+
     /// The end of `CompileExpr`: the token must be of the required type.
+    ///
+    /// With no tag to report an error under, a mismatch isn't an error:
+    /// the token is handed back as it is (`CompileExpr` returns -1), as
+    /// inside parentheses.
     fn require(&mut self, mut token: Typed, required: &Ty, tag: Option<&str>) -> Result<Typed> {
-        let tag = tag.unwrap_or("expression");
+        let Some(tag) = tag else {
+            return self.require_quietly(token, required);
+        };
         if token.ty.kind == Kind::None && required.kind != Kind::None {
             bail!("Bad or missing expression in {tag}");
         }
