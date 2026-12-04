@@ -100,6 +100,7 @@ pub fn compile_function(
         version: (env_version(env, class), licensee_version(env, class)),
         nests: Vec::new(),
         last_call_iterates: false,
+        global: false,
         source,
     };
     compiler.body(body)?;
@@ -137,6 +138,8 @@ struct Compiler<'a> {
     nests: Vec<Nest>,
     /// Whether the last function called is an iterator.
     last_call_iterates: bool,
+    /// Whether the call being compiled is `global.F()`.
+    global: bool,
     /// The source text, for the line numbers `assert` records.
     source: &'a str,
 }
@@ -753,6 +756,11 @@ impl Compiler<'_> {
             }
             Expression::Cast { type_, operand } => self.primitive_cast(type_, operand),
             Expression::New { arguments, type_ } => self.new_object(arguments.as_ref(), type_),
+            Expression::GlobalCall { name, arguments } => self.global_call(&name.string, arguments),
+            Expression::StaticAccess {
+                operand: Some(operand),
+                target,
+            } if required.kind == Kind::Delegate => self.static_delegate(operand, &target.string),
             other => bail!("not yet compiled: {}", expression_name(other)),
         }
     }
@@ -782,6 +790,40 @@ impl Compiler<'_> {
             }
         };
         self.convert_to(Ty::of(kind), operand)
+    }
+
+    /// `global.F()`: the function as the class has it, not its state.
+    fn global_call(&mut self, name: &str, arguments: &AstNode<ExpressionList>) -> Result<Typed> {
+        let class = self.class.clone();
+        let function = self.function_in(&class, name)?;
+        self.global = true;
+        let result = self.call_function(&function, arguments, false, name);
+        self.global = false;
+        let (frag, ty) = result?;
+        Ok(Typed {
+            frag,
+            ty,
+            konst: None,
+        })
+    }
+
+    /// `Class'X'.static.F` where a delegate is wanted: the function's name,
+    /// in the class's context.
+    fn static_delegate(&mut self, operand: &AstNode<Expression>, name: &str) -> Result<Typed> {
+        let object = self.expr(operand, &Ty::of(Kind::None), None, None)?;
+        let (class, class_context) = match (&object.ty.class, &object.ty.meta) {
+            (Some(Cls::Class), Some(meta)) => (meta.clone(), true),
+            _ => (self.context_class(&object.ty)?, false),
+        };
+        let function = self.function_in(&class, name)?;
+        let delegate = Typed {
+            frag: vec![Expr::DelegateProperty(
+                self.linker.name(&function.friendly_name),
+            )],
+            ty: Ty::of(Kind::Delegate),
+            konst: None,
+        };
+        self.context(object, delegate, class_context)
     }
 
     /// `new(outer, name, flags) Class`.
@@ -1460,7 +1502,8 @@ impl Compiler<'_> {
     fn context_class(&self, ty: &Ty) -> Result<Scope> {
         match (&ty.kind, &ty.class) {
             (Kind::Object, Some(Cls::Script(class))) => Ok(class.clone()),
-            (Kind::Object, Some(Cls::Class)) => bail!("not yet compiled: a member of a class"),
+            // A class's members are `Object`'s.
+            (Kind::Object, Some(Cls::Class)) => self.env.class("Core.Object"),
             _ => bail!("Can't use '.' on a value that isn't an object"),
         }
     }
@@ -1599,10 +1642,9 @@ impl Compiler<'_> {
                             (keyword.string.eq_ignore_ascii_case("super"), &named.data)
                         {
                             let own = self.class.clone();
+                            // UCC checks that the class expands itself, which
+                            // any does.
                             let ancestor = self.env.find_class_by_name(&own, &named.string)?;
-                            if !self.env.is_child_of(&own, &ancestor) {
-                                bail!("'{}' isn't a superclass of this class", named.string);
-                            }
                             let function = self.function_in(&ancestor, &target.string)?;
                             let (frag, ty) =
                                 self.call_function(&function, arguments, true, &target.string)?;
@@ -1856,6 +1898,7 @@ impl Compiler<'_> {
         args: Frag,
     ) -> Expr {
         let is_final = function.flags & FUNC_FINAL != 0 || force_final;
+        let global = std::mem::take(&mut self.global);
         let call = Call {
             args,
             debug_info: None,
@@ -1869,6 +1912,11 @@ impl Compiler<'_> {
             let path = self.env.path(&function.scope);
             Expr::FinalFunction {
                 function: self.object(&path),
+                call,
+            }
+        } else if global {
+            Expr::GlobalFunction {
+                name: self.linker.name(&function.name),
                 call,
             }
         } else {
