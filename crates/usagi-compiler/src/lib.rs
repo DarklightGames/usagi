@@ -16,9 +16,10 @@ mod types;
 
 pub use compile::{StateCode, compile_function, compile_state, compile_state_function};
 pub use declare::{
-    ConstHeader, FunctionHeader, ParameterHeader, StructHeader, VarType, VariableHeader,
-    const_header, delegate_variable, enum_tags, function_consts, function_header, inherited_flags,
-    layout_item, resolve_type, struct_header, struct_member_types, struct_parent, struct_size,
+    ClassHeader, ConstHeader, FunctionHeader, ParameterHeader, ParentClass, StructHeader, VarType,
+    VariableHeader, class_header, const_header, delegate_variable, enum_tags, function_consts,
+    function_header, inherited_flags, layout_item, package_imports, resolve_type, struct_has_flag,
+    struct_header, struct_member_types, struct_parent, struct_size, type_has_flag,
     variable_headers, variable_types,
 };
 pub use env::{Env, Field, LayoutItem, layout_size};

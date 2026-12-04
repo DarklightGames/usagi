@@ -158,6 +158,36 @@ fn check_package(game: &Game, source: &Path, package_name: &str, tally: &mut Tal
         let path = format!("{package_name}.{class_name}");
         let class = packages.class_scope(&path).expect("the compiled class");
         let functions = packages.own_functions(&class).expect("its functions");
+        if std::env::var("USAGI_DUMP_CLASS").is_ok() {
+            let (c, _) = class.package.class(class.export).unwrap();
+            let pk = &class.package;
+            eprintln!(
+                "CLASS {path}: flags {:#x} guid {:?} within {:?} config {:?} hide {:?} imports {:?} deps {:?} state {:?} super {:?}",
+                c.flags,
+                c.guid,
+                c.within.and_then(|w| pk.full_path(w)),
+                c.config_name.map(|n| pk.name(n.0 as usize).to_string()),
+                c.hide_categories.as_ref().map(|h| h
+                    .iter()
+                    .map(|n| pk.name(n.0 as usize).to_string())
+                    .collect::<Vec<_>>()),
+                c.package_imports
+                    .iter()
+                    .map(|n| pk.name(n.0 as usize).to_string())
+                    .collect::<Vec<_>>(),
+                c.dependencies
+                    .iter()
+                    .map(|d| (pk.full_path(d.class), d.deep, d.script_text_crc))
+                    .collect::<Vec<_>>(),
+                (
+                    c.state.probe_mask,
+                    c.state.ignore_mask,
+                    c.state.label_table_offset,
+                    c.state.state_flags
+                ),
+                pk.full_path(c.state.structure.field.super_field),
+            );
+        }
         // The class's variables.
         {
             let mut headers = Vec::new();
@@ -514,6 +544,15 @@ fn check_package(game: &Game, source: &Path, package_name: &str, tally: &mut Tal
                     Some(w) => tally.different.push(format!("{label}: {w}")),
                     None => tally.same += 1,
                 }
+            }
+        }
+        // The class's record: flags, config, hidden categories, GUID, within.
+        {
+            let label = format!("{path} (class)");
+            let wrong = check_class(&env, &packages, &class, &parsed.program, &text);
+            match wrong {
+                Some(w) => tally.different.push(format!("{label}: {w}")),
+                None => tally.same += 1,
             }
         }
         // Every function with a body: the class's, then each state's.
@@ -931,5 +970,172 @@ fn check_struct(
         }
         Err(e) => return Some(format!("struct {name}: size: {e}")),
     }
+    None
+}
+
+/// A class's record from its declaration, against the compiled one.
+fn check_class(
+    env: &Env,
+    packages: &usagi_pkg::Packages,
+    class: &usagi_pkg::Scope,
+    program: &usagi_core::ast::Program,
+    text: &str,
+) -> Option<String> {
+    let mut declaration = None;
+    for statement in &program.statements {
+        if let ProgramStatement::ClassDeclaration(c) = &statement.data {
+            declaration = Some(c);
+        }
+    }
+    let declaration = &declaration.expect("a class").data;
+    let pk = &class.package;
+    let name = |n: usagi_pkg::archive::NameRef| pk.name(n.0 as usize).to_string();
+    let (record, _) = class.package.class(class.export).unwrap();
+    // The superclass's record.
+    let parent = env.superclass(class).map(|p| {
+        let (pr, _) = p.package.class(p.export).unwrap();
+        let ppk = &p.package;
+        usagi_compiler::ParentClass {
+            flags: pr.flags,
+            config_name: pr
+                .config_name
+                .map(|n| ppk.name(n.0 as usize).to_string())
+                .unwrap_or_default(),
+            hide_categories: pr
+                .hide_categories
+                .as_ref()
+                .map(|h| {
+                    h.iter()
+                        .map(|n| ppk.name(n.0 as usize).to_string())
+                        .collect()
+                })
+                .unwrap_or_default(),
+            native: p.package.exports()[p.export].flags.0 & 0x0400_0000 != 0,
+        }
+    });
+    // What the class's variables hold.
+    let mut flags_of_var: Vec<(u32, Option<VarType>)> = Vec::new();
+    let mut local_structs: HashMap<String, u32> = HashMap::new();
+    let constant = |name: &str| -> Option<i32> {
+        for statement in &program.statements {
+            if let ProgramStatement::ConstDeclaration(c) = &statement.data {
+                if c.data.name.string.eq_ignore_ascii_case(name) {
+                    if let usagi_core::ast::Literal::Numeric(n) = &c.data.value.data {
+                        if let usagi_core::ast::NumericLiteral::Integer(i) = n.data {
+                            return Some(i);
+                        }
+                    }
+                }
+            }
+        }
+        match env.find_field(class, name) {
+            Ok(Some(usagi_compiler::Field::Const(text))) => text.trim().parse().ok(),
+            _ => None,
+        }
+    };
+    let auto = |n: &str| {
+        env.find_class_by_name(class, n)
+            .ok()
+            .and_then(|c| c.package.class(c.export).ok())
+            .is_some_and(|(c, _)| c.flags & 0x0020_0000 != 0)
+    };
+    for statement in &program.statements {
+        match &statement.data {
+            ProgramStatement::StructDeclaration(st) => {
+                if let Ok(h) = usagi_compiler::struct_header(&st.data, 0, constant, auto) {
+                    let all = h.members.iter().fold(0, |a, m| a | m.flags);
+                    local_structs.insert(st.data.name.string.to_lowercase(), all);
+                }
+            }
+            ProgramStatement::VarDeclaration(var) => {
+                if let Ok(h) = variable_headers(&declaration.name.string, &var.data, constant, auto)
+                {
+                    let types = variable_types(env, class, &var.data);
+                    for (h, t) in h.iter().zip(types) {
+                        flags_of_var.push((h.flags, t.ok()));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let local = |n: &str| -> Option<bool> { local_structs.get(&n.to_lowercase()).map(|f| *f != 0) };
+    let local_flag = |n: &str, flag: u32| -> Option<bool> {
+        local_structs.get(&n.to_lowercase()).map(|f| f & flag != 0)
+    };
+    let _ = local;
+    let uses = |flag: u32| {
+        flags_of_var.iter().any(|(f, t)| {
+            // Config is only the variable's own; the others look inside.
+            f & flag != 0
+                || (flag != 0x4000
+                    && t.as_ref().is_some_and(|t| {
+                        usagi_compiler::type_has_flag(env, t, flag, &|n| local_flag(n, flag))
+                    }))
+        })
+    };
+    let header = match usagi_compiler::class_header(declaration, parent.as_ref(), |_| None, uses) {
+        Ok(h) => h,
+        Err(e) => return Some(format!("error: {e}")),
+    };
+    let _ = text;
+    if header.flags != record.flags {
+        return Some(format!("flags {:#x} / {:#x}", header.flags, record.flags));
+    }
+    let config = record.config_name.map(name).unwrap_or_default();
+    if !header.config_name.eq_ignore_ascii_case(&config) {
+        return Some(format!("config {} / {config}", header.config_name));
+    }
+    let hide: Vec<String> = record
+        .hide_categories
+        .as_ref()
+        .map(|h| h.iter().map(|n| name(*n)).collect())
+        .unwrap_or_default();
+    let ours: Vec<String> = header
+        .hide_categories
+        .iter()
+        .map(|c| c.to_lowercase())
+        .collect();
+    let theirs: Vec<String> = hide.iter().map(|c| c.to_lowercase()).collect();
+    if ours != theirs {
+        return Some(format!("hide {ours:?} / {theirs:?}"));
+    }
+    let guid = [record.guid.a, record.guid.b, record.guid.c, record.guid.d];
+    if header.guid != guid {
+        return Some(format!("guid {:?} / {guid:?}", header.guid));
+    }
+    let native = pk.exports()[class.export].flags.0 & 0x0400_0000 != 0;
+    if header.native && !native {
+        return Some(format!("native {} / {native}", header.native));
+    }
+    // Within: the declared class, or the superclass's.
+    let within_ours = match &declaration.within {
+        Some(w) => env
+            .find_class_by_name(class, &w.string)
+            .ok()
+            .map(|c| env.path(&c)),
+        None => match env.superclass(class) {
+            Some(p) => {
+                let (pr, _) = p.package.class(p.export).unwrap();
+                pr.within.and_then(|w| p.package.full_path(w))
+            }
+            None => Some("Core.Object".to_string()),
+        },
+    };
+    let within_theirs = record.within.and_then(|w| pk.full_path(w));
+    if within_ours.clone().map(|w| w.to_lowercase())
+        != within_theirs.clone().map(|w| w.to_lowercase())
+    {
+        return Some(format!("within {within_ours:?} / {within_theirs:?}"));
+    }
+    let imports: Vec<String> = record.package_imports.iter().map(|n| name(*n)).collect();
+    let ours = usagi_compiler::package_imports(env, class);
+    // Names are case-insensitive, and which spelling is saved is for the
+    // table's writer to settle.
+    let lower = |v: &[String]| v.iter().map(|s| s.to_lowercase()).collect::<Vec<_>>();
+    if lower(&ours) != lower(&imports) {
+        return Some(format!("imports {ours:?} / {imports:?}"));
+    }
+    let _ = packages;
     None
 }

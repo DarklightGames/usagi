@@ -951,3 +951,284 @@ pub fn function_consts(
     }
     out
 }
+
+pub const CLASS_ABSTRACT: u32 = 0x0000_0001;
+pub const CLASS_COMPILED: u32 = 0x0000_0002;
+pub const CLASS_CONFIG: u32 = 0x0000_0004;
+pub const CLASS_TRANSIENT: u32 = 0x0000_0008;
+pub const CLASS_PARSED: u32 = 0x0000_0010;
+pub const CLASS_LOCALIZED: u32 = 0x0000_0020;
+pub const CLASS_SAFE_REPLACE: u32 = 0x0000_0040;
+pub const CLASS_NO_EXPORT: u32 = 0x0000_0100;
+pub const CLASS_PLACEABLE: u32 = 0x0000_0200;
+pub const CLASS_PER_OBJECT_CONFIG: u32 = 0x0000_0400;
+pub const CLASS_NATIVE_REPLICATION: u32 = 0x0000_0800;
+pub const CLASS_EDIT_INLINE_NEW: u32 = 0x0000_1000;
+pub const CLASS_COLLAPSE_CATEGORIES: u32 = 0x0000_2000;
+pub const CLASS_EXPORT_STRUCTS: u32 = 0x0000_4000;
+pub const CLASS_AUTO_INSTANCED_PROPS: u32 = 0x0020_0000;
+pub const CLASS_HIDE_DROP_DOWN: u32 = 0x0040_0000;
+pub const CLASS_NO_CACHE_EXPORT: u32 = 0x0080_0000;
+pub const CLASS_PARSE_CONFIG: u32 = 0x0100_0000;
+pub const CLASS_CACHEABLE: u32 = 0x0200_0000;
+/// `CLASS_Inherit` (`Core/Inc/UnObjBas.h`).
+const CLASS_INHERIT: u32 = CLASS_TRANSIENT
+    | CLASS_CONFIG
+    | CLASS_LOCALIZED
+    | CLASS_SAFE_REPLACE
+    | 0x0000_0080
+    | CLASS_PER_OBJECT_CONFIG
+    | CLASS_PLACEABLE
+    | 0x0000_8000
+    | 0x0001_0000
+    | 0x0002_0000
+    | 0x0004_0000
+    | 0x0008_0000
+    | CLASS_CACHEABLE;
+/// `CLASS_ScriptInherit`: what a class takes from its superclass.
+pub const CLASS_SCRIPT_INHERIT: u32 =
+    CLASS_INHERIT | CLASS_EDIT_INLINE_NEW | CLASS_COLLAPSE_CATEGORIES | CLASS_AUTO_INSTANCED_PROPS;
+
+/// What a class takes from the class it extends.
+#[derive(Debug, Clone, Default)]
+pub struct ParentClass {
+    pub flags: u32,
+    pub config_name: String,
+    pub hide_categories: Vec<String>,
+    /// Whether it's native (`RF_Native`).
+    pub native: bool,
+}
+
+/// What a class declaration makes of the class record
+/// (`CompileDeclaration` for `class`, then the end of the first pass).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClassHeader {
+    /// `CLASS_` flags as saved: with `CLASS_Parsed` and `CLASS_Compiled`.
+    pub flags: u32,
+    /// Whether the source says `native`. A class that C++ declares is
+    /// native without it (`Console`, `SavedMove`): the existing class
+    /// keeps `RF_Native`.
+    pub native: bool,
+    pub config_name: String,
+    pub hide_categories: Vec<String>,
+    pub guid: [u32; 4],
+}
+
+fn modifier_names(modifier: &usagi_core::ast::ClassModifier, what: &str) -> Result<Vec<String>> {
+    use usagi_core::ast::Expression;
+    let Some(arguments) = &modifier.arguments else {
+        bail!("'{what}': Missing '('");
+    };
+    let mut names = Vec::new();
+    for argument in &arguments.data.expressions {
+        match argument.as_deref().map(|a| &a.data) {
+            Some(Expression::Identifier(name)) => names.push(name.data.string.clone()),
+            _ => bail!("{what}: Expected category name"),
+        }
+    }
+    Ok(names)
+}
+
+/// The class `declaration` makes. `uses` says whether any of the class's own
+/// variables has a `CPF_` flag, directly or through a struct or array it
+/// holds.
+pub fn class_header(
+    declaration: &usagi_core::ast::ClassDeclaration,
+    parent: Option<&ParentClass>,
+    mut constant: impl FnMut(&str) -> Option<i32>,
+    mut uses: impl FnMut(u32) -> bool,
+) -> Result<ClassHeader> {
+    use usagi_core::ast::{ClassModifierType as M, Expression, Literal, NumericLiteral};
+    let mut flags = parent.map_or(0, |p| p.flags & CLASS_SCRIPT_INHERIT);
+    // A class with no superclass starts with the config `System`
+    // (`UClass::UClass`).
+    let mut config_name = parent.map_or("System".to_string(), |p| p.config_name.clone());
+    let mut hide_categories = parent.map_or(Vec::new(), |p| p.hide_categories.clone());
+    let mut native = false;
+    let mut guid = [0u32; 4];
+    for modifier in &declaration.modifiers {
+        match modifier.data.type_.data {
+            M::Intrinsic | M::Native => {
+                if parent.is_some_and(|p| !p.native) {
+                    bail!("Native classes cannot expand non-native classes");
+                }
+                native = true;
+            }
+            M::NoExport => flags |= CLASS_NO_EXPORT,
+            M::EditInlineNew => flags |= CLASS_EDIT_INLINE_NEW,
+            M::NotEditInlineNew => flags &= !CLASS_EDIT_INLINE_NEW,
+            M::Placeable => flags |= CLASS_PLACEABLE,
+            M::NotPlaceable => flags &= !CLASS_PLACEABLE,
+            M::HideDropDown => flags |= CLASS_HIDE_DROP_DOWN,
+            M::NativeReplication => flags |= CLASS_NATIVE_REPLICATION,
+            M::CacheExempt => flags |= CLASS_NO_CACHE_EXPORT,
+            M::ExportStructs => flags |= CLASS_EXPORT_STRUCTS,
+            M::DependsOn => {}
+            M::PerObjectConfig => flags |= CLASS_PER_OBJECT_CONFIG,
+            M::Abstract => flags |= CLASS_ABSTRACT,
+            M::Instanced => flags |= CLASS_AUTO_INSTANCED_PROPS,
+            M::Guid => {
+                let Some(arguments) = &modifier.data.arguments else {
+                    bail!("'Guid': Missing '('");
+                };
+                if arguments.data.expressions.len() != 4 {
+                    bail!("'Guid': Missing ','");
+                }
+                for (slot, argument) in guid.iter_mut().zip(&arguments.data.expressions) {
+                    *slot = match argument.as_deref().map(|a| &a.data) {
+                        Some(Expression::Literal(l)) => match &l.data {
+                            Literal::Numeric(n) => match n.data {
+                                NumericLiteral::Integer(i) => i as u32,
+                                NumericLiteral::Float(_) => bail!("Missing constant integer"),
+                            },
+                            _ => bail!("Missing constant integer"),
+                        },
+                        Some(Expression::Identifier(name)) => match constant(&name.data.string) {
+                            Some(i) => i as u32,
+                            None => bail!("Missing constant integer"),
+                        },
+                        _ => bail!("Missing constant integer"),
+                    };
+                }
+            }
+            M::Transient => flags |= CLASS_TRANSIENT,
+            M::Config => {
+                if let Some(arguments) = &modifier.data.arguments {
+                    match arguments
+                        .data
+                        .expressions
+                        .first()
+                        .and_then(|a| a.as_deref())
+                    {
+                        Some(a) => match &a.data {
+                            Expression::Identifier(name) => config_name = name.data.string.clone(),
+                            _ => bail!("config: Missing configuration name"),
+                        },
+                        None => bail!("config: Missing configuration name"),
+                    }
+                }
+            }
+            M::SafeReplace => flags |= CLASS_SAFE_REPLACE,
+            M::HideCategories => {
+                for name in modifier_names(&modifier.data, "HideCategories")? {
+                    hide_categories.push(name);
+                }
+            }
+            M::ShowCategories => {
+                for name in modifier_names(&modifier.data, "ShowCategories")? {
+                    hide_categories.retain(|c| !c.eq_ignore_ascii_case(&name));
+                }
+            }
+            M::CollapseCategories => flags |= CLASS_COLLAPSE_CATEGORIES,
+            M::DontCollapseCategories => flags &= !CLASS_COLLAPSE_CATEGORIES,
+            M::ParseConfig => flags |= CLASS_PARSE_CONFIG,
+        }
+    }
+    if flags & CLASS_NO_EXPORT != 0 && !native {
+        bail!("'noexport': Only valid for native classes");
+    }
+    // Once its first pass is done.
+    flags |= CLASS_PARSED | CLASS_COMPILED;
+    if uses(CPF_CONFIG) {
+        flags |= CLASS_CONFIG;
+    }
+    if uses(CPF_LOCALIZED) {
+        flags |= CLASS_LOCALIZED;
+    }
+    if uses(CPF_CACHE) {
+        flags |= CLASS_CACHEABLE;
+    }
+    Ok(ClassHeader {
+        flags,
+        native,
+        config_name,
+        hide_categories,
+        guid,
+    })
+}
+
+fn compiled_type_has(env: &Env, ty: &usagi_pkg::Type, flag: u32) -> bool {
+    use usagi_pkg::{StructRef, Type};
+    match ty {
+        Type::Array(inner) => compiled_type_has(env, inner, flag),
+        Type::Struct(_, Some(StructRef::Script(scope))) => struct_has_flag(env, scope, flag),
+        _ => false,
+    }
+}
+
+/// Whether a compiled struct has a member with `flag`, in itself or the
+/// structs it extends or holds (`ClassHasPropsWithFlagsStruct`).
+pub fn struct_has_flag(env: &Env, structure: &Scope, flag: u32) -> bool {
+    let mut current = Some(structure.clone());
+    for _ in 0..64 {
+        let Some(scope) = current else {
+            return false;
+        };
+        let Some(properties) = env.packages.own_properties(&scope) else {
+            return false;
+        };
+        if properties
+            .iter()
+            .any(|p| p.flags & flag != 0 || compiled_type_has(env, &p.ty, flag))
+        {
+            return true;
+        }
+        current = env.superclass(&scope);
+    }
+    false
+}
+
+/// Whether a variable of type `ty` has `flag` in what it holds: the type's
+/// struct's members, or an array's elements. `local` gives the flags of
+/// the members of a struct declared in the same file.
+pub fn type_has_flag(
+    env: &Env,
+    ty: &VarType,
+    flag: u32,
+    local: &dyn Fn(&str) -> Option<bool>,
+) -> bool {
+    match ty {
+        VarType::Array(inner) => type_has_flag(env, inner, flag, local),
+        VarType::Struct(name) => match local(name) {
+            Some(has) => has,
+            None => match name.rsplit_once('.') {
+                Some((owner, member)) => env
+                    .packages
+                    .class_scope(owner)
+                    .and_then(|owner| env.find_type_field(&owner, member).ok().flatten())
+                    .is_some_and(|f| match f {
+                        crate::env::Field::Struct(scope) => struct_has_flag(env, &scope, flag),
+                        _ => false,
+                    }),
+                None => false,
+            },
+        },
+        _ => false,
+    }
+}
+
+/// The packages a class imports (`PackageImports`): its own package, then
+/// for each class it extends, that class's package and what it imports.
+pub fn package_imports(env: &Env, class: &Scope) -> Vec<String> {
+    let mut imports: Vec<String> = Vec::new();
+    let mut add = |name: &str| {
+        if !imports.iter().any(|i| i.eq_ignore_ascii_case(name)) {
+            imports.push(name.to_string());
+        }
+    };
+    add(&class.package.name);
+    let mut current = env.superclass(class);
+    for _ in 0..64 {
+        let Some(scope) = current else {
+            break;
+        };
+        add(&scope.package.name);
+        if let Ok((record, _)) = scope.package.class(scope.export) {
+            for n in record.package_imports {
+                add(scope.package.name(n.0 as usize));
+            }
+        }
+        current = env.superclass(&scope);
+    }
+    imports
+}
