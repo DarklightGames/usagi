@@ -299,6 +299,51 @@ packages (compiled against themselves) only types that don't resolve yet
 (`Color`, `Level`, `Matrix`, ... : classes and structs of the package being
 declared that no earlier package holds).
 
+A class's record follows (`class_header`, `package_imports`,
+`probe_mask`, `state_header`, `class_text`), and matches the compiled one
+for every class of the mod packages tried:
+
+- Its flags start with what its superclass passes on (`CLASS_ScriptInherit`)
+  and the modifiers change them in order (`notplaceable` after `placeable`,
+  `showcategories` taking categories out of the list the superclass's
+  `hidecategories` made). `config` with no name sets nothing; the class is
+  `CLASS_Config` if one of its own variables is `config`, `CLASS_Localized`
+  or `CLASS_Cacheable` if one holds a `localized` or `cache` value, in a
+  struct or an array too (`ClassHasPropsWithFlagsStruct`). The saved flags
+  have `CLASS_Parsed` and `CLASS_Compiled`. A class with no superclass has
+  the config name `System`; the others take their superclass's.
+- A class C++ declares (`Console`, `SavedMove`) is native without saying so:
+  the existing class keeps `RF_Native`, so what a package says is the only
+  way to know.
+- Its package imports are its package, then each superclass's package and
+  imports; its dependencies are itself and its superclass (deep), then one
+  shallow dependency for each `.` that reaches a member of an object
+  (`AddDependency` doesn't look for duplicates, so there is one every time),
+  and `Core.Class` and the class it limits to for a class object. They come
+  in the order UCC compiles the code: the class's functions and states from
+  the last declared back, a state's functions the same way, then its code;
+  and a `for`'s increment is compiled twice, once before the body (its code
+  dropped) and once after it. Each dependency has the checksum of that
+  class's script text (`appStrCrc`, `usagi_pkg::str_crc`: both bytes of each
+  UTF-16 unit): from the package for a class it already holds, not from
+  source that may have changed since.
+- The script text isn't the file: `class_text` imports it as
+  `UClassFactoryUC` does, every line with CR/LF ends but for the
+  `defaultproperties` block (the same comment rules, so a block inside a
+  `/* */` isn't one), and the `cpptext` block, whose lines become
+  `// (cpptext)` comments. Lines are read 4,095 characters at a time.
+- A class's and a state's probe mask has a bit for each of the events whose
+  names the engine fixes (`NAME_PROBEMIN`) that it or the class or state it
+  extends defines; the class's ignore mask is every bit, the label table
+  offset `0xFFFF`. A state's ignore mask has the probes its `ignores` names
+  cleared, and its flags come from `state()`, `auto` and `simulated`.
+- Objects of native classes that scripts name, which no package exports
+  (`Level`, `Client`, `VertexBuffer`, ...), are in `usagi-pkg`'s native
+  table.
+
+Not yet in the record: replication (the class's `line`, `text_pos` and
+`script`, which are `-1`, `-1` and empty without it).
+
 What whole-package parity needs, from reading `UObject::SavePackage`
 (`Core/Src/UnObj.cpp`) and `GetVarType`:
 
@@ -315,7 +360,7 @@ What whole-package parity needs, from reading `UObject::SavePackage`
 - A name's spelling is the first the engine saw, so names have to be taken
   from the base packages first.
 
-Not yet: `EX_DebugInfo` and line numbers, `ignores` in states, a state's own
+Not yet: `EX_DebugInfo` and line numbers, the functions `ignores` makes in states, a state's own
 variables as locals of its code, class and struct layouts, replication, full
 package emission, and the rest of what the [wishlist](WISHLIST.md) and the
 stages after function bodies hold.

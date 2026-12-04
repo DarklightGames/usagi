@@ -1326,3 +1326,50 @@ pub fn probe_mask<'a>(
     }
     mask
 }
+
+pub const STATE_EDITABLE: u32 = 0x0000_0001;
+pub const STATE_AUTO: u32 = 0x0000_0002;
+pub const STATE_SIMULATED: u32 = 0x0000_0004;
+
+/// What a state declaration makes of the state's record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StateHeader {
+    pub probe_mask: u64,
+    pub ignore_mask: u64,
+    /// `STATE_` flags.
+    pub flags: u32,
+}
+
+/// The record of the state `declaration` makes. `inherited_probes` is the
+/// probe mask of the state it extends, or overrides in a superclass.
+pub fn state_header(
+    declaration: &usagi_core::ast::StateDeclaration,
+    inherited_probes: u64,
+) -> StateHeader {
+    use usagi_core::ast::{StateModifier, StateStatement};
+    let mut flags = 0;
+    if declaration.is_editable {
+        flags |= STATE_EDITABLE;
+    }
+    for modifier in &declaration.modifiers {
+        flags |= match modifier {
+            StateModifier::Auto => STATE_AUTO,
+            StateModifier::Simulated => STATE_SIMULATED,
+        };
+    }
+    let functions = declaration.statements.iter().filter_map(|s| match s {
+        StateStatement::FunctionDeclaration(f) => Some(&f.data),
+        _ => None,
+    });
+    let mut ignore_mask = u64::MAX;
+    for ignored in &declaration.ignores {
+        if let Some(bit) = probe_bit(&ignored.string) {
+            ignore_mask &= !bit;
+        }
+    }
+    StateHeader {
+        probe_mask: probe_mask(functions, inherited_probes),
+        ignore_mask,
+        flags,
+    }
+}

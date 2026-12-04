@@ -17,11 +17,12 @@ mod types;
 
 pub use compile::{StateCode, compile_function, compile_state, compile_state_function};
 pub use declare::{
-    ClassHeader, ConstHeader, FunctionHeader, ParameterHeader, ParentClass, StructHeader, VarType,
-    VariableHeader, class_header, const_header, delegate_variable, enum_tags, function_consts,
-    function_header, inherited_flags, layout_item, package_imports, probe_bit, probe_mask,
-    resolve_type, struct_has_flag, struct_header, struct_member_types, struct_parent, struct_size,
-    type_has_flag, variable_headers, variable_types,
+    ClassHeader, ConstHeader, FunctionHeader, ParameterHeader, ParentClass, StateHeader,
+    StructHeader, VarType, VariableHeader, class_header, const_header, delegate_variable,
+    enum_tags, function_consts, function_header, inherited_flags, layout_item, package_imports,
+    probe_bit, probe_mask, resolve_type, state_header, struct_has_flag, struct_header,
+    struct_member_types, struct_parent, struct_size, type_has_flag, variable_headers,
+    variable_types,
 };
 pub use env::{Env, Field, LayoutItem, layout_size};
 pub use import::{ClassText, class_text};

@@ -610,6 +610,50 @@ fn check_package(game: &Game, source: &Path, package_name: &str, tally: &mut Tal
                 _ => {}
             }
         }
+        // Each state's record: probe and ignore masks, flags and parent.
+        for statement in &parsed.program.statements {
+            let ProgramStatement::StateDeclaration(state) = &statement.data else {
+                continue;
+            };
+            let label = format!("{path}.{} (state record)", state.name.string);
+            let Some(scope) = packages.find_state(&class, &state.name.string) else {
+                continue;
+            };
+            let (compiled, _) = package
+                .read_native::<State>(scope.export, package.native_start(scope.export).unwrap())
+                .expect("the state");
+            // The state it extends or overrides, from the compiled record.
+            let parent = package.full_path(compiled.structure.field.super_field);
+            let inherited = match compiled.structure.field.super_field {
+                ObjectRef::Null => 0,
+                other => packages
+                    .resolve(&package, other)
+                    .and_then(|p| {
+                        p.package
+                            .read_native::<State>(p.export, p.package.native_start(p.export).ok()?)
+                            .ok()
+                    })
+                    .map_or(0, |(s, _)| s.probe_mask),
+            };
+            let header = usagi_compiler::state_header(state, inherited);
+            let _ = parent;
+            if header.probe_mask != compiled.probe_mask
+                || header.ignore_mask != compiled.ignore_mask
+                || header.flags != compiled.state_flags
+            {
+                tally.different.push(format!(
+                    "{label}: {:#x}, {:#x}, {:#x} / {:#x}, {:#x}, {:#x}",
+                    header.probe_mask,
+                    header.ignore_mask,
+                    header.flags,
+                    compiled.probe_mask,
+                    compiled.ignore_mask,
+                    compiled.state_flags
+                ));
+            } else {
+                tally.same += 1;
+            }
+        }
         // Each state's code.
         for statement in &parsed.program.statements {
             let ProgramStatement::StateDeclaration(state) = &statement.data else {
@@ -1333,8 +1377,16 @@ fn check_class(
     };
     if let Ok(dir) = std::env::var("USAGI_DUMP_TEXT") {
         if text_of(st.script_text).as_deref() != Some(imported.script_text.as_str()) {
-            std::fs::write(format!("{dir}/{}.stored", declaration.name.string), text_of(st.script_text).unwrap_or_default()).unwrap();
-            std::fs::write(format!("{dir}/{}.ours", declaration.name.string), &imported.script_text).unwrap();
+            std::fs::write(
+                format!("{dir}/{}.stored", declaration.name.string),
+                text_of(st.script_text).unwrap_or_default(),
+            )
+            .unwrap();
+            std::fs::write(
+                format!("{dir}/{}.ours", declaration.name.string),
+                &imported.script_text,
+            )
+            .unwrap();
         }
     }
     if text_of(st.script_text).as_deref() != Some(imported.script_text.as_str()) {
