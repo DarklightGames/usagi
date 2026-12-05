@@ -1916,6 +1916,20 @@ impl Compiler<'_> {
             (Kind::Object, Some(Cls::Script(class))) => Ok(class.clone()),
             // A class's members are `Object`'s.
             (Kind::Object, Some(Cls::Class)) => self.env.class("Core.Object"),
+            // A class the engine declares in C++ alone: the members of its
+            // nearest superclass that a package exports. Its own properties
+            // aren't reachable yet.
+            (Kind::Object, Some(Cls::Native(native))) => {
+                let mut next = native.superclass;
+                while let Some(path) = next {
+                    match self.env.cls(path)? {
+                        Cls::Script(class) => return Ok(class),
+                        Cls::Native(native) => next = native.superclass,
+                        Cls::Class => return self.env.class("Core.Object"),
+                    }
+                }
+                bail!("Can't use '.' on a value that isn't an object")
+            }
             _ => bail!("Can't use '.' on a value that isn't an object"),
         }
     }

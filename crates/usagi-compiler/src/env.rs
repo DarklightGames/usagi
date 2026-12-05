@@ -498,7 +498,12 @@ impl Env {
                 .collect();
             found.sort_unstable();
             if self.recency.is_empty() {
-                if let Some(&export) = found.first() {
+                // Without UCC's table: the package being compiled made its
+                // objects in the order of its exports, so the last is the
+                // newest; another package's order isn't known.
+                let own = package.name.eq_ignore_ascii_case(&from.package.name);
+                let chosen = if own { found.last() } else { found.first() };
+                if let Some(&export) = chosen {
                     return Some(Scope { package, export });
                 }
                 continue;
