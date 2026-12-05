@@ -134,7 +134,7 @@ impl Resolver<'_> {
         // by the order in the package).
         found
             .into_iter()
-            .min_by_key(|(other, global, i, p)| (*other, std::cmp::Reverse(global.unwrap_or(*i))))
+            .min_by_key(|(other, global, i, _)| (*other, std::cmp::Reverse(global.unwrap_or(*i))))
             .map(|(_, _, _, p)| p)
             .filter(|p| !p.eq_ignore_ascii_case(path))
     }
