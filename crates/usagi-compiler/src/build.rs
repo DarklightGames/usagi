@@ -558,9 +558,8 @@ impl<'a> Builder<'a> {
         let outer_name = building.env.path(scope);
         let outer_name = outer_name.rsplit('.').next().unwrap_or_default();
         building.import(scope, outer_name, &sub.assignments, &mut values);
-        let list = crate::defaults::tags(&values, Some(&base), &mut |path| {
-            self.default_object(&path.path)
-        })?;
+        let list =
+            crate::defaults::tags(&values, Some(&base), &mut |path| self.object(&path.path))?;
         let class_ref = self.object(&building.env.path(&class))?;
         let filled = self.fill(list);
         let slot: DefaultSlot = Arc::new(Mutex::new(filled));
@@ -646,7 +645,7 @@ impl<'a> Builder<'a> {
             let result = match failed {
                 Some(e) => Err(e),
                 None => tags(&values, parent.as_deref(), &mut |path| {
-                    self.default_object(&path.path)
+                    self.object(&path.path)
                 }),
             };
             let list = match result {
@@ -1051,21 +1050,6 @@ impl<'a> Builder<'a> {
             }),
         };
         Ok((added, slot))
-    }
-
-    /// What a default property's object reference is: as `object`, but a path
-    /// into this package that names no object of it is nothing (UCC finds no
-    /// such object, as `Pkg.Name` for a `Begin Object` block).
-    fn default_object(&mut self, path: &str) -> Result<ObjectRef> {
-        let own = path
-            .split('.')
-            .next()
-            .is_some_and(|p| p.eq_ignore_ascii_case(&self.name))
-            && path.contains('.');
-        if own && !self.paths.contains_key(&path.to_lowercase()) {
-            return Ok(ObjectRef::Null);
-        }
-        self.object(path)
     }
 
     /// The reference to the object at `path`: an export of this package, or

@@ -83,6 +83,28 @@ struct Resolver<'e> {
     class: &'e Scope,
 }
 
+impl Resolver<'_> {
+    /// Whether the class or a superclass in source has a `Begin Object` block
+    /// of that name.
+    fn subobject_named(&self, name: &str) -> bool {
+        let mut current = Some(self.class.clone());
+        while let Some(scope) = current {
+            let key = (scope.package.name.to_lowercase(), scope.export);
+            if let Some((_, parsed)) = self.building.texts.get(&key) {
+                if parsed.subobjects.iter().any(|s| {
+                    s.name
+                        .as_deref()
+                        .is_some_and(|n| n.eq_ignore_ascii_case(name))
+                }) {
+                    return true;
+                }
+            }
+            current = self.building.compiled.parent(&scope).flatten();
+        }
+        false
+    }
+}
+
 impl Resolve for Resolver<'_> {
     fn object(&self, class: Option<&str>, path: &str) -> Found<ObjectPath> {
         let env = &self.building.env;
@@ -93,6 +115,20 @@ impl Resolve for Resolver<'_> {
                 Err(_) => Found::Unknown,
             };
         }
+        // `Package.Name` for one of this class's `Begin Object` blocks names
+        // it, as UCC finds an object by its name alone when the package has
+        // no such object itself.
+        let own = self.class.package.name.as_str();
+        let path = match path.split_once('.') {
+            Some((package, rest))
+                if package.eq_ignore_ascii_case(own)
+                    && !rest.contains('.')
+                    && self.subobject_named(rest) =>
+            {
+                rest
+            }
+            _ => path,
+        };
         if path.contains('.') {
             return Found::Is(ObjectPath::new(class.unwrap_or("Object"), path));
         }

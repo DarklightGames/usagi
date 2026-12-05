@@ -397,8 +397,7 @@ What whole-package parity needs, from reading `UObject::SavePackage`
 - Exports' creation order (what the sort starts from) is found by
   logging UCC: a stand-in `msvcr71.dll` forwarding to Wine's, which writes
   each `qsort`'s array before and after (and the global object and name
-  tables). On every package of Darkest Hour but `DH_Vehicles` (two exports
-  with a count of one where UCC's is none) the order the builder makes its
+  tables). On every compilable package of Darkest Hour the order the builder makes its
   exports in is UCC's exactly, and so are the sorted tables. It is:
   - UCC imports the files in `FindFiles`' order, which under Wine is by name
     with case folded to upper case (`DHA` before `DH_`); a class is made
@@ -418,7 +417,9 @@ What whole-package parity needs, from reading `UObject::SavePackage`
     made there. The defaults' `Begin Object` blocks come last, after every
     class's declarations, and only those reachable from the defaults are
     saved (`SavePackage` tags exports by what the objects it saves refer
-    to, so a block no property names isn't an export).
+    to, so a block no property names isn't an export). A value
+    `Pkg.Name` that names no object of the package is the class's block of
+    that name (UCC finds it by name), but `OtherPkg.Name` is that package's.
   What isn't reproduced yet is the names' and imports' tie order, which is
   the order of the global name table and object array (the packages UCC
   loaded, and how).
