@@ -420,9 +420,22 @@ What whole-package parity needs, from reading `UObject::SavePackage`
     to, so a block no property names isn't an export). A value
     `Pkg.Name` that names no object of the package is the class's block of
     that name (UCC finds it by name), but `OtherPkg.Name` is that package's.
-  What isn't reproduced yet is the names' and imports' tie order, which is
-  the order of the global name table and object array (the packages UCC
-  loaded, and how).
+- Names and imports start the sort in the order of UCC's global name table
+  and object array (names are tagged in `FName` index order, imports in
+  `FObjectIterator` order). The builder takes both from an optional input
+  (`Builder::with_global_tables`: the names, and the objects as
+  `path|class`, lower case, from a dump of UCC's tables), and with them every
+  compilable package of Darkest Hour but `DH_Engine`, `DH_Interface` and
+  `DH_AdminMenuMutator` has all three tables in UCC's order. Deriving those
+  tables (the native classes and names, and the order packages were loaded
+  in) is what's left to do without UCC's dump.
+- A default property's object is found as UCC finds it: `Pkg.Name` by its
+  name within the package, whether it's in a group or not (of several of one
+  name, the one made last: the global array's order); a bare name among all
+  the objects loaded; of the class given where there are several. A
+  reference equal to the superclass's default isn't written, so the same
+  object has to come out as the same path on both sides.
+- `Core.Class` is always imported (every class export's class is it).
 - A class's default properties (`build_defaults`, `defaults.rs`) are its
   `defaultproperties`, imported over its superclass's defaults as
   `usagi_runtime::Defaults` does (`Building` is the package being built

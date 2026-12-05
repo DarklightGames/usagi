@@ -87,6 +87,40 @@ struct Resolver<'e> {
 }
 
 impl Resolver<'_> {
+    /// The full path of the object a bare name stands for: of those UCC has
+    /// loaded (the engine's global object array, when it's known), the one
+    /// made last, of the class if there is one.
+    fn loaded_named(&self, class: Option<&str>, name: &str) -> Option<String> {
+        let suffix = format!(".{}|", name.to_lowercase());
+        let wanted = class.map(|c| format!("|{}", c.to_lowercase()));
+        let mut best: Option<(bool, usize, &str)> = None;
+        for (key, &at) in &self.building.global_objects {
+            let Some(path) = key
+                .split('|')
+                .next()
+                .filter(|p| format!("{p}|").ends_with(&suffix))
+            else {
+                continue;
+            };
+            let other = !wanted.as_ref().is_some_and(|w| key.ends_with(w.as_str()));
+            if key.ends_with("|package") {
+                continue;
+            }
+            let better = best
+                .is_none_or(|(o, a, _)| (other, std::cmp::Reverse(at)) < (o, std::cmp::Reverse(a)));
+            if better {
+                best = Some((other, at, path));
+            }
+        }
+        let (_, _, lower) = best?;
+        let package = lower.split('.').next()?;
+        let loaded = self.building.compiled.packages().get(package)?;
+        (0..loaded.exports().len()).find_map(|i| {
+            let full = loaded.full_path(ObjectRef::Export(i))?;
+            (full.to_lowercase() == lower).then_some(full)
+        })
+    }
+
     /// The full path of the object `Package.Name` stands for when the package
     /// has it in a group (`Package.Group.Name`) and not at that path: UCC
     /// finds objects by name within a package. Of the class given, if any.
@@ -210,7 +244,10 @@ impl Resolve for Resolver<'_> {
             }
             current = self.building.compiled.parent(&scope).flatten();
         }
-        Found::Unknown
+        match self.loaded_named(class, path) {
+            Some(found) => Found::Is(ObjectPath::new(class.unwrap_or("Object"), found)),
+            None => Found::Unknown,
+        }
     }
 
     fn delegate(&self, object: &str, function: &str) -> Found<(ObjectPath, String)> {
@@ -418,7 +455,7 @@ fn convert(
             }
             (PropertyType::Array, None, Pv::List(list))
         }
-        _ => bail!("a value of a type that isn't written yet"),
+        other => bail!("a value of a type that isn't written yet: {other:?}"),
     })
 }
 
