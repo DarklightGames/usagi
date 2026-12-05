@@ -298,6 +298,8 @@ pub struct Builder<'a> {
     global_order: HashMap<String, usize>,
     /// Names and objects (by lower case path) in UCC's global tables' order.
     global_names: HashMap<String, usize>,
+    /// The order classes' defaults were imported in.
+    defaults_order: HashMap<String, usize>,
     global_objects: HashMap<String, usize>,
     /// Constants declared inside a function, by export: the function.
     function_of: HashMap<usize, usize>,
@@ -355,6 +357,7 @@ impl<'a> Builder<'a> {
             lenient: false,
             global_order: HashMap::new(),
             global_names: HashMap::new(),
+            defaults_order: HashMap::new(),
             global_objects: HashMap::new(),
             function_of: HashMap::new(),
             visible,
@@ -586,11 +589,57 @@ impl<'a> Builder<'a> {
             bail!("the defaults of {class_name} can't be worked out");
         };
         let mut values = usagi_runtime::Values::inherit(Arc::clone(base.layout()), &base);
+        // A delegate the class's defaults bind to the default object is
+        // bound to the object made from it (the copy moves what refers to the
+        // archetype to the copy).
+        {
+            let class_path = building.env.path(&class);
+            let mut ancestors = vec![class_path.to_lowercase()];
+            let mut up = usagi_runtime::ClassSource::parent(&building.compiled, &class).flatten();
+            while let Some(scope) = up {
+                ancestors.push(building.env.path(&scope).to_lowercase());
+                up = usagi_runtime::ClassSource::parent(&building.compiled, &scope).flatten();
+            }
+            let own = format!("{}.{}", self.editor_path(outer), name);
+            let layout = Arc::clone(values.layout());
+            for (p, property) in layout.properties().iter().enumerate() {
+                if !matches!(property.ty, usagi_runtime::Type::Delegate) {
+                    continue;
+                }
+                for index in 0..property.array_dim {
+                    if let Some(usagi_runtime::Value::Delegate {
+                        object: Some(o),
+                        function,
+                    }) = values.get(p, index).cloned()
+                        && ancestors.contains(&o.path.to_lowercase())
+                    {
+                        values.set(
+                            p,
+                            index,
+                            usagi_runtime::Value::Delegate {
+                                object: Some(usagi_runtime::ObjectPath::new(
+                                    class_path.clone(),
+                                    own.clone(),
+                                )),
+                                function,
+                            },
+                        );
+                    }
+                }
+            }
+        }
         // A bare delegate function is the outer class's (`InParent`).
         let outer_name = building.env.path(scope);
         let outer_name = outer_name.rsplit('.').next().unwrap_or_default();
         building.import(scope, outer_name, &sub.assignments, &mut values);
+        // The block may name itself (`OnPreDraw=Name.Function`): it's the
+        // next export.
+        let own = format!("{}.{}", self.editor_path(outer), name).to_lowercase();
+        let next = ObjectRef::Export(self.editor.exports().len());
         let list = crate::defaults::tags(&values, Some(&base), &mut |path| {
+            if path.path.to_lowercase() == own {
+                return Ok(next);
+            }
             self.object_of(&path.class, &path.path)
         })?;
         let class_ref = self.object(&building.env.path(&class))?;
@@ -651,6 +700,78 @@ impl<'a> Builder<'a> {
             order.push((rank, name, scope, *object));
         }
         order.sort_by_key(|(rank, ..)| *rank);
+        // UCC imports a class's defaults after those of the classes whose
+        // objects they make (`Begin Object`): when one hasn't been yet, the
+        // class and its subclasses wait for another pass.
+        let parents: HashMap<String, Option<String>> = classes
+            .iter()
+            .filter_map(|(source, _)| {
+                Some((
+                    class_name_of(source)?.to_lowercase(),
+                    parent_name(source).map(|p| p.to_lowercase()),
+                ))
+            })
+            .collect();
+        let uses: HashMap<String, Vec<String>> = order
+            .iter()
+            .map(|(_, name, scope, _)| {
+                let key = (scope.package.name.to_lowercase(), scope.export);
+                let classes = texts
+                    .get(&key)
+                    .map(|(_, parsed): &(String, DefaultProperties)| {
+                        parsed
+                            .subobjects
+                            .iter()
+                            .filter_map(|s| s.class.as_deref())
+                            .map(|c| c.rsplit('.').next().unwrap_or(c).to_lowercase())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                (name.to_lowercase(), classes)
+            })
+            .collect();
+        let mut waiting: Vec<String> = order.iter().map(|(_, n, ..)| n.to_lowercase()).collect();
+        let mut sequence: Vec<String> = Vec::new();
+        while !waiting.is_empty() {
+            let mut deferred: std::collections::HashSet<String> = Default::default();
+            let mut progress = false;
+            for name in waiting.clone() {
+                let mut up = parents.get(&name).cloned().flatten();
+                let mut skipped = false;
+                while let Some(p) = up {
+                    if deferred.contains(&p) {
+                        skipped = true;
+                        break;
+                    }
+                    up = parents.get(&p).cloned().flatten();
+                }
+                if skipped {
+                    continue;
+                }
+                let blocked = uses[&name]
+                    .iter()
+                    .any(|c| *c != name && waiting.contains(c));
+                if blocked {
+                    deferred.insert(name);
+                } else {
+                    waiting.retain(|w| *w != name);
+                    sequence.push(name);
+                    progress = true;
+                }
+            }
+            if !progress {
+                // A circle: as it was.
+                sequence.extend(waiting.drain(..));
+            }
+        }
+        let place: HashMap<&String, usize> =
+            sequence.iter().enumerate().map(|(i, n)| (n, i)).collect();
+        order.sort_by_key(|(_, name, ..)| place[&name.to_lowercase()]);
+        self.defaults_order = sequence
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (n.clone(), i))
+            .collect();
         let defaults = Defaults::new(Building {
             compiled: CompiledClasses::new(Arc::clone(&self.packages)),
             env,
@@ -820,10 +941,37 @@ impl<'a> Builder<'a> {
         // parses its declaration (the code is compiled later): they come
         // right after the last of the function's other children.
         let exports = self.editor.exports();
+        let is_property_class = |class: ObjectRef| -> bool {
+            match class {
+                ObjectRef::Import(k) => self.editor.names()[self.editor.imports()[k].object_name]
+                    .name
+                    .ends_with("Property"),
+                _ => false,
+            }
+        };
         let mut last_child: HashMap<ObjectRef, usize> = HashMap::new();
+        let mut by_name: HashMap<(ObjectRef, String), usize> = HashMap::new();
         for (i, export) in exports.iter().enumerate() {
             if self.made[i].0 == 1 {
-                let at = last_child.entry(export.outer).or_insert(i);
+                let name = self.editor.names()[export.object_name].name.to_lowercase();
+                by_name.insert((export.outer, name.clone()), i);
+                // A delegate's property is made with its function's
+                // declaration, before the function's locals.
+                if let Some(function) = name
+                    .strip_prefix("__")
+                    .and_then(|n| n.strip_suffix("__delegate"))
+                    && let Some(&f) = by_name.get(&(export.outer, function.to_string()))
+                {
+                    let at = last_child.entry(ObjectRef::Export(f)).or_insert(i);
+                    *at = (*at).max(i);
+                    continue;
+                }
+                // A parameter's own property counts for the function.
+                let group = match export.outer {
+                    ObjectRef::Export(o) if is_property_class(exports[o].class) => exports[o].outer,
+                    other => other,
+                };
+                let at = last_child.entry(group).or_insert(i);
                 *at = (*at).max(i);
             }
         }
@@ -841,6 +989,14 @@ impl<'a> Builder<'a> {
             }
             (i, nested)
         };
+        let is_property = |p: usize| -> bool {
+            match exports[p].class {
+                ObjectRef::Import(k) => self.editor.names()[self.editor.imports()[k].object_name]
+                    .name
+                    .ends_with("Property"),
+                _ => false,
+            }
+        };
         let key = |i: usize| -> (u8, usize, usize, u8, usize, u8, usize) {
             let (phase, _) = self.made[i];
             let class = rank(&self.made[i]);
@@ -856,7 +1012,28 @@ impl<'a> Builder<'a> {
                 }
                 1 => (1, class, i, 0, i, 0, i),
                 // What the defaults make comes after every declaration.
-                3.. => (3, class, i, 0, i, 0, i),
+                3.. => (
+                    3,
+                    self.defaults_order
+                        .get(&self.made[i].1)
+                        .copied()
+                        .unwrap_or(class),
+                    i,
+                    0,
+                    i,
+                    0,
+                    i,
+                ),
+                2 if matches!(exports[i].outer, ObjectRef::Export(p)
+                    if self.made[p].0 == 1 && is_property(p)) =>
+                {
+                    // A parameter's or return value's own property, made
+                    // with it.
+                    let ObjectRef::Export(p) = exports[i].outer else {
+                        unreachable!()
+                    };
+                    (1, class, p, 0, p, 1, i)
+                }
                 _ => {
                     let (root, nested) = local_root(i);
                     let outer = match self.function_of.get(&root) {
@@ -1299,6 +1476,9 @@ impl<'a> Builder<'a> {
 
     /// The class named `name`, in this package or those it can see.
     fn find_class(&self, name: &str) -> Option<Scope> {
+        if name.contains('.') {
+            return self.packages.class_scope(name);
+        }
         let mut found = self.packages.class_scope(&format!("{}.{name}", self.name));
         for package in &self.visible {
             if let Some(scope) = self.packages.class_scope(&format!("{package}.{name}")) {

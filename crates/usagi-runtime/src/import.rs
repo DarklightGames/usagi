@@ -60,7 +60,8 @@ pub struct Assignment {
 pub struct Subobject {
     pub class: Option<String>,
     pub name: Option<String>,
-    /// The block's own assignments (not those of blocks inside it).
+    /// The block's own assignments (not those of blocks inside it, which are
+    /// blocks of their own).
     pub assignments: Vec<Assignment>,
 }
 
@@ -80,6 +81,8 @@ impl DefaultProperties {
     pub fn parse(text: &str) -> DefaultProperties {
         let mut parsed = DefaultProperties::default();
         let mut depth = 0usize;
+        // The blocks open, innermost last (as indexes of `subobjects`).
+        let mut open: Vec<usize> = Vec::new();
         for (start, line) in lines(text) {
             let trimmed = line.trim_start_matches([' ', '\t']);
             let start = start + (line.len() - trimmed.len());
@@ -90,6 +93,7 @@ impl DefaultProperties {
                     assignments: Vec::new(),
                 });
                 depth += 1;
+                open.push(parsed.subobjects.len() - 1);
                 continue;
             }
             if depth > 0 {
@@ -97,13 +101,9 @@ impl DefaultProperties {
                     .is_some_and(|rest| begin_word(rest, "Object").is_some())
                 {
                     depth -= 1;
-                } else if depth == 1
-                    && let Some(assignment) = assignment(trimmed, start)
-                {
-                    parsed
-                        .subobjects
-                        .last_mut()
-                        .expect("a block is open")
+                    open.pop();
+                } else if let Some(assignment) = assignment(trimmed, start) {
+                    parsed.subobjects[*open.last().expect("a block is open")]
                         .assignments
                         .push(assignment);
                 }

@@ -87,6 +87,110 @@ struct Resolver<'e> {
 }
 
 impl Resolver<'_> {
+    /// A delegate set to a function of one of the class's `Begin Object`
+    /// blocks (`Object.Function`): the block, and the function of its class.
+    fn sub_delegate(&self, object: &str, function: &str) -> Found<(ObjectPath, String)> {
+        let env = &self.building.env;
+        let mut current = Some(self.class.clone());
+        while let Some(scope) = current {
+            let key = (scope.package.name.to_lowercase(), scope.export);
+            let sub = self.building.texts.get(&key).and_then(|(_, parsed)| {
+                parsed.subobjects.iter().find(|s| {
+                    s.name
+                        .as_deref()
+                        .is_some_and(|n| n.eq_ignore_ascii_case(object))
+                })
+            });
+            if let Some(sub) = sub {
+                let Some(class_name) = sub.class.as_deref() else {
+                    return Found::Unknown;
+                };
+                let Ok(class) = env.find_class_by_name(&scope, class_name) else {
+                    return Found::Unknown;
+                };
+                return match env.find_field(&class, function) {
+                    Ok(Some(Field::Function(found))) => Found::Is((
+                        ObjectPath::new(
+                            env.path(&class),
+                            format!("{}.{}", env.path(&scope), object),
+                        ),
+                        found.name.clone(),
+                    )),
+                    Ok(_) => Found::Missing,
+                    Err(_) => Found::Unknown,
+                };
+            }
+            // A block of a compiled superclass.
+            if let Some(found) = self.compiled_sub_delegate(&scope, object, function) {
+                return found;
+            }
+            current = self.building.compiled.parent(&scope).flatten();
+        }
+        // A block of another class of the package, made before.
+        let own_package = self.class.package.name.as_str();
+        for ((package, _), (owner, parsed)) in &self.building.texts {
+            let Some(sub) = parsed.subobjects.iter().find(|s| {
+                s.name
+                    .as_deref()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(object))
+            }) else {
+                continue;
+            };
+            if !package.eq_ignore_ascii_case(own_package) {
+                continue;
+            }
+            let Some(class_name) = sub.class.as_deref() else {
+                continue;
+            };
+            let Ok(class) = env.find_class_by_name(self.class, class_name) else {
+                continue;
+            };
+            if let Ok(Some(Field::Function(found))) = env.find_field(&class, function) {
+                return Found::Is((
+                    ObjectPath::new(env.path(&class), format!("{own_package}.{owner}.{object}")),
+                    found.name.clone(),
+                ));
+            }
+        }
+        // A class's own name: its function.
+        if let Ok(class) = env.find_class_by_name(self.class, object) {
+            return match env.find_field(&class, function) {
+                Ok(Some(Field::Function(found))) => Found::Is((
+                    ObjectPath::new("Class", env.path(&class)),
+                    found.name.clone(),
+                )),
+                Ok(_) => Found::Missing,
+                Err(_) => Found::Unknown,
+            };
+        }
+        Found::Unknown
+    }
+
+    /// `sub_delegate` for an object made by a compiled class's defaults.
+    fn compiled_sub_delegate(
+        &self,
+        scope: &Scope,
+        object: &str,
+        function: &str,
+    ) -> Option<Found<(ObjectPath, String)>> {
+        let env = &self.building.env;
+        let loaded = self.building.compiled.packages().get(&scope.package.name)?;
+        let (i, export) = loaded.exports().iter().enumerate().find(|(_, e)| {
+            e.outer == ObjectRef::Export(scope.export)
+                && loaded.name(e.object_name).eq_ignore_ascii_case(object)
+        })?;
+        let class_path = loaded.full_path(export.class)?;
+        let class = env.find_class_by_name(scope, &class_path).ok()?;
+        let path = loaded.full_path(ObjectRef::Export(i))?;
+        Some(match env.find_field(&class, function) {
+            Ok(Some(Field::Function(found))) => {
+                Found::Is((ObjectPath::new(env.path(&class), path), found.name.clone()))
+            }
+            Ok(_) => Found::Missing,
+            Err(_) => Found::Unknown,
+        })
+    }
+
     /// The full path of the object a bare name stands for: of those UCC has
     /// loaded (the engine's global object array, when it's known), the one
     /// made last, of the class if there is one.
@@ -260,7 +364,7 @@ impl Resolve for Resolver<'_> {
             .next()
             .is_some_and(|n| n.eq_ignore_ascii_case(object))
         {
-            return Found::Unknown;
+            return self.sub_delegate(object, function);
         }
         match env.find_field(self.class, function) {
             Ok(Some(Field::Function(found))) => {
