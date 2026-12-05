@@ -29,7 +29,10 @@ fn source_files(dir: &Path, out: &mut Vec<PathBuf>) {
             out.push(path);
         }
     }
-    out.sort();
+    // The order UCC imports them in: `FindFiles` under Wine lists a
+    // folder's files sorted by name with case folded to upper case (so
+    // `DHA` comes before `DH_`, and `DH_ModifyDa` before `DH_ModifyDS`).
+    out.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_uppercase()));
 }
 
 /// Every object of a package by lowercase path: its class, what it
