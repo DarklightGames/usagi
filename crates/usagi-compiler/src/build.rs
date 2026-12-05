@@ -296,6 +296,9 @@ pub struct Builder<'a> {
     /// array holds them, which orders a class's subclasses; what it doesn't
     /// name keeps the packages' order. See `with_global_order`.
     global_order: HashMap<String, usize>,
+    /// Names and objects (by lower case path) in UCC's global tables' order.
+    global_names: HashMap<String, usize>,
+    global_objects: HashMap<String, usize>,
     /// Constants declared inside a function, by export: the function.
     function_of: HashMap<usize, usize>,
     /// The packages classes are looked for in, besides this one.
@@ -311,6 +314,10 @@ pub struct Builder<'a> {
     /// The paths of the objects of other packages, by package: lowercase
     /// path to the export's index.
     others: HashMap<String, Arc<HashMap<String, usize>>>,
+    /// The class of the object being looked for, which tells apart objects
+    /// of one name (a mesh and its animation).
+    class_hint: Option<String>,
+    by_path: HashMap<String, HashMap<String, Vec<usize>>>,
     /// The default properties of each class, by lowercase name.
     default_slots: HashMap<String, DefaultSlot>,
 }
@@ -347,6 +354,8 @@ impl<'a> Builder<'a> {
             types_dirty: true,
             lenient: false,
             global_order: HashMap::new(),
+            global_names: HashMap::new(),
+            global_objects: HashMap::new(),
             function_of: HashMap::new(),
             visible,
             classes: std::collections::HashSet::new(),
@@ -354,6 +363,8 @@ impl<'a> Builder<'a> {
             sources: HashMap::new(),
             todo: HashMap::new(),
             others: HashMap::new(),
+            class_hint: None,
+            by_path: HashMap::new(),
             default_slots: HashMap::new(),
         })
     }
@@ -374,6 +385,27 @@ impl<'a> Builder<'a> {
             .enumerate()
             .map(|(i, p)| (p.to_lowercase(), i))
             .collect();
+        self
+    }
+
+    /// Orders the names and imports as UCC's global name table and object
+    /// array did, as `with_global_order` does for classes: the names, and the
+    /// objects by path, first made first. The tables' sort starts from this
+    /// order, so it settles the order of equal counts.
+    pub fn with_global_tables(
+        mut self,
+        names: impl IntoIterator<Item = String>,
+        objects: impl IntoIterator<Item = String>,
+    ) -> Self {
+        let index = |list: Vec<String>| -> HashMap<String, usize> {
+            let mut map = HashMap::new();
+            for (i, item) in list.into_iter().enumerate() {
+                map.entry(item.to_lowercase()).or_insert(i);
+            }
+            map
+        };
+        self.global_names = index(names.into_iter().collect());
+        self.global_objects = index(objects.into_iter().collect());
         self
     }
 
@@ -558,8 +590,9 @@ impl<'a> Builder<'a> {
         let outer_name = building.env.path(scope);
         let outer_name = outer_name.rsplit('.').next().unwrap_or_default();
         building.import(scope, outer_name, &sub.assignments, &mut values);
-        let list =
-            crate::defaults::tags(&values, Some(&base), &mut |path| self.object(&path.path))?;
+        let list = crate::defaults::tags(&values, Some(&base), &mut |path| {
+            self.object_of(&path.class, &path.path)
+        })?;
         let class_ref = self.object(&building.env.path(&class))?;
         let filled = self.fill(list);
         let slot: DefaultSlot = Arc::new(Mutex::new(filled));
@@ -622,6 +655,7 @@ impl<'a> Builder<'a> {
             compiled: CompiledClasses::new(Arc::clone(&self.packages)),
             env,
             texts,
+            global_objects: self.global_objects.clone(),
         });
         for (_, name, scope, object) in order {
             self.context = (3, name.to_lowercase());
@@ -645,7 +679,7 @@ impl<'a> Builder<'a> {
             let result = match failed {
                 Some(e) => Err(e),
                 None => tags(&values, parent.as_deref(), &mut |path| {
-                    self.object(&path.path)
+                    self.object_of(&path.class, &path.path)
                 }),
             };
             let list = match result {
@@ -851,6 +885,15 @@ impl<'a> Builder<'a> {
     /// exports hold (the more first), starting from the order they were
     /// made in and sorted by the C runtime's `qsort`.
     fn sort_tables(&mut self) -> Result<()> {
+        // Every class export's class is `Core.Class`, so it is always imported.
+        if self
+            .editor
+            .exports()
+            .iter()
+            .any(|e| e.class == ObjectRef::Null)
+        {
+            self.core("Class")?;
+        }
         let counter = Arc::new(Counter::new(&self.editor));
         *self.hooks.lock().expect("the hooks") = Some(counter.clone());
         self.editor
@@ -888,6 +931,12 @@ impl<'a> Builder<'a> {
                     place[i]
                 );
             }
+            for (i, count) in imports.iter().enumerate() {
+                eprintln!(
+                    "COUNT import {i} {count} {}",
+                    self.editor_path(ObjectRef::Import(i))
+                );
+            }
             for (i, count) in names.iter().enumerate() {
                 eprintln!("COUNT name {i} {count} {}", self.editor.names()[i].name);
             }
@@ -897,9 +946,30 @@ impl<'a> Builder<'a> {
             crate::qsort::qsort(&mut order, |&a, &b| counts[b] as i32 - counts[a] as i32);
             order
         };
+        // Names and imports start in the order of UCC's global tables; what
+        // they don't have (or all of them, without) keeps its own order.
+        let by_global = |len: usize, key: &dyn Fn(usize) -> Option<usize>| -> Vec<usize> {
+            let mut order: Vec<usize> = (0..len).collect();
+            if order.iter().any(|&i| key(i).is_some()) {
+                order.sort_by_key(|&i| (key(i).unwrap_or(usize::MAX), i));
+            }
+            order
+        };
+        let name_list = by_global(names.len(), &|i| {
+            self.global_names
+                .get(&self.editor.names()[i].name.to_lowercase())
+                .copied()
+        });
+        let import_list = by_global(imports.len(), &|i| {
+            let class = &self.editor.names()[self.editor.imports()[i].class_name].name;
+            let path = self.editor_path(ObjectRef::Import(i)).to_lowercase();
+            self.global_objects
+                .get(&format!("{path}|{}", class.to_lowercase()))
+                .copied()
+        });
         let reorder = Reorder::new(
-            sorted(&names, (0..names.len()).collect()),
-            sorted(&imports, (0..imports.len()).collect()),
+            sorted(&names, name_list),
+            sorted(&imports, import_list),
             sorted(&exports, created),
         );
         self.editor
@@ -1011,6 +1081,19 @@ impl<'a> Builder<'a> {
     }
 
     fn editor_path(&self, object: ObjectRef) -> String {
+        if let ObjectRef::Import(mut i) = object {
+            let imports = self.editor.imports();
+            let mut parts = Vec::new();
+            loop {
+                parts.push(self.editor.names()[imports[i].object_name].name.clone());
+                match imports[i].outer {
+                    ObjectRef::Import(outer) => i = outer,
+                    _ => break,
+                }
+            }
+            parts.reverse();
+            return parts.join(".");
+        }
         let ObjectRef::Export(i) = object else {
             return String::new();
         };
@@ -1052,6 +1135,32 @@ impl<'a> Builder<'a> {
         Ok((added, slot))
     }
 
+    /// The exports of a package with this lower case path.
+    fn same_name(&mut self, package: &str, lower: &str) -> Result<Vec<usize>> {
+        let key = package.to_lowercase();
+        if !self.by_path.contains_key(&key) {
+            let Some(loaded) = self.packages.get(package) else {
+                bail!("There's no package '{package}'");
+            };
+            let mut map: HashMap<String, Vec<usize>> = HashMap::new();
+            for i in 0..loaded.exports().len() {
+                if let Some(path) = loaded.full_path(ObjectRef::Export(i)) {
+                    map.entry(path.to_lowercase()).or_default().push(i);
+                }
+            }
+            self.by_path.insert(key.clone(), map);
+        }
+        Ok(self.by_path[&key].get(lower).cloned().unwrap_or_default())
+    }
+
+    /// `object`, for an object of the class named.
+    fn object_of(&mut self, class: &str, path: &str) -> Result<ObjectRef> {
+        self.class_hint = Some(class.to_lowercase());
+        let found = self.object(path);
+        self.class_hint = None;
+        found
+    }
+
     /// The reference to the object at `path`: an export of this package, or
     /// an import of another's.
     fn object(&mut self, path: &str) -> Result<ObjectRef> {
@@ -1079,8 +1188,20 @@ impl<'a> Builder<'a> {
         let mut so_far = package.to_string();
         for segment in segments {
             so_far = format!("{so_far}.{segment}");
-            let (class_package, class_name) = match index.get(&so_far.to_lowercase()) {
-                Some(&export) => class_of(&self.packages, package, export),
+            let mut found = index.get(&so_far.to_lowercase()).copied();
+            if let Some(hint) = self.class_hint.clone() {
+                // Objects of one name in a package: the one of that class.
+                if found.is_some() && so_far.len() == path.len() {
+                    let all = self.same_name(package, &so_far.to_lowercase())?;
+                    let same = all
+                        .iter()
+                        .copied()
+                        .find(|&i| class_of(&self.packages, package, i).1.to_lowercase() == hint);
+                    found = same.or(found);
+                }
+            }
+            let (class_package, class_name) = match found {
+                Some(export) => class_of(&self.packages, package, export),
                 None => ("Core".to_string(), "Class".to_string()),
             };
             outer = self
@@ -1122,7 +1243,12 @@ impl<'a> Builder<'a> {
                     None => true,
                     Some(&export) => class_of(&self.packages, &package, export).1 == "Package",
                 };
-                if in_group {
+                // A group isn't what a name refers to when a group has an
+                // object of that name (`Pkg.Skin` is `Pkg.Skin.Skin`).
+                let is_group = index
+                    .get(key.as_str())
+                    .is_some_and(|&e| class_of(&self.packages, &package, e).1 == "Package");
+                if in_group && !is_group {
                     keys.push(key);
                 }
             }

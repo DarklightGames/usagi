@@ -36,6 +36,9 @@ pub(crate) struct Building {
     /// The source classes' `defaultproperties`, by lowercase package name
     /// and export.
     pub texts: HashMap<(String, usize), (String, DefaultProperties)>,
+    /// Objects (`path|class`, lower case) in the engine's global object
+    /// array, the order they were made in (empty when not known).
+    pub global_objects: HashMap<String, usize>,
 }
 
 impl ClassSource for Building {
@@ -84,6 +87,58 @@ struct Resolver<'e> {
 }
 
 impl Resolver<'_> {
+    /// The full path of the object `Package.Name` stands for when the package
+    /// has it in a group (`Package.Group.Name`) and not at that path: UCC
+    /// finds objects by name within a package. Of the class given, if any.
+    fn in_group(&self, class: Option<&str>, path: &str) -> Option<String> {
+        let (package, rest) = path.split_once('.')?;
+        if package.eq_ignore_ascii_case(&self.class.package.name) {
+            return None;
+        }
+        // Whatever groups are named, the object is found by its name.
+        let name = rest.rsplit('.').next().unwrap_or(rest);
+        let loaded = self.building.compiled.packages().get(package)?;
+        let wanted = class.map(str::to_lowercase);
+        let suffix = format!(".{}", name.to_lowercase());
+        let mut exact = false;
+        let mut found: Vec<(bool, Option<usize>, usize, String)> = Vec::new();
+        for (i, export) in loaded.exports().iter().enumerate() {
+            let Some(full) = loaded.full_path(ObjectRef::Export(i)) else {
+                continue;
+            };
+            let class_name = loaded
+                .full_path(export.class)
+                .map(|p| p.rsplit('.').next().unwrap_or_default().to_lowercase())
+                .unwrap_or_default();
+            if class_name == "package" {
+                continue;
+            }
+            let of_class = wanted.as_ref().is_none_or(|w| *w == class_name);
+            let lower = full.to_lowercase();
+            let is_exact = lower == path.to_lowercase();
+            // `Package.Name` is looked up by its name, so an object of that
+            // name in a group competes with one in the package itself.
+            if is_exact && rest.contains('.') {
+                exact = true;
+            } else if lower.starts_with(&package.to_lowercase()) && lower.ends_with(&suffix) {
+                let class_key = format!("{lower}|{class_name}");
+                let global = self.building.global_objects.get(&class_key).copied();
+                found.push((!of_class, global, i, full));
+            }
+        }
+        if exact {
+            return None;
+        }
+        // The shallowest path; of those, the last made, which the engine's
+        // hash finds first (by the global object array if it's known, else
+        // by the order in the package).
+        found
+            .into_iter()
+            .min_by_key(|(other, global, i, p)| (*other, std::cmp::Reverse(global.unwrap_or(*i))))
+            .map(|(_, _, _, p)| p)
+            .filter(|p| !p.eq_ignore_ascii_case(path))
+    }
+
     /// Whether the class or a superclass in source has a `Begin Object` block
     /// of that name.
     fn subobject_named(&self, name: &str) -> bool {
@@ -130,7 +185,10 @@ impl Resolve for Resolver<'_> {
             _ => path,
         };
         if path.contains('.') {
-            return Found::Is(ObjectPath::new(class.unwrap_or("Object"), path));
+            let found = self
+                .in_group(class, path)
+                .unwrap_or_else(|| path.to_string());
+            return Found::Is(ObjectPath::new(class.unwrap_or("Object"), found));
         }
         // A subobject of the class's `defaultproperties`, or of a
         // superclass's, by its name.

@@ -14,6 +14,15 @@ use usagi_core::source::decode;
 use usagi_pkg::{ObjectRef, Package};
 use usagi_runtime::game::Game;
 
+/// The lines of the file a variable names, or none.
+fn read_lines(var: &str) -> Vec<String> {
+    std::env::var(var)
+        .ok()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map(|t| t.lines().map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
 fn source_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -183,6 +192,10 @@ fn built_package_is_the_same_as_uccs() {
     let editor = Builder::new(Arc::clone(&packages), &name, visible)
         .expect("a builder")
         .with_global_order(global)
+        .with_global_tables(
+            read_lines("USAGI_BUILD_GLOBAL_NAMES"),
+            read_lines("USAGI_BUILD_GLOBAL_OBJECTS"),
+        )
         .lenient()
         .build(&sources)
         .unwrap_or_else(|e| panic!("building failed: {e}"));
