@@ -670,20 +670,25 @@ impl<'a> Builder<'a> {
             };
         }
         let (exports, imports, names) = counter.counts();
+        let created = self.creation_order();
         if std::env::var("USAGI_BUILD_TRACE").is_ok_and(|v| v == "counts") {
+            let mut place = vec![0; created.len()];
+            for (at, &i) in created.iter().enumerate() {
+                place[i] = at;
+            }
             for (i, count) in exports.iter().enumerate() {
                 eprintln!(
-                    "COUNT export {i} {count} {} {} {}",
+                    "COUNT export {i} {count} {} {} {} @{}",
                     self.made[i].0,
                     self.made[i].1,
-                    self.editor_path(ObjectRef::Export(i))
+                    self.editor_path(ObjectRef::Export(i)),
+                    place[i]
                 );
             }
             for (i, count) in names.iter().enumerate() {
                 eprintln!("COUNT name {i} {count} {}", self.editor.names()[i].name);
             }
         }
-        let created = self.creation_order();
         let sorted = |counts: &[u32], first: Vec<usize>| -> Vec<usize> {
             let mut order = first;
             crate::qsort::qsort(&mut order, |&a, &b| counts[b] as i32 - counts[a] as i32);
