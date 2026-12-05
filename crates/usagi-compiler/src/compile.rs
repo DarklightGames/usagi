@@ -2186,7 +2186,10 @@ impl Compiler<'_> {
         };
         // `ArrayCount(array)`: the number of elements, as a constant.
         if name.eq_ignore_ascii_case("arraycount") {
-            let array = self.core(argument, &Ty::of(Kind::None), None)?;
+            self.linker.mute(true);
+            let array = self.core(argument, &Ty::of(Kind::None), None);
+            self.linker.mute(false);
+            let array = array?;
             if array.ty.array_dim <= 1 {
                 bail!("ArrayCount argument is not an array");
             }

@@ -472,13 +472,29 @@ What whole-package parity needs, from reading `UObject::SavePackage`
   subobjects whose class is `CLASS_Localized` (`RF_PerObjectLocalized`), and
   objects the package makes with `#exec` (a class whose defaults name one is
   left out, as a lenient build says).
+- `ignores` stubs take the net flags of the function they ignore (as the
+  second pass visits them, so the order of the class's children matters), and
+  a function of this package only passes its own flags on once the second
+  pass or a `replication` block has set them.
+- Classes UCC loaded before it set `GUglyHackFlags |= 64`
+  (`UMakeCommandlet.cpp:48`: `Core`, `Engine`, `Editor` and `UnrealEd`) read
+  their config properties from the game's `.ini` files (`UObject::LoadConfig`,
+  `UnClass.cpp:867`), and the defaults of classes compiled from them start
+  from those values: `Builder::with_config` takes the files and the packages.
+  Later packages' classes don't (`UnClass.cpp:1045`).
+- `ArrayCount(x)` compiles `x` only for its type (`RequireSizeOfParm` rewinds
+  the script), so it makes no import or name; its class dependencies stay.
+- After the second pass, properties of auto-instanced classes get
+  `CPF_EditInline|CPF_ExportObject` (`UObjectProperty::Serialize`), class
+  properties are tagged as object properties, and subobjects of
+  `CLASS_Localized` classes are `RF_PerObjectLocalized`.
 - A class's variables are sorted by type when it may be (`CanSortProperties`,
   `CompareTypes`), so their order in the package isn't their order in the
   source.
 - A name's spelling is the first the engine saw, so names have to be taken
   from the base packages first.
 
-Not yet: `EX_DebugInfo` and line numbers, the functions `ignores` makes in states, a state's own
+Not yet: `EX_DebugInfo` and line numbers, a state's own
 variables as locals of its code, class and struct layouts, replication, full
 package emission, and the rest of what the [wishlist](WISHLIST.md) and the
 stages after function bodies hold.

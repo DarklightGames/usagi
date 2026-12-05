@@ -189,6 +189,26 @@ fn built_package_is_the_same_as_uccs() {
         .and_then(|p| std::fs::read_to_string(p).ok())
         .map(|t| t.lines().map(str::to_string).collect())
         .unwrap_or_default();
+    // `ucc make` stops loading config before it loads `EditPackages`
+    // (`GUglyHackFlags |= 64`, `UMakeCommandlet.cpp`): only the packages the
+    // editor engine loads first take their classes' config from the `.ini`s.
+    let loaded: Vec<String> = visible
+        .iter()
+        .filter(|p| {
+            ["core", "engine", "editor", "unrealed"].contains(&p.to_lowercase().as_str())
+        })
+        .cloned()
+        .collect();
+    let system_dir = Path::new(&mod_dir).join("System");
+    let read_ini = |file: &str| usagi_runtime::ini::Ini::read(&system_dir.join(file)).ok();
+    let mod_name = Path::new(&mod_dir)
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let (system_ini, user_ini) = (
+        read_ini(&format!("{mod_name}.ini")),
+        read_ini(&format!("{mod_name}User.ini")),
+    );
     let editor = Builder::new(Arc::clone(&packages), &name, visible)
         .expect("a builder")
         .with_global_order(global)
@@ -196,6 +216,7 @@ fn built_package_is_the_same_as_uccs() {
             read_lines("USAGI_BUILD_GLOBAL_NAMES"),
             read_lines("USAGI_BUILD_GLOBAL_OBJECTS"),
         )
+        .with_config(system_ini, user_ini, loaded)
         .lenient()
         .build(&sources)
         .unwrap_or_else(|e| panic!("building failed: {e}"));

@@ -36,6 +36,8 @@ const CPF_NET: u32 = 0x0000_0020;
 const FUNC_NET: u32 = 0x0000_0040;
 const FUNC_NET_RELIABLE: u32 = 0x0000_0080;
 const OBJECT_FLAGS: u32 = 0x0007_0004;
+/// `RF_PerObjectLocalized`.
+const RF_PER_OBJECT_LOCALIZED: u32 = 0x0000_0100;
 /// `RF_Final`: set for a private variable, which isn't public.
 const RF_FINAL: u32 = 0x0000_0080;
 /// `RF_Protected`.
@@ -240,6 +242,10 @@ struct FnWork<'a> {
 /// A state whose code is still to be compiled.
 struct StateWork<'a> {
     slot: Slot<State>,
+    /// The state's export.
+    object: ObjectRef,
+    /// The functions `ignores` made, with the function each intercepts.
+    stubs: Vec<(Slot<usagi_pkg::Function>, Arc<usagi_pkg::FunctionDecl>)>,
     declaration: &'a usagi_core::ast::StateDeclaration,
     /// Its functions, the last declared first.
     functions: Vec<FnWork<'a>>,
@@ -304,11 +310,24 @@ pub struct Builder<'a> {
     /// The order classes' defaults were imported in.
     defaults_order: HashMap<String, usize>,
     global_objects: Arc<HashMap<String, usize>>,
+    /// The `.ini` files that set loaded classes' config properties.
+    config: Option<Arc<crate::defaults::Config>>,
     /// Constants declared inside a function, by export: the function.
     function_of: HashMap<usize, usize>,
     /// Constants made by the second pass (their function's code declares
     /// them after its first command), by export.
     late: std::collections::HashSet<usize>,
+    /// Object properties made, with the class each holds.
+    object_props: Vec<(Slot<PropertyDecl>, ObjectRef)>,
+    /// A constant made with its function's declaration: the function (or
+    /// state) of the class it follows in the class's children.
+    anchored: HashMap<usize, ObjectRef>,
+    /// Replication has been set since the package was last written.
+    net_dirty: bool,
+    /// Functions of this package whose replication flags the second pass has
+    /// worked out, and those a class's replication names.
+    net_done: std::collections::HashSet<usize>,
+    replicated: std::collections::HashSet<usize>,
     /// The packages classes are looked for in, besides this one.
     visible: Vec<String>,
     classes: std::collections::HashSet<String>,
@@ -366,8 +385,14 @@ impl<'a> Builder<'a> {
             global_names: HashMap::new(),
             defaults_order: HashMap::new(),
             global_objects: Arc::default(),
+            config: None,
             function_of: HashMap::new(),
             late: Default::default(),
+            object_props: Vec::new(),
+            anchored: HashMap::new(),
+            net_dirty: false,
+            net_done: Default::default(),
+            replicated: Default::default(),
             visible,
             classes: std::collections::HashSet::new(),
             work: Vec::new(),
@@ -396,6 +421,23 @@ impl<'a> Builder<'a> {
             .enumerate()
             .map(|(i, p)| (p.to_lowercase(), i))
             .collect();
+        self
+    }
+
+    /// The game's `.ini` files, which give config properties their values in
+    /// the classes UCC loaded from packages (the ones named in `loaded`),
+    /// as `UObject::LoadConfig` does.
+    pub fn with_config(
+        mut self,
+        system: Option<usagi_runtime::ini::Ini>,
+        user: Option<usagi_runtime::ini::Ini>,
+        loaded: impl IntoIterator<Item = String>,
+    ) -> Self {
+        self.config = Some(Arc::new(crate::defaults::Config {
+            system,
+            user,
+            loaded: loaded.into_iter().map(|p| p.to_lowercase()).collect(),
+        }));
         self
     }
 
@@ -555,8 +597,34 @@ impl<'a> Builder<'a> {
             }
             eprintln!("left out the defaults: {e}");
         }
+        self.auto_instance_properties()?;
         self.sort_tables()?;
         Ok(self.editor)
+    }
+
+    /// Saving an object property whose class is auto-instanced makes it
+    /// editable inline and exportable (`UObjectProperty::Serialize`, where
+    /// the class is finished): done to every one made, once all the classes'
+    /// flags are final.
+    fn auto_instance_properties(&mut self) -> Result<()> {
+        self.synced = false;
+        let env = self.env()?;
+        let properties = std::mem::take(&mut self.object_props);
+        for (slot, class) in &properties {
+            let path = self.editor_path(*class);
+            let Ok(scope) = env.class(&path) else {
+                continue;
+            };
+            let auto = scope
+                .package
+                .class(scope.export)
+                .is_ok_and(|(c, _)| c.flags & 0x0020_0000 != 0);
+            if auto {
+                slot.with(|p| p.flags |= CPF_EDIT_INLINE | CPF_EXPORT_OBJECT);
+            }
+        }
+        self.object_props = properties;
+        Ok(())
     }
 
     /// The tags with the indexes of their names, adding the names.
@@ -652,19 +720,27 @@ impl<'a> Builder<'a> {
             self.object_of(&path.class, &path.path)
         })?;
         let class_ref = self.object(&building.env.path(&class))?;
+        // A block of a localized class is localized by its own name
+        // (`UEditorEngine::ImportObject`'s `RF_PerObjectLocalized`).
+        let localized = class
+            .package
+            .class(class.export)
+            .is_ok_and(|(c, _)| c.flags & crate::declare::CLASS_LOCALIZED != 0);
+        let flags = OBJECT_FLAGS
+            | if localized {
+                RF_PER_OBJECT_LOCALIZED
+            } else {
+                0
+            };
         let filled = self.fill(list);
         let slot: DefaultSlot = Arc::new(Mutex::new(filled));
         let hooks = Arc::clone(&self.hooks);
-        let object = self.editor.add(
-            class_ref,
-            outer,
-            name,
-            ObjectFlags(OBJECT_FLAGS),
-            move |_| {
+        let object = self
+            .editor
+            .add(class_ref, outer, name, ObjectFlags(flags), move |_| {
                 let hooks = hooks.lock().expect("the hooks").clone();
                 crate::defaults::serialize(&slot.lock().expect("the defaults"), hooks.as_ref())
-            },
-        );
+            });
         self.made.push(self.context.clone());
         self.synced = false;
         let path = self.editor_path(object);
@@ -786,6 +862,7 @@ impl<'a> Builder<'a> {
             env,
             texts,
             global_objects: (*self.global_objects).clone(),
+            config: self.config.clone(),
         });
         for (_, name, scope, object) in order {
             self.context = (3, name.to_lowercase());
@@ -1873,7 +1950,9 @@ impl<'a> Builder<'a> {
                         &class_name,
                         &v.data,
                         |n| const_value(program, &env, &class, n),
-                        |n| is_auto(&env, &class, n),
+                        // Auto-instanced classes' flags are added at the end
+                        // (`auto_instance_properties`), as saving does.
+                        |_| false,
                     )?;
                     let types = crate::declare::variable_types(&env, &class, &v.data);
                     for ((h, name), t) in headers.iter().zip(&v.data.names).zip(types) {
@@ -1946,7 +2025,9 @@ impl<'a> Builder<'a> {
             s,
             parent_flags,
             |n| const_value(program, &env, &class, n),
-            |n| is_auto(&env, &class, n),
+            // Auto-instanced classes' flags are added at the end
+            // (`auto_instance_properties`), as saving does.
+            |_| false,
         )?;
         let class_ref = self.core("Struct")?;
         let friendly = self.name_ref(&header.name);
@@ -2245,15 +2326,17 @@ impl<'a> Builder<'a> {
         let mut works: Vec<FnWork<'a>> = Vec::new();
         // `ignores`: a function that does nothing, for each ignored function
         // that isn't a probe, made as the state's first statement.
+        let mut stubs = Vec::new();
         for ignored in &declaration.ignores {
             if crate::declare::probe_bit(&ignored.string).is_none() {
-                let stub = self.ignored_function(
+                let (stub, stub_slot, original) = self.ignored_function(
                     source,
                     class_path,
                     added.object,
                     ignored.span.end,
                     &ignored.string,
                 )?;
+                stubs.push((stub_slot, original));
                 functions.insert(0, stub);
                 chain(&functions);
                 if let Some(first) = functions.first() {
@@ -2315,6 +2398,8 @@ impl<'a> Builder<'a> {
         self.synced = false;
         Ok(StateWork {
             slot,
+            object: added.object,
+            stubs,
             declaration,
             functions: works,
         })
@@ -2331,7 +2416,11 @@ impl<'a> Builder<'a> {
         outer: ObjectRef,
         end: usize,
         name: &str,
-    ) -> Result<Added> {
+    ) -> Result<(
+        Added,
+        Slot<usagi_pkg::Function>,
+        Arc<usagi_pkg::FunctionDecl>,
+    )> {
         use crate::declare::{
             FUNC_EXEC, FUNC_FINAL, FUNC_ITERATOR, FUNC_LATENT, FUNC_PRE_OPERATOR, FUNC_PROTECTED,
             FUNC_PUBLIC, FUNC_STATIC,
@@ -2399,7 +2488,11 @@ impl<'a> Builder<'a> {
             let (class_name, kind) = self.copied_kind(&env, &parameter.ty)?;
             let class_ref = self.core(class_name)?;
             let category = self.name_ref("None");
-            let (mut property, _) = self.add_field(
+            let object_class = match &kind {
+                PropertyKind::Object { class } => Some(*class),
+                _ => None,
+            };
+            let (mut property, property_slot) = self.add_field(
                 class_ref,
                 added.object,
                 &parameter.name,
@@ -2412,6 +2505,9 @@ impl<'a> Builder<'a> {
                     ..PropertyDecl::default()
                 },
             )?;
+            if let Some(class) = object_class {
+                self.object_props.push((property_slot, class));
+            }
             property.property = true;
             children.push(property);
         }
@@ -2421,7 +2517,7 @@ impl<'a> Builder<'a> {
         }
         self.types_dirty = true;
         self.synced = false;
-        Ok(added)
+        Ok((added, slot, original))
     }
 
     /// The class and kind of a property made like one that's read.
@@ -2516,17 +2612,27 @@ impl<'a> Builder<'a> {
                         && (f.property || f.function)
                 }) {
                     (field.replicate)(member.offset, member.reliable);
+                    self.net_dirty = true;
+                    if let ObjectRef::Export(e) = field.object {
+                        self.replicated.insert(e);
+                    }
                 }
             }
         }
         // Every function's locals first, so that one write of the package
         // serves the whole class.
+        // In the order the second pass visits them: the class's children
+        // (`items` has the last declared first), and a function takes its
+        // super's flags as they are then.
         for item in &mut work.items {
             match item {
                 Item::Function(function) => self.inherit_net(function)?,
                 Item::State(state) => {
                     for function in &mut state.functions {
                         self.inherit_net(function)?;
+                    }
+                    for (slot, original) in state.stubs.iter().rev() {
+                        self.inherit_net_from(slot, original)?;
                     }
                 }
             }
@@ -2535,14 +2641,19 @@ impl<'a> Builder<'a> {
         let class = env.class(&class_path)?;
         for item in &mut work.items {
             match item {
-                Item::Function(function) => self.add_locals(
-                    source,
-                    &env,
-                    &class,
-                    (work.object, &mut work.fields, &work.record),
-                    function,
-                )?,
+                Item::Function(function) => {
+                    let anchor = function.added.object;
+                    self.add_locals(
+                        source,
+                        &env,
+                        &class,
+                        (work.object, &mut work.fields, &work.record),
+                        function,
+                        anchor,
+                    )?
+                }
                 Item::State(state) => {
+                    let anchor = state.object;
                     for function in &mut state.functions {
                         self.add_locals(
                             source,
@@ -2550,6 +2661,7 @@ impl<'a> Builder<'a> {
                             &class,
                             (work.object, &mut work.fields, &work.record),
                             function,
+                            anchor,
                         )?;
                     }
                 }
@@ -2629,28 +2741,62 @@ impl<'a> Builder<'a> {
     /// A function takes the network flags of the one it overrides, which its
     /// class's replication (or that class's) has given it by now.
     fn inherit_net(&mut self, work: &FnWork<'a>) -> Result<()> {
-        let Some(overridden) = &work.overridden else {
-            return Ok(());
-        };
-        self.sync()?;
+        match &work.overridden {
+            Some(overridden) => self.inherit_net_from(&work.slot, overridden)?,
+            None => {}
+        }
+        if let ObjectRef::Export(e) = work.added.object {
+            self.net_done.insert(e);
+        }
+        Ok(())
+    }
+
+    /// A function takes the replication flags of the one it overrides
+    /// (`CompileSecondPass`).
+    fn inherit_net_from(
+        &mut self,
+        slot: &Slot<usagi_pkg::Function>,
+        overridden: &usagi_pkg::FunctionDecl,
+    ) -> Result<()> {
+        // The function it overrides may be one of this package's, whose
+        // replication an earlier class's second pass has just set.
         let scope = &overridden.scope;
-        let flags = scope
-            .package
+        let package = if scope.package.name.eq_ignore_ascii_case(&self.name) {
+            if self.net_dirty {
+                self.synced = false;
+                self.net_dirty = false;
+            }
+            self.sync()?;
+            self.packages
+                .get(&self.name)
+                .unwrap_or_else(|| Arc::clone(&scope.package))
+        } else {
+            Arc::clone(&scope.package)
+        };
+        let flags = package
             .native_start(scope.export)
             .ok()
             .and_then(|start| {
-                scope
-                    .package
+                package
                     .read_native::<usagi_pkg::Function>(scope.export, start)
                     .ok()
             })
             .map_or(0, |(f, _)| f.flags);
-        let net = flags & (FUNC_NET | FUNC_NET_RELIABLE);
+        let mut net = flags & (FUNC_NET | FUNC_NET_RELIABLE);
+        // A function of this package that the second pass hasn't reached yet
+        // has only the flags its class's replication gave it.
+        if scope.package.name.eq_ignore_ascii_case(&self.name)
+            && !self.net_done.contains(&scope.export)
+            && !self.replicated.contains(&scope.export)
+        {
+            net = 0;
+        }
         if net != 0 {
-            work.slot.with(|f| {
+            slot.with(|f| {
                 f.flags |= net;
                 f.rep_offset.get_or_insert(0xFFFF);
             });
+            self.net_dirty = true;
         }
         Ok(())
     }
@@ -2663,6 +2809,7 @@ impl<'a> Builder<'a> {
         class: &Scope,
         (class_object, class_fields, class_record): (ObjectRef, &mut Vec<Added>, &Slot<Class>),
         work: &mut FnWork<'a>,
+        anchor: ObjectRef,
     ) -> Result<()> {
         let program = &source.program;
         let Some(body) = &work.declaration.body else {
@@ -2686,7 +2833,7 @@ impl<'a> Builder<'a> {
                     source,
                     c,
                     (class_object, class_fields, class_record),
-                    Some(work.added.object),
+                    Some((work.added.object, anchor)),
                 )?;
                 continue;
             }
@@ -2735,7 +2882,7 @@ impl<'a> Builder<'a> {
         source: &Source,
         c: &usagi_core::ast::AstNode<usagi_core::ast::ConstDeclaration>,
         (class_object, class_fields, class_record): (ObjectRef, &mut Vec<Added>, &Slot<Class>),
-        function: Option<ObjectRef>,
+        function: Option<(ObjectRef, ObjectRef)>,
     ) -> Result<usize> {
         self.types_dirty = true;
         let header = const_header(&source.text, &c.data)?;
@@ -2753,10 +2900,27 @@ impl<'a> Builder<'a> {
         let ObjectRef::Export(at) = added.object else {
             unreachable!("a field is an export")
         };
-        if let Some(ObjectRef::Export(function)) = function {
-            self.function_of.insert(at, function);
+        match function {
+            Some((ObjectRef::Export(function), anchor)) => {
+                self.function_of.insert(at, function);
+                // The class's children list the newest first: a constant made
+                // while its function's declaration was parsed is just before
+                // that function (or its state), and those made earlier.
+                self.anchored.insert(at, anchor);
+                let mut place = class_fields
+                    .iter()
+                    .position(|a| a.object == anchor)
+                    .unwrap_or(0);
+                while place > 0
+                    && matches!(class_fields[place - 1].object, ObjectRef::Export(e)
+                        if self.anchored.get(&e) == Some(&anchor))
+                {
+                    place -= 1;
+                }
+                class_fields.insert(place, added);
+            }
+            _ => class_fields.insert(0, added),
         }
-        class_fields.insert(0, added);
         relink(class_fields, class_record);
         Ok(at)
     }
@@ -3100,7 +3264,11 @@ impl<'a> Builder<'a> {
         }
         let class_ref = self.core(class_name)?;
         let category = self.name_ref(header.category.as_deref().unwrap_or("None"));
-        let (mut added, _) = self.add_field(
+        let object_class = match &kind {
+            PropertyKind::Object { class } => Some(*class),
+            _ => None,
+        };
+        let (mut added, slot) = self.add_field(
             class_ref,
             outer,
             &header.name,
@@ -3113,6 +3281,9 @@ impl<'a> Builder<'a> {
                 ..PropertyDecl::default()
             },
         )?;
+        if let Some(class) = object_class {
+            self.object_props.push((slot, class));
+        }
         added.property = true;
         Ok((added, flags))
     }
@@ -3274,13 +3445,6 @@ fn const_value(program: &Program, env: &Env, class: &Scope, name: &str) -> Optio
 }
 
 /// Whether the class named `name` has auto-instanced properties.
-fn is_auto(env: &Env, class: &Scope, name: &str) -> bool {
-    env.find_class_by_name(class, name)
-        .ok()
-        .and_then(|c| c.package.class(c.export).ok())
-        .is_some_and(|(c, _)| c.flags & 0x0020_0000 != 0)
-}
-
 fn parent_name(source: &Source) -> Option<String> {
     source
         .program
@@ -3367,6 +3531,7 @@ struct BuildLinker<'b, 'a> {
     builder: &'b mut Builder<'a>,
     depends: Vec<String>,
     failure: Option<crate::CompileError>,
+    muted: bool,
 }
 
 impl<'b, 'a> BuildLinker<'b, 'a> {
@@ -3375,6 +3540,7 @@ impl<'b, 'a> BuildLinker<'b, 'a> {
             builder,
             depends: Vec::new(),
             failure: None,
+            muted: false,
         }
     }
 
@@ -3387,6 +3553,9 @@ impl<'b, 'a> BuildLinker<'b, 'a> {
 
 impl crate::Linker for BuildLinker<'_, '_> {
     fn object(&mut self, path: &str) -> ObjectRef {
+        if self.muted {
+            return ObjectRef::Null;
+        }
         match self.builder.object(path) {
             Ok(object) => object,
             Err(e) => {
@@ -3397,11 +3566,19 @@ impl crate::Linker for BuildLinker<'_, '_> {
     }
 
     fn name(&mut self, name: &str) -> NameRef {
+        if self.muted {
+            return NameRef(0);
+        }
         self.builder.name_ref(name)
     }
 
     fn depend(&mut self, class: &str) {
+        // Dependencies are kept: UCC's retry drops the code, not these.
         self.depends.push(class.to_string());
+    }
+
+    fn mute(&mut self, on: bool) {
+        self.muted = on;
     }
 }
 

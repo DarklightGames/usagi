@@ -39,6 +39,21 @@ pub(crate) struct Building {
     /// Objects (`path|class`, lower case) in the engine's global object
     /// array, the order they were made in (empty when not known).
     pub global_objects: HashMap<String, usize>,
+    /// The game's `.ini` files, which UCC applies to the defaults of the
+    /// classes it loaded from packages (`UObject::LoadConfig`).
+    pub config: Option<Arc<Config>>,
+}
+
+/// The `.ini` files that give config properties' values, and which packages
+/// were loaded (not compiled) when UCC started, whose classes load them.
+#[derive(Debug, Clone, Default)]
+pub struct Config {
+    /// The game's main file, `System`.
+    pub system: Option<usagi_runtime::ini::Ini>,
+    /// The user's, `User`.
+    pub user: Option<usagi_runtime::ini::Ini>,
+    /// The packages loaded, by lower case name.
+    pub loaded: std::collections::HashSet<String>,
 }
 
 impl ClassSource for Building {
@@ -59,7 +74,96 @@ impl ClassSource for Building {
                 self.import(class, name, &parsed.assignments, values);
                 Some(())
             }
-            None => self.compiled.apply(class, values),
+            None => {
+                self.compiled.apply(class, values)?;
+                self.load_config(class, values);
+                Some(())
+            }
+        }
+    }
+}
+
+const CPF_CONFIG: u32 = 0x0000_4000;
+const CPF_GLOBAL_CONFIG: u32 = 0x0004_0000;
+
+impl Building {
+    /// A loaded class's config properties take the values in the `.ini`
+    /// (`UObject::LoadConfig`, which a class runs as it's loaded): each from
+    /// the section of the class, or of the class that declares it if it's
+    /// `globalconfig`, in the class's file.
+    fn load_config(&self, class: &Scope, values: &mut Values) {
+        let Some(config) = &self.config else {
+            return;
+        };
+        if !config.loaded.contains(&class.package.name.to_lowercase()) {
+            return;
+        }
+        let Ok(info) = self.compiled.class_info(class) else {
+            return;
+        };
+        let ini = match info.config_name.as_deref().unwrap_or("System") {
+            n if n.eq_ignore_ascii_case("System") => &config.system,
+            n if n.eq_ignore_ascii_case("User") => &config.user,
+            _ => return,
+        };
+        let Some(ini) = ini else {
+            return;
+        };
+        let layout = Arc::clone(values.layout());
+        let class_name = info.path.rsplit('.').next().unwrap_or_default().to_string();
+        let resolver = Resolver {
+            building: self,
+            class,
+        };
+        for (p, property) in layout.properties().iter().enumerate() {
+            if property.flags & CPF_CONFIG == 0 {
+                continue;
+            }
+            let section = if property.flags & CPF_GLOBAL_CONFIG != 0 {
+                match &property.declared_by {
+                    Some(owner) => owner.clone(),
+                    None => continue,
+                }
+            } else {
+                info.path.clone()
+            };
+            let mut assignments = Vec::new();
+            let assignment =
+                |index: Option<i32>, value: String| usagi_runtime::import::Assignment {
+                    span: 0..0,
+                    name: property.name.clone(),
+                    index,
+                    value,
+                };
+            if matches!(property.ty, usagi_runtime::Type::Array(_)) {
+                let list = ini.values(&section, &property.name, usagi_runtime::ini::Op::Set);
+                if list.is_empty() {
+                    continue;
+                }
+                values.set(p, 0, usagi_runtime::Value::Array(Vec::new()));
+                for (i, value) in list.into_iter().enumerate() {
+                    assignments.push(assignment(Some(i as i32), value));
+                }
+            } else {
+                for index in 0..property.array_dim {
+                    let key = if property.array_dim == 1 {
+                        property.name.clone()
+                    } else {
+                        format!("{}[{index}]", property.name)
+                    };
+                    let Some(value) = ini
+                        .values(&section, &key, usagi_runtime::ini::Op::Set)
+                        .pop()
+                    else {
+                        continue;
+                    };
+                    assignments.push(assignment(
+                        (property.array_dim > 1).then_some(index as i32),
+                        value,
+                    ));
+                }
+            }
+            import_properties(values, &assignments, &class_name, &resolver);
         }
     }
 }
@@ -473,19 +577,10 @@ fn convert(
         (Type::Float, Value::Float(f)) => (PropertyType::Float, None, Pv::Float(*f)),
         (Type::Name, Value::Name(n)) => (PropertyType::Name, None, Pv::Name(n.clone())),
         (Type::Str, Value::Str(s)) => (PropertyType::Str, None, Pv::Str(s.clone())),
-        (Type::Object { class, meta_class }, Value::Object(o)) => {
-            let is_class = meta_class.is_some()
-                || class.as_deref().is_some_and(|c| {
-                    c.rsplit('.')
-                        .next()
-                        .is_some_and(|c| c.eq_ignore_ascii_case("Class"))
-                });
-            let kind = if is_class {
-                PropertyType::Class
-            } else {
-                PropertyType::Object
-            };
-            (kind, None, Pv::Object(reference(o)?))
+        // A class's tag has the object property's type (`UClassProperty`
+        // is a `UObjectProperty`, and its ID is its class's name's).
+        (Type::Object { .. }, Value::Object(o)) => {
+            (PropertyType::Object, None, Pv::Object(reference(o)?))
         }
         (
             Type::Delegate,

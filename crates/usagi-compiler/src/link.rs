@@ -18,4 +18,8 @@ pub trait Linker {
     /// (`UClass::AddDependency`, shallow), once for each use, in the order
     /// UCC meets them. The class record lists them.
     fn depend(&mut self, _class: &str) {}
+
+    /// Starts (`true`) or ends ignoring references: code UCC compiles only
+    /// to read its type (`ArrayCount`) writes none.
+    fn mute(&mut self, _on: bool) {}
 }
