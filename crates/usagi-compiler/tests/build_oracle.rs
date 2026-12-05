@@ -173,8 +173,16 @@ fn built_package_is_the_same_as_uccs() {
         })
         .collect();
     let started = std::time::Instant::now();
+    // UCC's global class order, from a dump of its object array (one
+    // `package.class` per line), until it can be derived.
+    let global: Vec<String> = std::env::var("USAGI_BUILD_GLOBAL_ORDER")
+        .ok()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map(|t| t.lines().map(str::to_string).collect())
+        .unwrap_or_default();
     let editor = Builder::new(Arc::clone(&packages), &name, visible)
         .expect("a builder")
+        .with_global_order(global)
         .lenient()
         .build(&sources)
         .unwrap_or_else(|e| panic!("building failed: {e}"));

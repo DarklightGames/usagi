@@ -143,6 +143,82 @@ fn chain(list: &[Added]) {
     }
 }
 
+/// The `Begin Object` blocks that are saved: those the class's defaults
+/// refer to, directly or through another saved block. UCC saves only the
+/// objects reachable from the class's defaults (`SavePackage` tags what its
+/// serialization reaches), so a block nothing refers to (or one whose name
+/// points into another class) isn't made.
+fn referenced_subobjects(
+    parsed: &usagi_runtime::import::DefaultProperties,
+    package: &str,
+    class: &str,
+) -> Vec<usagi_runtime::import::Subobject> {
+    let refers = |value: &str, name: &str| -> bool {
+        let lower = value.to_lowercase();
+        let (name, class, package) = (
+            name.to_lowercase(),
+            class.to_lowercase(),
+            package.to_lowercase(),
+        );
+        let word = |c: char| c.is_alphanumeric() || c == '_' || c == '.';
+        let mut from = 0;
+        while let Some(at) = lower[from..].find(&name) {
+            let start = from + at;
+            let end = start + name.len();
+            from = end;
+            if lower[end..].chars().next().is_some_and(word) {
+                continue;
+            }
+            let head: String = lower[..start]
+                .chars()
+                .rev()
+                .take_while(|&c| word(c))
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            // Qualified by the class, or by this package, which has no such
+            // object but this one; another package's is that package's.
+            let last = head.trim_end_matches('.').rsplit('.').next();
+            if head.is_empty() || last == Some(&class) || last == Some(&package) {
+                return true;
+            }
+        }
+        false
+    };
+    let mut saved = vec![false; parsed.subobjects.len()];
+    loop {
+        let mut changed = false;
+        for (i, sub) in parsed.subobjects.iter().enumerate() {
+            let Some(name) = sub.name.as_deref() else {
+                continue;
+            };
+            if saved[i] {
+                continue;
+            }
+            let from_class = parsed.assignments.iter().any(|a| refers(&a.value, name));
+            let from_saved =
+                parsed.subobjects.iter().zip(&saved).any(|(other, &on)| {
+                    on && other.assignments.iter().any(|a| refers(&a.value, name))
+                });
+            if from_class || from_saved {
+                saved[i] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    parsed
+        .subobjects
+        .iter()
+        .zip(saved)
+        .filter(|(_, on)| *on)
+        .map(|(sub, _)| sub.clone())
+        .collect()
+}
+
 /// Links a class's fields and makes them its children.
 fn relink(fields: &[Added], record: &Slot<Class>) {
     chain(fields);
@@ -216,6 +292,12 @@ pub struct Builder<'a> {
     /// stderr), not an error: for sources that aren't what the packages
     /// were compiled from.
     lenient: bool,
+    /// Classes (`package.class`, lower case) in the order UCC's global object
+    /// array holds them, which orders a class's subclasses; what it doesn't
+    /// name keeps the packages' order. See `with_global_order`.
+    global_order: HashMap<String, usize>,
+    /// Constants declared inside a function, by export: the function.
+    function_of: HashMap<usize, usize>,
     /// The packages classes are looked for in, besides this one.
     visible: Vec<String>,
     classes: std::collections::HashSet<String>,
@@ -264,6 +346,8 @@ impl<'a> Builder<'a> {
             hooks: Arc::new(Mutex::new(None)),
             types_dirty: true,
             lenient: false,
+            global_order: HashMap::new(),
+            function_of: HashMap::new(),
             visible,
             classes: std::collections::HashSet::new(),
             work: Vec::new(),
@@ -280,6 +364,19 @@ impl<'a> Builder<'a> {
     }
 
     /// Leaves out the classes that can't be built, instead of failing.
+    /// Orders classes as UCC's global object array did (its native classes
+    /// and the order packages were loaded in aren't derived yet): a list of
+    /// `package.class` paths, first made first. Only affects the order
+    /// objects are made in.
+    pub fn with_global_order(mut self, paths: impl IntoIterator<Item = String>) -> Self {
+        self.global_order = paths
+            .into_iter()
+            .enumerate()
+            .map(|(i, p)| (p.to_lowercase(), i))
+            .collect();
+        self
+    }
+
     pub fn lenient(mut self) -> Self {
         self.lenient = true;
         self
@@ -461,8 +558,9 @@ impl<'a> Builder<'a> {
         let outer_name = building.env.path(scope);
         let outer_name = outer_name.rsplit('.').next().unwrap_or_default();
         building.import(scope, outer_name, &sub.assignments, &mut values);
-        let list =
-            crate::defaults::tags(&values, Some(&base), &mut |path| self.object(&path.path))?;
+        let list = crate::defaults::tags(&values, Some(&base), &mut |path| {
+            self.default_object(&path.path)
+        })?;
         let class_ref = self.object(&building.env.path(&class))?;
         let filled = self.fill(list);
         let slot: DefaultSlot = Arc::new(Mutex::new(filled));
@@ -533,7 +631,7 @@ impl<'a> Builder<'a> {
                 .source()
                 .texts
                 .get(&key)
-                .map(|(_, parsed)| parsed.subobjects.clone())
+                .map(|(_, parsed)| referenced_subobjects(parsed, &self.name, &name))
                 .unwrap_or_default();
             let mut failed = None;
             for sub in &subobjects {
@@ -548,7 +646,7 @@ impl<'a> Builder<'a> {
             let result = match failed {
                 Some(e) => Err(e),
                 None => tags(&values, parent.as_deref(), &mut |path| {
-                    self.object(&path.path)
+                    self.default_object(&path.path)
                 }),
             };
             let list = match result {
@@ -592,7 +690,7 @@ impl<'a> Builder<'a> {
     /// class objects were made (the other packages' classes, as they were
     /// loaded; then this package's, in its files' order).
     fn class_dfs(&self, sources: &[Source]) -> HashMap<String, usize> {
-        let mut children: HashMap<String, Vec<String>> = HashMap::new();
+        let mut children: HashMap<String, Vec<(usize, String)>> = HashMap::new();
         let mut mine: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut packages: Vec<String> = self.visible.clone();
         packages.retain(|p| !p.eq_ignore_ascii_case(&self.name));
@@ -610,10 +708,22 @@ impl<'a> Builder<'a> {
                     .and_then(|p| p.rsplit('.').next().map(str::to_lowercase));
                 let _ = i;
                 if let Some(parent) = parent {
-                    children.entry(parent).or_default().push(name);
+                    let global = self
+                        .global_order
+                        .get(&format!("{}.{}", package.to_lowercase(), name))
+                        .copied()
+                        .unwrap_or(usize::MAX);
+                    children.entry(parent).or_default().push((global, name));
                 }
             }
         }
+        for kids in children.values_mut() {
+            kids.sort_by_key(|(global, _)| *global);
+        }
+        let mut children: HashMap<String, Vec<String>> = children
+            .into_iter()
+            .map(|(k, v)| (k, v.into_iter().map(|(_, n)| n).collect()))
+            .collect();
         for source in sources {
             let (Some(name), parent) = (class_name_of(source), parent_name(source)) else {
                 continue;
@@ -625,6 +735,14 @@ impl<'a> Builder<'a> {
                     .or_default()
                     .push(name.to_lowercase());
             }
+        }
+        // This package's classes follow the others, in the order they were
+        // made (a superclass named before its file is made first).
+        for kids in children.values_mut() {
+            kids.sort_by_key(|k| {
+                mine.contains(k)
+                    .then(|| self.file_order.get(k).copied().unwrap_or(usize::MAX))
+            });
         }
         let mut order = HashMap::new();
         let mut stack = vec!["object".to_string()];
@@ -676,7 +794,21 @@ impl<'a> Builder<'a> {
                 *at = (*at).max(i);
             }
         }
-        let key = |i: usize| -> (u8, usize, usize, u8, usize) {
+        // A local array's element property is made right after the array.
+        let local_root = |mut i: usize| -> (usize, bool) {
+            let mut nested = false;
+            while self.made[i].0 == 2 {
+                match exports[i].outer {
+                    ObjectRef::Export(o) if self.made[o].0 == 2 => {
+                        i = o;
+                        nested = true;
+                    }
+                    _ => break,
+                }
+            }
+            (i, nested)
+        };
+        let key = |i: usize| -> (u8, usize, usize, u8, usize, u8, usize) {
             let (phase, _) = self.made[i];
             let class = rank(&self.made[i]);
             match phase {
@@ -687,18 +819,25 @@ impl<'a> Builder<'a> {
                         &self.text_order
                     };
                     let at = table.get(&self.made[i].1).copied().unwrap_or(usize::MAX);
-                    (0, at, i, 0, i)
+                    (0, at, i, 0, i, 0, i)
                 }
-                1 => (1, class, i, 0, i),
+                1 => (1, class, i, 0, i, 0, i),
+                // What the defaults make comes after every declaration.
+                3.. => (3, class, i, 0, i, 0, i),
                 _ => {
-                    let outer = exports[i].outer;
+                    let (root, nested) = local_root(i);
+                    let outer = match self.function_of.get(&root) {
+                        Some(&function) => ObjectRef::Export(function),
+                        None => exports[root].outer,
+                    };
                     let own = match outer {
                         ObjectRef::Export(f) => Some(f),
                         _ => None,
                     };
+                    let tail = (u8::from(nested), i);
                     match last_child.get(&outer).copied().max(own) {
-                        Some(anchor) => (1, class, anchor, 1, i),
-                        None => (2, class, i, 0, i),
+                        Some(anchor) => (1, class, anchor, 1, root, tail.0, tail.1),
+                        None => (2, class, root, 0, root, tail.0, tail.1),
                     }
                 }
             }
@@ -912,6 +1051,21 @@ impl<'a> Builder<'a> {
             }),
         };
         Ok((added, slot))
+    }
+
+    /// What a default property's object reference is: as `object`, but a path
+    /// into this package that names no object of it is nothing (UCC finds no
+    /// such object, as `Pkg.Name` for a `Begin Object` block).
+    fn default_object(&mut self, path: &str) -> Result<ObjectRef> {
+        let own = path
+            .split('.')
+            .next()
+            .is_some_and(|p| p.eq_ignore_ascii_case(&self.name))
+            && path.contains('.');
+        if own && !self.paths.contains_key(&path.to_lowercase()) {
+            return Ok(ObjectRef::Null);
+        }
+        self.object(path)
     }
 
     /// The reference to the object at `path`: an export of this package, or
@@ -1794,10 +1948,22 @@ impl<'a> Builder<'a> {
         let class = env.class(&class_path)?;
         for item in &mut work.items {
             match item {
-                Item::Function(function) => self.add_locals(source, &env, &class, function)?,
+                Item::Function(function) => self.add_locals(
+                    source,
+                    &env,
+                    &class,
+                    (work.object, &mut work.fields, &work.record),
+                    function,
+                )?,
                 Item::State(state) => {
                     for function in &mut state.functions {
-                        self.add_locals(source, &env, &class, function)?;
+                        self.add_locals(
+                            source,
+                            &env,
+                            &class,
+                            (work.object, &mut work.fields, &work.record),
+                            function,
+                        )?;
                     }
                 }
             }
@@ -1908,6 +2074,7 @@ impl<'a> Builder<'a> {
         source: &Source,
         env: &Env,
         class: &Scope,
+        (class_object, class_fields, class_record): (ObjectRef, &mut Vec<Added>, &Slot<Class>),
         work: &mut FnWork<'a>,
     ) -> Result<()> {
         let program = &source.program;
@@ -1915,6 +2082,31 @@ impl<'a> Builder<'a> {
             return Ok(());
         };
         for statement in &body.statements {
+            if let usagi_core::ast::FunctionBodyStatement::ConstDeclaration(c) = statement {
+                // A constant in a function belongs to the class, and is made
+                // where the function's declaration is parsed.
+                self.types_dirty = true;
+                let header = const_header(&source.text, &c.data)?;
+                let class_ref = self.core("Const")?;
+                let (added, _) = self.add_field(
+                    class_ref,
+                    class_object,
+                    &header.name,
+                    OBJECT_FLAGS & !RF_PUBLIC,
+                    Const {
+                        field: PkgField::default(),
+                        value: fstring(&header.value),
+                    },
+                )?;
+                if let (ObjectRef::Export(at), ObjectRef::Export(function)) =
+                    (added.object, work.added.object)
+                {
+                    self.function_of.insert(at, function);
+                }
+                class_fields.insert(0, added);
+                relink(class_fields, class_record);
+                continue;
+            }
             let usagi_core::ast::FunctionBodyStatement::LocalDeclaration(local) = statement else {
                 continue;
             };

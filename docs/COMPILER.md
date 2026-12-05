@@ -388,16 +388,40 @@ What whole-package parity needs, from reading `UObject::SavePackage`
   reference once; an import's packages once more each time it's named; each
   export's class once, `Core.Class` for a class), and sorts each table by
   that count, most first, with the C runtime's `qsort` (`qsort.rs`) from the
-  order the entries were made in. On `DH_LevelActors` and `DH_Artillery` the
-  counts are right: UCC's name and export order is non-increasing in them
-  with no exception, now that default properties are built. What
-  isn't reproduced is the order of entries with equal counts, which is the
-  order of the objects in the engine's global object array (and of names in
-  its name table): it comes from the packages UCC had loaded, objects it made
-  and freed, and the order of the class files, so it isn't known from the
-  source. The builder assumes the classes are made in file order and
-  parsed and compiled from `Object` down, each class before its subclasses
-  (`class_dfs`), and ties come out in a different order from UCC's.
+  order the entries were made in. UCC runs under Wine, and `Core.dll`
+  imports `qsort` from `MSVCR71.dll`, which Wine replaces with its own
+  built-in one (`dlls/msvcrt/misc.c`): a median-of-three quicksort that
+  leaves ranges of up to eight entries to a selection sort. `qsort.rs` is a
+  port of it, and with it the order of entries with equal counts is the
+  order they were made in, as UCC's tables show.
+- Exports' creation order (what the sort starts from) is found by
+  logging UCC: a stand-in `msvcr71.dll` forwarding to Wine's, which writes
+  each `qsort`'s array before and after (and the global object and name
+  tables). On every package of Darkest Hour but `DH_Vehicles` (two exports
+  with a count of one where UCC's is none) the order the builder makes its
+  exports in is UCC's exactly, and so are the sorted tables. It is:
+  - UCC imports the files in `FindFiles`' order, which under Wine is by name
+    with case folded to upper case (`DHA` before `DH_`); a class is made
+    when its file is imported, and a superclass of this package not yet made
+    is made first, as a stub, with its `ScriptText` after the class's own.
+  - Then the classes are parsed from `Object` down (`ParseScripts`): a
+    class's subclasses are visited in the order of `AllClasses`, the global
+    object array, so this package's come after the classes of other
+    packages, which are in the order they were loaded in
+    (`Builder::with_global_order`: for now taken from a dump of UCC's object
+    array, since its native classes and loading order aren't derived), and
+    this package's in the order they were made.
+  - For each class its variables, constants, structs and enums, and
+    functions, each function followed by its parameters, its return value
+    and its locals (and a local array's element property right after the
+    array); a constant declared in a function belongs to the class and is
+    made there. The defaults' `Begin Object` blocks come last, after every
+    class's declarations, and only those reachable from the defaults are
+    saved (`SavePackage` tags exports by what the objects it saves refer
+    to, so a block no property names isn't an export).
+  What isn't reproduced yet is the names' and imports' tie order, which is
+  the order of the global name table and object array (the packages UCC
+  loaded, and how).
 - A class's default properties (`build_defaults`, `defaults.rs`) are its
   `defaultproperties`, imported over its superclass's defaults as
   `usagi_runtime::Defaults` does (`Building` is the package being built
