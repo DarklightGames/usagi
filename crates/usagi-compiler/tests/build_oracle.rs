@@ -194,9 +194,7 @@ fn built_package_is_the_same_as_uccs() {
     // editor engine loads first take their classes' config from the `.ini`s.
     let loaded: Vec<String> = visible
         .iter()
-        .filter(|p| {
-            ["core", "engine", "editor", "unrealed"].contains(&p.to_lowercase().as_str())
-        })
+        .filter(|p| ["core", "engine", "editor", "unrealed"].contains(&p.to_lowercase().as_str()))
         .cloned()
         .collect();
     let system_dir = Path::new(&mod_dir).join("System");

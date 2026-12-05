@@ -117,6 +117,20 @@ the dependencies' `ScriptTextCRC`, and when `EX_DebugInfo` is written.
 Where it doesn't, the compiler can differ, but the closer it is, the easier
 it is to test.
 
+### Trying the compiler: `usagi-compile`
+
+`cargo run -p usagi-compiler --bin usagi-compile -- <mod dir> --out <dir>
+[--package NAME]... [--lenient]` compiles a mod's packages with this crate
+instead of UCC, in `EditPackages` order, those with a `Classes` folder in the
+game's folder. It writes only to `--out` (never the game's `System` folder),
+and packages it wrote there are what later ones see. `OBJ LOAD FILE`
+directives are ignored with a warning (packages are found without them);
+any other `#exec` is an error. `--global-order`, `--global-names` and
+`--global-objects` take dumps of UCC's tables (see above); without them the
+tables' order differs from UCC's, though the exports' content is the same.
+It isn't part of `usagi build`: `usagi-cli` can't depend on this crate
+until it is published.
+
 ## Testing
 
 The round-trip checks give an exact reference: compile a game's source and
@@ -274,7 +288,7 @@ as its category; a variable of a class with `CLASS_AutoInstancedProps` gets
 (`UObjectProperty::Serialize`); a delegate declaration adds a `__Name__Delegate`
 variable after the variables declared before it; and `array<int> V[2]` is
 a fixed array of `int`, as the size replaces the dynamic dimension. Not yet:
-comment strings, private and protected variables' object flags, offsets.
+comment strings (a string literal after the declaration), offsets.
 
 Consts, enums and structs follow (`const_header`, `enum_tags`,
 `struct_header`, `function_consts`), matching the compiled package's for
