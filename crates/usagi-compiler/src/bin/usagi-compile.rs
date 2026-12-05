@@ -160,7 +160,16 @@ fn run() -> Result<(), String> {
     for (index, name) in edit_packages.iter().enumerate() {
         let classes = find_ci(&game.root, name).and_then(|p| find_ci(&p, "Classes"));
         let wanted = if options.packages.is_empty() {
-            classes.is_some()
+            // As UCC does, leave alone a package that's already compiled.
+            let built = usagi_pkg::Packages::new(game.paths.clone())
+                .get(name)
+                .is_some();
+            if classes.is_some() && built {
+                eprintln!(
+                    "skipping {name}: already compiled (name it with --package to compile it)"
+                );
+            }
+            classes.is_some() && !built
         } else {
             options
                 .packages

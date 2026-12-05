@@ -122,7 +122,8 @@ it is to test.
 `cargo run -p usagi-compiler --bin usagi-compile -- <mod dir> --out <dir>
 [--package NAME]... [--lenient]` compiles a mod's packages with this crate
 instead of UCC, in `EditPackages` order, those with a `Classes` folder in the
-game's folder. It writes only to `--out` (never the game's `System` folder),
+game's folder and no compiled `.u` on the game's paths yet (`--package`
+forces one). It writes only to `--out` (never the game's `System` folder),
 and packages it wrote there are what later ones see. `OBJ LOAD FILE`
 directives are ignored with a warning (packages are found without them);
 any other `#exec` is an error. `--global-order`, `--global-names` and
