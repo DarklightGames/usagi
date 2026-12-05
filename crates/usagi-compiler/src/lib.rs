@@ -15,6 +15,7 @@ mod defaults;
 mod env;
 mod import;
 mod link;
+pub mod make;
 mod qsort;
 mod types;
 
@@ -34,6 +35,7 @@ pub use declare::{
 pub use env::{Env, Field, LayoutItem, layout_size};
 pub use import::{ClassText, class_text, code_position, replication_position, token_position};
 pub use link::Linker;
+pub use make::Make;
 pub use types::{Cls, Kind, Ty};
 
 /// Why code couldn't be compiled: the message UCC would give, or the

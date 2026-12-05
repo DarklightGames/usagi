@@ -66,6 +66,7 @@ pub struct Options {
     /// Export localization with UCC's DumpInt, one UCC per package, rather
     /// than in-process.
     pub ucc_dumpint: bool,
+    pub compiler: crate::cli::Compiler,
     pub debug: bool,
     pub ignore_dependencies: bool,
     pub check: bool,
@@ -358,18 +359,26 @@ pub fn run(options: &Options) -> Result<bool, String> {
             }
         }
     }
-    let ucc = ucc::Ucc::find(&target.sys_dir, &options.wine)?;
+    let use_ucc = options.compiler == crate::cli::Compiler::Ucc;
+    let ucc = if use_ucc || options.ucc_dumpint {
+        Some(ucc::Ucc::find(&target.sys_dir, &options.wine)?)
+    } else {
+        None
+    };
     // With UCC's DumpInt, each as soon as it's compiled, while UCC compiles
     // the rest: leaving one of the `jobs` for UCC until it's done.
     let mut exports = None;
     if dumpint && options.ucc_dumpint {
         let ticker = reporter.dumpint_started(changed.len());
-        let exporter = ucc.exporter(
-            &target.ucc_args,
-            options.jobs,
-            options.jobs.saturating_sub(1),
-            ticker.clone(),
-        );
+        let exporter = ucc
+            .as_ref()
+            .expect("UCC is found for its DumpInt")
+            .exporter(
+                &target.ucc_args,
+                options.jobs,
+                options.jobs.saturating_sub(1),
+                ticker.clone(),
+            );
         exports = Some((exporter, ticker));
     }
 
@@ -404,14 +413,25 @@ pub fn run(options: &Options) -> Result<bool, String> {
             exporter.push(name);
         }
     };
-    let status = ucc.run_streaming(&make_args, &mut |line| {
-        if let Some(package) = progress::heading(line) {
-            export_compiled(compiling.replace(package.to_string()));
-        }
-        if !diagnostic::is_ignored(line) {
-            reporter.ucc_line(&rewriter.rewrite(line))
-        }
-    })?;
+    let status = if use_ucc {
+        let ucc = ucc.as_ref().expect("UCC is found to compile");
+        Some(ucc.run_streaming(&make_args, &mut |line| {
+            if let Some(package) = progress::heading(line) {
+                export_compiled(compiling.replace(package.to_string()));
+            }
+            if !diagnostic::is_ignored(line) {
+                reporter.ucc_line(&rewriter.rewrite(line))
+            }
+        })?)
+    } else {
+        usagi_make(&target, &to_compile, options, &root, &mut |line| {
+            if let Some(package) = progress::heading(line) {
+                export_compiled(compiling.replace(package.to_string()));
+            }
+            reporter.ucc_line(line)
+        })?;
+        None
+    };
     export_compiled(compiling.take());
 
     // Exports write their own logs (`-LOG=`), not UCC.log, but in case one
@@ -489,9 +509,66 @@ pub fn run(options: &Options) -> Result<bool, String> {
     target.manifest.write(&target.manifest_path)?;
 
     let failed = to_compile.len() - compiled.len();
-    let ucc_failed = (failed > 0 && !status.success()).then_some(status);
+    let ucc_failed = status.filter(|status| failed > 0 && !status.success());
     reporter.finish(compiled.len(), failed, up_to_date, ucc_failed);
     Ok(failed == 0)
+}
+
+/// Compiles `packages` with usagi's compiler, in `EditPackages` order, as
+/// UCC would: each is written to the game's `System` folder, and a package
+/// that fails to compile is reported and leaves no file. `line` gets what
+/// UCC would print, so the progress output follows it.
+fn usagi_make(
+    target: &Target,
+    packages: &[&Package],
+    options: &Options,
+    root: &Path,
+    line: &mut dyn FnMut(&str),
+) -> Result<(), String> {
+    let dir = match &options.mod_name {
+        Some(mod_name) => root.join(mod_name),
+        None => root.to_path_buf(),
+    };
+    let game = usagi_runtime::Game::find(&dir)
+        .ok_or_else(|| format!("{}: not a game or mod", dir.display()))?;
+    let system_ini =
+        Ini::read(&target.ini_path).map_err(|e| format!("{}: {}", target.ini_path.display(), e))?;
+    let user_ini = target
+        .ini_path
+        .file_stem()
+        .map(|stem| format!("{}User.ini", stem.to_string_lossy()))
+        .and_then(|file| Ini::read(&target.ini_path.with_file_name(file)).ok());
+    let make = usagi_compiler::Make {
+        game: &game,
+        edit_packages: &target.packages,
+        system_ini: &system_ini,
+        user_ini: user_ini.as_ref(),
+        lenient: false,
+        global_order: Vec::new(),
+        global_names: Vec::new(),
+        global_objects: Vec::new(),
+    };
+    let kind = if options.debug { "Debug" } else { "Release" };
+    for package in packages {
+        line(&format!(
+            "--------------------{} - {}--------------------",
+            package.name, kind
+        ));
+        let classes = find_ci(root, &package.name).and_then(|dir| find_ci(&dir, "Classes"));
+        let Some(classes) = classes else {
+            line(&format!("Error: {}: no Classes folder", package.name));
+            break;
+        };
+        let result = make.package(&package.name, &classes, &target.sys_dir, &mut |warning| {
+            line(&warning)
+        });
+        if let Err(message) = result {
+            line(&format!("Error: {message}"));
+            // Later packages need this one.
+            break;
+        }
+    }
+    Ok(())
 }
 
 /// Moves a file UCC wrote into `out_dir`, if there is one.

@@ -292,6 +292,7 @@ fn run(cli: Cli) -> Result<bool, String> {
                 break_lock: args.break_lock,
                 dumpint: args.dumpint,
                 ucc_dumpint: args.ucc_dumpint,
+                compiler: args.compiler,
                 debug: args.debug,
                 ignore_dependencies: args.ignore_dependencies,
                 check: !args.no_check,

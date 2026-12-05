@@ -2067,6 +2067,7 @@ dependencies = [
  "similar",
  "tempfile",
  "toml",
+ "usagi-compiler",
  "usagi-core",
  "usagi-io",
  "usagi-pkg",

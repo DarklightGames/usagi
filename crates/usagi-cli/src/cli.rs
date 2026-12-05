@@ -639,6 +639,11 @@ pub struct BuildArgs {
     #[arg(long)]
     pub ucc_dumpint: bool,
 
+    /// What compiles the packages: UCC (under Wine), or usagi's own
+    /// compiler, which is experimental.
+    #[arg(long, value_enum, default_value_t = Compiler::Ucc)]
+    pub compiler: Compiler,
+
     /// Compile debug packages, for UDebugger.
     #[arg(long)]
     pub debug: bool,
@@ -836,6 +841,17 @@ pub enum OutputFormat {
     Tsv,
     /// Nothing; only statistics and the exit code.
     Quiet,
+}
+
+/// What `usagi build` compiles packages with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
+pub enum Compiler {
+    /// `UCC.exe make`, run with Wine where needed.
+    #[default]
+    Ucc,
+    /// usagi's compiler (experimental): no Wine, but not every UnrealScript
+    /// feature is supported yet.
+    Usagi,
 }
 
 /// When `usagi build` shows live progress bars.
