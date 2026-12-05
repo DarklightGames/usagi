@@ -283,6 +283,9 @@ pub struct Builder<'a> {
     text_order: HashMap<String, usize>,
     /// The classes' order in UCC's hierarchical passes.
     dfs_order: HashMap<String, usize>,
+    /// The order UCC parses classes in (their declarations): as `dfs_order`,
+    /// except that a class's `dependson` classes are parsed before it.
+    parse_order: HashMap<String, usize>,
     /// What the exports' data does with the references it writes: counts
     /// them, or maps them to another order of the tables.
     hooks: Hooks,
@@ -300,9 +303,12 @@ pub struct Builder<'a> {
     global_names: HashMap<String, usize>,
     /// The order classes' defaults were imported in.
     defaults_order: HashMap<String, usize>,
-    global_objects: HashMap<String, usize>,
+    global_objects: Arc<HashMap<String, usize>>,
     /// Constants declared inside a function, by export: the function.
     function_of: HashMap<usize, usize>,
+    /// Constants made by the second pass (their function's code declares
+    /// them after its first command), by export.
+    late: std::collections::HashSet<usize>,
     /// The packages classes are looked for in, besides this one.
     visible: Vec<String>,
     classes: std::collections::HashSet<String>,
@@ -352,14 +358,16 @@ impl<'a> Builder<'a> {
             file_order: HashMap::new(),
             text_order: HashMap::new(),
             dfs_order: HashMap::new(),
+            parse_order: HashMap::new(),
             hooks: Arc::new(Mutex::new(None)),
             types_dirty: true,
             lenient: false,
             global_order: HashMap::new(),
             global_names: HashMap::new(),
             defaults_order: HashMap::new(),
-            global_objects: HashMap::new(),
+            global_objects: Arc::default(),
             function_of: HashMap::new(),
+            late: Default::default(),
             visible,
             classes: std::collections::HashSet::new(),
             work: Vec::new(),
@@ -408,7 +416,7 @@ impl<'a> Builder<'a> {
             map
         };
         self.global_names = index(names.into_iter().collect());
-        self.global_objects = index(objects.into_iter().collect());
+        self.global_objects = Arc::new(index(objects.into_iter().collect()));
         self
     }
 
@@ -452,6 +460,7 @@ impl<'a> Builder<'a> {
             at += 1;
         }
         self.dfs_order = self.class_dfs(sources);
+        self.parse_order = self.parse_dfs(sources);
         let mut stubs = Vec::new();
         let mut pending: Vec<&'a Source> = sources.iter().collect();
         while !pending.is_empty() {
@@ -490,7 +499,7 @@ impl<'a> Builder<'a> {
             .iter()
             .map(|(source, _)| {
                 let rank = class_name_of(source)
-                    .and_then(|n| self.dfs_order.get(&n.to_lowercase()).copied())
+                    .and_then(|n| self.parse_order.get(&n.to_lowercase()).copied())
                     .unwrap_or(usize::MAX);
                 (rank, *source)
             })
@@ -776,7 +785,7 @@ impl<'a> Builder<'a> {
             compiled: CompiledClasses::new(Arc::clone(&self.packages)),
             env,
             texts,
-            global_objects: self.global_objects.clone(),
+            global_objects: (*self.global_objects).clone(),
         });
         for (_, name, scope, object) in order {
             self.context = (3, name.to_lowercase());
@@ -827,6 +836,7 @@ impl<'a> Builder<'a> {
     /// looks up was added since.
     fn env_stale(&self) -> Env {
         Env::with_visible(Arc::clone(&self.packages), self.visible.clone())
+            .with_recency(Arc::clone(&self.global_objects))
     }
 
     /// The package as it is, if `fresh`; else as it was last written.
@@ -925,6 +935,105 @@ impl<'a> Builder<'a> {
         order
     }
 
+    /// The order `ParseScripts` first-pass compiles this package's classes
+    /// in (`Editor/Src/UnScrCom.cpp`): the depth-first walk of `class_dfs`,
+    /// except that before a class its `dependson` classes are parsed, each
+    /// with all its subclasses, and a class whose superclass isn't parsed
+    /// yet parses that first.
+    fn parse_dfs(&self, sources: &[Source]) -> HashMap<String, usize> {
+        use usagi_core::ast::{ClassModifierType, Expression};
+        let mut parent: HashMap<String, String> = HashMap::new();
+        let mut depends: HashMap<String, Vec<String>> = HashMap::new();
+        let mut children: HashMap<String, Vec<String>> = HashMap::new();
+        // Every class by the walk's order (own classes in `dfs_order`, the
+        // other packages' ahead of them are already parsed).
+        let mut by_rank: Vec<(&String, &usize)> = self.dfs_order.iter().collect();
+        by_rank.sort_by_key(|(_, r)| **r);
+        for source in sources {
+            let Some(name) = class_name_of(source).map(|n| n.to_lowercase()) else {
+                continue;
+            };
+            if let Some(p) = parent_name(source) {
+                parent.insert(name.clone(), p.to_lowercase());
+            }
+            let mut wanted = Vec::new();
+            for statement in &source.program.statements {
+                if let ProgramStatement::ClassDeclaration(c) = &statement.data {
+                    for modifier in &c.modifiers {
+                        if modifier.data.type_.data != ClassModifierType::DependsOn {
+                            continue;
+                        }
+                        for argument in modifier
+                            .data
+                            .arguments
+                            .iter()
+                            .flat_map(|a| a.data.expressions.iter())
+                        {
+                            if let Some(Expression::Identifier(n)) =
+                                argument.as_deref().map(|a| &a.data)
+                            {
+                                wanted.push(n.data.string.to_lowercase());
+                            }
+                        }
+                    }
+                }
+            }
+            depends.insert(name, wanted);
+        }
+        for (name, _) in &by_rank {
+            if let Some(p) = parent.get(*name) {
+                children.entry(p.clone()).or_default().push((*name).clone());
+            }
+        }
+        struct Walk<'w> {
+            parent: &'w HashMap<String, String>,
+            depends: &'w HashMap<String, Vec<String>>,
+            children: &'w HashMap<String, Vec<String>>,
+            order: HashMap<String, usize>,
+            started: std::collections::HashSet<String>,
+        }
+        impl Walk<'_> {
+            fn parse(&mut self, class: &str) {
+                if let Some(p) = self.parent.get(class)
+                    && self.depends.contains_key(p)
+                    && !self.order.contains_key(p)
+                {
+                    let p = p.clone();
+                    self.parse(&p);
+                    return;
+                }
+                if !self.order.contains_key(class) && self.started.insert(class.to_string()) {
+                    for dependency in self.depends.get(class).cloned().unwrap_or_default() {
+                        if self.depends.contains_key(&dependency) {
+                            self.parse(&dependency);
+                        }
+                    }
+                    let at = self.order.len();
+                    self.order.insert(class.to_string(), at);
+                }
+                for kid in self.children.get(class).cloned().unwrap_or_default() {
+                    self.parse(&kid);
+                }
+            }
+        }
+        let mut walk = Walk {
+            parent: &parent,
+            depends: &depends,
+            children: &children,
+            order: HashMap::new(),
+            started: Default::default(),
+        };
+        // The walk starts at the roots of this package's classes: the
+        // classes whose superclass is another package's, in `dfs_order`.
+        for (name, _) in &by_rank {
+            let outside = parent.get(*name).is_none_or(|p| !depends.contains_key(p));
+            if outside {
+                walk.parse(name);
+            }
+        }
+        walk.order
+    }
+
     /// The exports in the order UCC made them (and so iterates them): the
     /// classes in their files' order, then what each declares, class by
     /// class, then what the code adds, class by class.
@@ -1000,6 +1109,11 @@ impl<'a> Builder<'a> {
         let key = |i: usize| -> (u8, usize, usize, u8, usize, u8, usize) {
             let (phase, _) = self.made[i];
             let class = rank(&self.made[i]);
+            let parsed = self
+                .parse_order
+                .get(&self.made[i].1)
+                .copied()
+                .unwrap_or(class);
             match phase {
                 0 => {
                     let table = if exports[i].class == ObjectRef::Null {
@@ -1010,7 +1124,7 @@ impl<'a> Builder<'a> {
                     let at = table.get(&self.made[i].1).copied().unwrap_or(usize::MAX);
                     (0, at, i, 0, i, 0, i)
                 }
-                1 => (1, class, i, 0, i, 0, i),
+                1 => (1, parsed, i, 0, i, 0, i),
                 // What the defaults make comes after every declaration.
                 3.. => (
                     3,
@@ -1024,6 +1138,7 @@ impl<'a> Builder<'a> {
                     0,
                     i,
                 ),
+                2 if self.late.contains(&i) => (2, class, i, 0, i, 0, i),
                 2 if matches!(exports[i].outer, ObjectRef::Export(p)
                     if self.made[p].0 == 1 && is_property(p)) =>
                 {
@@ -1032,7 +1147,7 @@ impl<'a> Builder<'a> {
                     let ObjectRef::Export(p) = exports[i].outer else {
                         unreachable!()
                     };
-                    (1, class, p, 0, p, 1, i)
+                    (1, parsed, p, 0, p, 1, i)
                 }
                 _ => {
                     let (root, nested) = local_root(i);
@@ -1046,7 +1161,7 @@ impl<'a> Builder<'a> {
                     };
                     let tail = (u8::from(nested), i);
                     match last_child.get(&outer).copied().max(own) {
-                        Some(anchor) => (1, class, anchor, 1, root, tail.0, tail.1),
+                        Some(anchor) => (1, parsed, anchor, 1, root, tail.0, tail.1),
                         None => (2, class, root, 0, root, tail.0, tail.1),
                     }
                 }
@@ -1163,10 +1278,10 @@ impl<'a> Builder<'a> {
             eprintln!("SYNCAT {}", std::panic::Location::caller().line());
         }
         self.sync()?;
-        Ok(Env::with_visible(
-            Arc::clone(&self.packages),
-            self.visible.clone(),
-        ))
+        Ok(
+            Env::with_visible(Arc::clone(&self.packages), self.visible.clone())
+                .with_recency(Arc::clone(&self.global_objects)),
+        )
     }
 
     /// Makes `packages` have the package as it is.
@@ -1431,7 +1546,21 @@ impl<'a> Builder<'a> {
             }
             keys.sort();
             // The object itself, before any in a group.
-            if let Some(found) = keys.iter().min_by_key(|k| k.len()) {
+            // Of those at the same depth, the one made last: a hash chain
+            // lists it first.
+            let depth = |k: &String| k.matches('.').count();
+            let shallowest = keys.iter().map(|k| depth(k)).min().unwrap_or(0);
+            let made = |key: &String| -> Option<usize> {
+                let class = class_of(&self.packages, &package, index[key.as_str()]).1;
+                self.global_objects
+                    .get(&format!("{key}|{}", class.to_lowercase()))
+                    .copied()
+            };
+            if let Some(found) = keys
+                .iter()
+                .filter(|k| depth(k) == shallowest)
+                .max_by_key(|k| (made(k), std::cmp::Reverse(k.as_str())))
+            {
                 if package_exact(lower, found) {
                     return Ok(None);
                 }
@@ -2114,6 +2243,24 @@ impl<'a> Builder<'a> {
         };
         let mut functions: Vec<Added> = Vec::new();
         let mut works: Vec<FnWork<'a>> = Vec::new();
+        // `ignores`: a function that does nothing, for each ignored function
+        // that isn't a probe, made as the state's first statement.
+        for ignored in &declaration.ignores {
+            if crate::declare::probe_bit(&ignored.string).is_none() {
+                let stub = self.ignored_function(
+                    source,
+                    class_path,
+                    added.object,
+                    ignored.span.end,
+                    &ignored.string,
+                )?;
+                functions.insert(0, stub);
+                chain(&functions);
+                if let Some(first) = functions.first() {
+                    slot.with(|s| s.structure.children = first.object);
+                }
+            }
+        }
         for statement in &declaration.statements {
             match statement {
                 usagi_core::ast::StateStatement::FunctionDeclaration(f) => {
@@ -2170,6 +2317,156 @@ impl<'a> Builder<'a> {
             slot,
             declaration,
             functions: works,
+        })
+    }
+
+    /// The function `ignores` makes in a state to intercept a call to the
+    /// class's function `name` (`CompileDeclaration`, `NAME_Ignores`): the
+    /// same parameters, no code, and the same `FUNC_FuncOverrideMatch`
+    /// flags. `end` is where its name ends in the source.
+    fn ignored_function(
+        &mut self,
+        source: &Source,
+        class_path: &str,
+        outer: ObjectRef,
+        end: usize,
+        name: &str,
+    ) -> Result<Added> {
+        use crate::declare::{
+            FUNC_EXEC, FUNC_FINAL, FUNC_ITERATOR, FUNC_LATENT, FUNC_PRE_OPERATOR, FUNC_PROTECTED,
+            FUNC_PUBLIC, FUNC_STATIC,
+        };
+        const OVERRIDE_MATCH: u32 = FUNC_EXEC
+            | FUNC_FINAL
+            | FUNC_LATENT
+            | FUNC_PRE_OPERATOR
+            | FUNC_ITERATOR
+            | FUNC_STATIC
+            | FUNC_PUBLIC
+            | FUNC_PROTECTED;
+        let env = self.env()?;
+        let class = env.class(class_path)?;
+        let Some(original) = env
+            .packages
+            .find_functions(&class, name)
+            .and_then(|all| all.into_iter().next())
+        else {
+            bail!("'Ignores': '{name}' is not a function");
+        };
+        if original.flags & FUNC_FINAL != 0 {
+            bail!("'{name}': Cannot ignore final functions");
+        }
+        let super_ref = self.object(&env.path(&original.scope))?;
+        let friendly = self.name_ref(&original.friendly_name);
+        let function_class = self.core("Function")?;
+        let script_text = crate::import::class_text(&source.text).script_text;
+        let (line, text_pos) = crate::import::code_position(&source.text, &script_text, end);
+        let (mut added, slot) = self.add_field(
+            function_class,
+            outer,
+            &original.name,
+            OBJECT_FLAGS,
+            usagi_pkg::Function {
+                structure: Struct {
+                    field: PkgField {
+                        super_field: super_ref,
+                        next: ObjectRef::Null,
+                    },
+                    friendly_name: friendly,
+                    struct_flags: Some(0),
+                    line,
+                    text_pos,
+                    script: usagi_pkg::script::Script {
+                        size: 0,
+                        exprs: vec![Expr::Return(Box::new(Expr::Nothing)), Expr::EndOfScript],
+                    },
+                    ..Struct::default()
+                },
+                flags: original.flags & OVERRIDE_MATCH,
+                ..usagi_pkg::Function::default()
+            },
+        )?;
+        added.function = true;
+        self.editor
+            .set_super_struct(added.object, super_ref)
+            .map_err(|e| crate::CompileError(e.to_string()))?;
+        // The parameters, copied.
+        let mut children: Vec<Added> = Vec::new();
+        for parameter in &original.parameters {
+            if parameter.flags & crate::types::CPF_PARM == 0 {
+                break;
+            }
+            let (class_name, kind) = self.copied_kind(&env, &parameter.ty)?;
+            let class_ref = self.core(class_name)?;
+            let category = self.name_ref("None");
+            let (mut property, _) = self.add_field(
+                class_ref,
+                added.object,
+                &parameter.name,
+                OBJECT_FLAGS,
+                PropertyDecl {
+                    array_dim: parameter.array_dim,
+                    flags: parameter.flags,
+                    category,
+                    kind,
+                    ..PropertyDecl::default()
+                },
+            )?;
+            property.property = true;
+            children.push(property);
+        }
+        chain(&children);
+        if let Some(first) = children.first() {
+            slot.with(|f| f.structure.children = first.object);
+        }
+        self.types_dirty = true;
+        self.synced = false;
+        Ok(added)
+    }
+
+    /// The class and kind of a property made like one that's read.
+    fn copied_kind(
+        &mut self,
+        env: &Env,
+        ty: &usagi_pkg::Type,
+    ) -> Result<(&'static str, PropertyKind)> {
+        use usagi_pkg::{StructRef, Type as T};
+        Ok(match ty {
+            T::Byte(enumeration) => {
+                let enumeration = match enumeration {
+                    Some(scope) => self.object(&env.path(scope))?,
+                    None => ObjectRef::Null,
+                };
+                ("ByteProperty", PropertyKind::Byte { enumeration })
+            }
+            T::Int => ("IntProperty", PropertyKind::Int),
+            T::Bool => ("BoolProperty", PropertyKind::Bool),
+            T::Float => ("FloatProperty", PropertyKind::Float),
+            T::Name => ("NameProperty", PropertyKind::Name),
+            T::Str => ("StrProperty", PropertyKind::Str),
+            T::Pointer => ("PointerProperty", PropertyKind::Pointer),
+            T::FixedArray(inner, _) => return self.copied_kind(env, inner),
+            T::Object {
+                class,
+                meta_class: Some(meta),
+            } => {
+                let _ = class;
+                let class = self.core("Class")?;
+                let meta_class = self.object(meta)?;
+                ("ClassProperty", PropertyKind::Class { class, meta_class })
+            }
+            T::Object {
+                class: Some(class),
+                meta_class: None,
+            } => {
+                let class = self.object(class)?;
+                ("ObjectProperty", PropertyKind::Object { class })
+            }
+            T::Struct(_, Some(StructRef::Script(scope))) => {
+                let structure = self.object(&env.path(scope))?;
+                ("StructProperty", PropertyKind::Struct { structure })
+            }
+            _ => bail!("Unknown property type"),
         })
     }
 
@@ -2371,30 +2668,26 @@ impl<'a> Builder<'a> {
         let Some(body) = &work.declaration.body else {
             return Ok(());
         };
+        let mut seen_code = false;
         for statement in &body.statements {
+            if matches!(
+                statement,
+                usagi_core::ast::FunctionBodyStatement::CodeStatement(_)
+            ) {
+                seen_code = true;
+            }
             if let usagi_core::ast::FunctionBodyStatement::ConstDeclaration(c) = statement {
                 // A constant in a function belongs to the class, and is made
                 // where the function's declaration is parsed.
-                self.types_dirty = true;
-                let header = const_header(&source.text, &c.data)?;
-                let class_ref = self.core("Const")?;
-                let (added, _) = self.add_field(
-                    class_ref,
-                    class_object,
-                    &header.name,
-                    OBJECT_FLAGS & !RF_PUBLIC,
-                    Const {
-                        field: PkgField::default(),
-                        value: fstring(&header.value),
-                    },
-                )?;
-                if let (ObjectRef::Export(at), ObjectRef::Export(function)) =
-                    (added.object, work.added.object)
-                {
-                    self.function_of.insert(at, function);
+                if seen_code {
+                    continue;
                 }
-                class_fields.insert(0, added);
-                relink(class_fields, class_record);
+                self.make_const(
+                    source,
+                    c,
+                    (class_object, class_fields, class_record),
+                    Some(work.added.object),
+                )?;
                 continue;
             }
             let usagi_core::ast::FunctionBodyStatement::LocalDeclaration(local) = statement else {
@@ -2424,7 +2717,48 @@ impl<'a> Builder<'a> {
                 work.slot.with(|f| f.structure.children = first);
             }
         }
+        // What the code declares after its first command is made when the
+        // second pass compiles it.
+        for c in crate::declare::late_consts(work.declaration) {
+            let at =
+                self.make_const(source, c, (class_object, class_fields, class_record), None)?;
+            self.late.insert(at);
+        }
         Ok(())
+    }
+
+    /// A constant a function's code declares: the class's, as UCC makes it.
+    /// With `function`, it's made where that function is declared. Its export
+    /// comes back.
+    fn make_const(
+        &mut self,
+        source: &Source,
+        c: &usagi_core::ast::AstNode<usagi_core::ast::ConstDeclaration>,
+        (class_object, class_fields, class_record): (ObjectRef, &mut Vec<Added>, &Slot<Class>),
+        function: Option<ObjectRef>,
+    ) -> Result<usize> {
+        self.types_dirty = true;
+        let header = const_header(&source.text, &c.data)?;
+        let class_ref = self.core("Const")?;
+        let (added, _) = self.add_field(
+            class_ref,
+            class_object,
+            &header.name,
+            OBJECT_FLAGS & !RF_PUBLIC,
+            Const {
+                field: PkgField::default(),
+                value: fstring(&header.value),
+            },
+        )?;
+        let ObjectRef::Export(at) = added.object else {
+            unreachable!("a field is an export")
+        };
+        if let Some(ObjectRef::Export(function)) = function {
+            self.function_of.insert(at, function);
+        }
+        class_fields.insert(0, added);
+        relink(class_fields, class_record);
+        Ok(at)
     }
 
     /// A function's locals and code. The classes its code uses come back.

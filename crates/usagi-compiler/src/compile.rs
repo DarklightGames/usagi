@@ -2299,10 +2299,33 @@ impl Compiler<'_> {
                 } else {
                     packages.superclass(&own).flatten()
                 };
-                if let Some(function) =
-                    start.and_then(|start| packages.find_in_state_chain(&start, name))
+                if let Some(function) = start
+                    .as_ref()
+                    .and_then(|start| packages.find_in_state_chain(start, name))
                 {
                     return Ok(function);
+                }
+                // `super` in a state that extends another: UCC searches
+                // that state, then the class that declares it (not the
+                // superclass of this one), so it finds a function this
+                // class declares for itself.
+                if *class != self.class
+                    && !named
+                    && let Some(parent) = start
+                    && let ObjectRef::Export(outer) = parent.package.exports()[parent.export].outer
+                {
+                    let owner = Scope {
+                        package: Arc::clone(&parent.package),
+                        export: outer,
+                    };
+                    match self.env.find_field(&owner, name)? {
+                        Some(Field::Function(function)) => return Ok(function),
+                        Some(Field::Property(..)) => {
+                            bail!("'{name}' is a variable, not a function")
+                        }
+                        Some(_) => bail!("'{name}' isn't a function"),
+                        None => {}
+                    }
                 }
             }
         }

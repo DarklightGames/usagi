@@ -305,7 +305,11 @@ impl Resolve for Resolver<'_> {
             return match env.find_class_by_name(self.class, path) {
                 Ok(found) => Found::Is(ObjectPath::new("Class", env.path(&found))),
                 Err(_) if path.contains('.') => Found::Is(ObjectPath::new("Class", path)),
-                Err(_) => Found::Unknown,
+                // A class of a package UCC has loaded, found by its name.
+                Err(_) => match self.loaded_named(Some("class"), path) {
+                    Some(found) => Found::Is(ObjectPath::new("Class", found)),
+                    None => Found::Unknown,
+                },
             };
         }
         // `Package.Name` for one of this class's `Begin Object` blocks names

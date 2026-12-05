@@ -975,6 +975,29 @@ pub fn function_consts(
     out
 }
 
+/// The constants a function's code declares after the declarations that
+/// open its body (the `local`s and `const`s before its first command), in
+/// the order the code has them. UCC's first pass stops at the first command,
+/// so it makes these in the second pass, when it compiles the code.
+pub fn late_consts(
+    function: &usagi_core::ast::FunctionDeclaration,
+) -> Vec<&usagi_core::ast::AstNode<usagi_core::ast::ConstDeclaration>> {
+    use usagi_core::ast::FunctionBodyStatement;
+    let Some(body) = &function.body else {
+        return Vec::new();
+    };
+    let Some(first) = body.statements.iter().find_map(|s| match s {
+        FunctionBodyStatement::CodeStatement(c) => Some(c.span.start),
+        _ => None,
+    }) else {
+        return Vec::new();
+    };
+    let mut consts = function_consts(function);
+    consts.retain(|c| c.span.start >= first);
+    consts.sort_by_key(|c| c.span.start);
+    consts
+}
+
 pub const CLASS_ABSTRACT: u32 = 0x0000_0001;
 pub const CLASS_COMPILED: u32 = 0x0000_0002;
 pub const CLASS_CONFIG: u32 = 0x0000_0004;

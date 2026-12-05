@@ -409,12 +409,22 @@ What whole-package parity needs, from reading `UObject::SavePackage`
     packages, which are in the order they were loaded in
     (`Builder::with_global_order`: for now taken from a dump of UCC's object
     array, since its native classes and loading order aren't derived), and
-    this package's in the order they were made.
+    this package's in the order they were made. A class's `dependson`
+    classes are parsed before it, each with all its subclasses, and a class
+    whose superclass isn't parsed yet parses that first (`parse_dfs`).
+    Declarations are made in that order; the second pass (code) and the
+    defaults follow the plain walk from `Object`.
   - For each class its variables, constants, structs and enums, and
     functions, each function followed by its parameters, its return value
     and its locals (and a local array's element property right after the
     array); a constant declared in a function belongs to the class and is
-    made there. The defaults' `Begin Object` blocks come last, after every
+    made there, but only if the function's body opens with it: the first pass
+    stops at the first command, so a constant after one (or nested in a
+    block) is made by the second pass, when the class's code is compiled,
+    after every class's declarations. `ignores A, B;` in a state makes a
+    function for each name that isn't a probe: the same parameters (copied
+    property by property), `FUNC_FuncOverrideMatch` flags, no code, and
+    the position of the name. The defaults' `Begin Object` blocks come last, after every
     class's declarations, and only those reachable from the defaults are
     saved (`SavePackage` tags exports by what the objects it saves refer
     to, so a block no property names isn't an export). A value
@@ -435,6 +445,14 @@ What whole-package parity needs, from reading `UObject::SavePackage`
   the objects loaded; of the class given where there are several. A
   reference equal to the superclass's default isn't written, so the same
   object has to come out as the same path on both sides.
+- Classes' defaults are imported in `ImportPropertiesScripts`' order: from
+  `Object` down, a class waiting (with its subclasses) for another pass when
+  a class its `Begin Object` blocks make hasn't been imported yet ("...
+  deferring"). An enum named in a cast (`EReloadState(x)`) is the one
+  `FindObject` finds first by name: the one made last, by the global array.
+- In a state function `super.F()` starts at the state it extends, then the
+  class that declares that state (not the superclass), so it may call this
+  class's own `F`.
 - `Core.Class` is always imported (every class export's class is it).
 - A class's default properties (`build_defaults`, `defaults.rs`) are its
   `defaultproperties`, imported over its superclass's defaults as

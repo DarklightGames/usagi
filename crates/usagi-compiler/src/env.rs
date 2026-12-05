@@ -27,6 +27,9 @@ pub struct Env {
     /// Packages every class sees, besides those its package imports: with
     /// `FindObject( ANY_PACKAGE, ... )` UCC finds any loaded package's.
     visible: Vec<String>,
+    /// UCC's object table (`path|class`, lowercase) by position, when it's
+    /// known: the object made last is the one a search by name finds.
+    recency: Arc<HashMap<String, usize>>,
 }
 
 impl Env {
@@ -35,7 +38,14 @@ impl Env {
             packages,
             members: RwLock::new(HashMap::new()),
             visible: Vec::new(),
+            recency: Arc::default(),
         }
+    }
+
+    /// Which of same-named objects a search finds, from UCC's object table.
+    pub fn with_recency(mut self, recency: Arc<HashMap<String, usize>>) -> Env {
+        self.recency = recency;
+        self
     }
 
     /// An environment where the classes of `visible` can be named from any
@@ -487,7 +497,23 @@ impl Env {
                 .map(|(_, &export)| export)
                 .collect();
             found.sort_unstable();
-            if let Some(&export) = found.first() {
+            if self.recency.is_empty() {
+                if let Some(&export) = found.first() {
+                    return Some(Scope { package, export });
+                }
+                continue;
+            }
+            // The object made last (hash chains list it first); one UCC's
+            // table doesn't have is this package's own, so newer.
+            let made = |export: usize| -> (usize, usize) {
+                let path = package
+                    .full_path(ObjectRef::Export(export))
+                    .unwrap_or_default()
+                    .to_lowercase();
+                let at = self.recency.get(&format!("{path}|enum")).copied();
+                (at.unwrap_or(usize::MAX), export)
+            };
+            if let Some(&export) = found.iter().max_by_key(|&&e| made(e)) {
                 return Some(Scope { package, export });
             }
         }

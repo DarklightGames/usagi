@@ -26,8 +26,8 @@ pub use compile::{
 pub use declare::{
     ClassHeader, ConstHeader, FunctionHeader, ParameterHeader, ParentClass, StateHeader,
     StructHeader, VarType, VariableHeader, class_header, const_header, delegate_variable,
-    enum_tags, function_consts, function_header, inherited_flags, layout_item, net_flags,
-    package_imports, probe_bit, probe_mask, resolve_type, state_header, struct_has_flag,
+    enum_tags, function_consts, function_header, inherited_flags, late_consts, layout_item,
+    net_flags, package_imports, probe_bit, probe_mask, resolve_type, state_header, struct_has_flag,
     struct_header, struct_member_types, struct_parent, struct_size, type_has_flag,
     variable_headers, variable_types,
 };
