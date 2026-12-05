@@ -1,121 +1,91 @@
-//! The C runtime's `qsort`, which `appQsort` calls (`Core/Src/UnAnsi.cpp`) to
-//! sort a package's name, import and export tables by how often each is
-//! used. It isn't stable, so the order of equal entries is what this
-//! particular algorithm leaves: a quicksort on the median of the first,
-//! middle and last items, that sorts runs of 8 or fewer by repeatedly moving
-//! the largest to the end.
+//! `qsort`, which `appQsort` calls (`Core/Src/UnAnsi.cpp`) to sort a
+//! package's name, import and export tables by how often each is used. It
+//! isn't stable, so the order of equal entries is what this particular
+//! algorithm leaves.
+//!
+//! UCC runs under Wine, whose built-in `msvcr71` is what `Core.dll` imports
+//! `qsort` from (the game's own `MSVCR71.dll` is passed over: Wine reports it
+//! as `builtin` with `WINEDEBUG=+loaddll`). This is Wine's `qsort`
+//! (`dlls/msvcrt/misc.c`, `quick_sort` and `small_sort`): a quicksort on the
+//! median of the first, middle and last items that sorts runs of 8 or fewer
+//! by repeatedly moving the largest to the end.
 
-const CUTOFF: isize = 8;
-
-/// Sorts `items` as the Microsoft C runtime's `qsort` does with `compare`.
+/// Sorts `items` as Wine's `qsort` does with `compare`.
 pub fn qsort<T>(items: &mut [T], mut compare: impl FnMut(&T, &T) -> i32) {
-    let num = items.len() as isize;
-    if num < 2 {
+    let n = items.len();
+    if n < 2 {
         return;
     }
-    // Signed, as the pointers are: `higuy` can go below `lo`.
-    let mut cmp = |items: &[T], a: isize, b: isize| compare(&items[a as usize], &items[b as usize]);
-    let swap = |items: &mut [T], a: isize, b: isize| items.swap(a as usize, b as usize);
-    let mut stack: Vec<(isize, isize)> = Vec::new();
-    let (mut lo, mut hi) = (0isize, num - 1);
-    loop {
-        let size = hi - lo + 1;
-        if size <= CUTOFF {
-            // `__shortsort`.
-            while hi > lo {
-                let mut max = lo;
-                for p in lo + 1..=hi {
-                    if cmp(items, p, max) > 0 {
-                        max = p;
+    let mut cmp = |items: &[T], a: usize, b: usize| compare(&items[a], &items[b]);
+    let mut stack = vec![(0usize, n - 1)];
+    while let Some((beg, end)) = stack.pop() {
+        if end - beg < 8 {
+            // `small_sort`.
+            for e in (2..=end - beg + 1).rev() {
+                let mut max = beg;
+                let mut last = beg;
+                for i in 1..e {
+                    last = beg + i;
+                    if cmp(items, last, max) > 0 {
+                        max = last;
                     }
                 }
-                swap(items, max, hi);
-                hi -= 1;
-            }
-        } else {
-            let mut mid = lo + size / 2;
-            if cmp(items, lo, mid) > 0 {
-                swap(items, lo, mid);
-            }
-            if cmp(items, lo, hi) > 0 {
-                swap(items, lo, hi);
-            }
-            if cmp(items, mid, hi) > 0 {
-                swap(items, mid, hi);
-            }
-            let (mut loguy, mut higuy) = (lo, hi);
-            loop {
-                if mid > loguy {
-                    loop {
-                        loguy += 1;
-                        if !(loguy < mid && cmp(items, loguy, mid) <= 0) {
-                            break;
-                        }
-                    }
+                if last != max {
+                    items.swap(last, max);
                 }
-                if mid <= loguy {
-                    loop {
-                        loguy += 1;
-                        if !(loguy <= hi && cmp(items, loguy, mid) <= 0) {
-                            break;
-                        }
-                    }
-                }
-                loop {
-                    higuy -= 1;
-                    if !(higuy > mid && cmp(items, higuy, mid) > 0) {
-                        break;
-                    }
-                }
-                if higuy < loguy {
+            }
+            continue;
+        }
+        // `quick_sort`. `lo` and `hi` are signed: `hi` can go below `beg`.
+        let (mut lo, mut hi) = (beg as isize, end as isize);
+        let mut med = lo + (hi - lo + 1) / 2;
+        let at = |i: isize| i as usize;
+        if cmp(items, at(lo), at(med)) > 0 {
+            items.swap(at(lo), at(med));
+        }
+        if cmp(items, at(lo), at(hi)) > 0 {
+            items.swap(at(lo), at(hi));
+        }
+        if cmp(items, at(med), at(hi)) > 0 {
+            items.swap(at(med), at(hi));
+        }
+        lo += 1;
+        hi -= 1;
+        loop {
+            while lo <= hi {
+                if lo != med && cmp(items, at(lo), at(med)) > 0 {
                     break;
                 }
-                swap(items, loguy, higuy);
-                if mid == higuy {
-                    mid = loguy;
-                }
+                lo += 1;
             }
-            higuy += 1;
-            if mid < higuy {
-                loop {
-                    higuy -= 1;
-                    if !(higuy > mid && cmp(items, higuy, mid) == 0) {
-                        break;
-                    }
+            while med != hi {
+                if cmp(items, at(hi), at(med)) <= 0 {
+                    break;
                 }
+                hi -= 1;
             }
-            if mid >= higuy {
-                loop {
-                    higuy -= 1;
-                    if !(higuy > lo && cmp(items, higuy, mid) == 0) {
-                        break;
-                    }
-                }
+            if hi < lo {
+                break;
             }
-            if higuy - lo >= hi - loguy {
-                if lo < higuy {
-                    stack.push((lo, higuy));
-                }
-                if loguy < hi {
-                    lo = loguy;
-                    continue;
-                }
-            } else {
-                if loguy < hi {
-                    stack.push((loguy, hi));
-                }
-                if lo < higuy {
-                    hi = higuy;
-                    continue;
-                }
+            items.swap(at(lo), at(hi));
+            if hi == med {
+                med = lo;
             }
+            lo += 1;
+            hi -= 1;
         }
-        match stack.pop() {
-            Some((l, h)) => {
-                lo = l;
-                hi = h;
+        while hi > beg as isize {
+            if hi != med && cmp(items, at(hi), at(med)) != 0 {
+                break;
             }
-            None => return,
+            hi -= 1;
+        }
+        if hi - beg as isize >= end as isize - lo {
+            stack.push((beg, at(hi)));
+            stack.push((at(lo), end));
+        } else {
+            stack.push((at(lo), end));
+            stack.push((beg, at(hi)));
         }
     }
 }

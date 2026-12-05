@@ -203,6 +203,8 @@ pub struct Builder<'a> {
     made: Vec<(u8, String)>,
     /// The classes' order in the files.
     file_order: HashMap<String, usize>,
+    /// Where each class's `ScriptText` was made among them.
+    text_order: HashMap<String, usize>,
     /// The classes' order in UCC's hierarchical passes.
     dfs_order: HashMap<String, usize>,
     /// What the exports' data does with the references it writes: counts
@@ -257,6 +259,7 @@ impl<'a> Builder<'a> {
             context: (0, String::new()),
             made: Vec::new(),
             file_order: HashMap::new(),
+            text_order: HashMap::new(),
             dfs_order: HashMap::new(),
             hooks: Arc::new(Mutex::new(None)),
             types_dirty: true,
@@ -287,10 +290,34 @@ impl<'a> Builder<'a> {
     pub fn build(mut self, sources: &'a [Source]) -> Result<PackageEditor> {
         // The classes are all there before what they declare is, as UCC's
         // objects are, so that a class can name any other.
-        for (i, source) in sources.iter().enumerate() {
-            if let Some(name) = class_name_of(source) {
-                self.file_order.insert(name.to_lowercase(), i);
+        // UCC imports the files in order (`UClassFactoryUC::
+        // FactoryCreateText`): a class, then its superclass if that's a
+        // class of the package not made yet (a stub, which the superclass's
+        // own file then fills in where it is), then its `ScriptText`.
+        let mine: std::collections::HashSet<String> = sources
+            .iter()
+            .filter_map(class_name_of)
+            .map(|n| n.to_lowercase())
+            .collect();
+        let mut at = 0;
+        for source in sources {
+            let Some(name) = class_name_of(source) else {
+                continue;
+            };
+            let name = name.to_lowercase();
+            if !self.file_order.contains_key(&name) {
+                self.file_order.insert(name.clone(), at);
+                at += 1;
             }
+            if let Some(parent) = parent_name(source).map(|p| p.to_lowercase())
+                && mine.contains(&parent)
+                && !self.file_order.contains_key(&parent)
+            {
+                self.file_order.insert(parent, at);
+                at += 1;
+            }
+            self.text_order.insert(name, at);
+            at += 1;
         }
         self.dfs_order = self.class_dfs(sources);
         let mut stubs = Vec::new();
@@ -638,8 +665,46 @@ impl<'a> Builder<'a> {
             };
             table.get(class).copied().unwrap_or(usize::MAX)
         };
+        // A function's locals are made with its parameters, where UCC
+        // parses its declaration (the code is compiled later): they come
+        // right after the last of the function's other children.
+        let exports = self.editor.exports();
+        let mut last_child: HashMap<ObjectRef, usize> = HashMap::new();
+        for (i, export) in exports.iter().enumerate() {
+            if self.made[i].0 == 1 {
+                let at = last_child.entry(export.outer).or_insert(i);
+                *at = (*at).max(i);
+            }
+        }
+        let key = |i: usize| -> (u8, usize, usize, u8, usize) {
+            let (phase, _) = self.made[i];
+            let class = rank(&self.made[i]);
+            match phase {
+                0 => {
+                    let table = if exports[i].class == ObjectRef::Null {
+                        &self.file_order
+                    } else {
+                        &self.text_order
+                    };
+                    let at = table.get(&self.made[i].1).copied().unwrap_or(usize::MAX);
+                    (0, at, i, 0, i)
+                }
+                1 => (1, class, i, 0, i),
+                _ => {
+                    let outer = exports[i].outer;
+                    let own = match outer {
+                        ObjectRef::Export(f) => Some(f),
+                        _ => None,
+                    };
+                    match last_child.get(&outer).copied().max(own) {
+                        Some(anchor) => (1, class, anchor, 1, i),
+                        None => (2, class, i, 0, i),
+                    }
+                }
+            }
+        };
         let mut order: Vec<usize> = (0..self.made.len()).collect();
-        order.sort_by_key(|&i| (self.made[i].0, rank(&self.made[i]), i));
+        order.sort_by_key(|&i| key(i));
         order
     }
 
