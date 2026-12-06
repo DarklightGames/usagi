@@ -11,7 +11,7 @@ use crate::symbols::{
 use convert_case::{Case, Casing};
 use std::collections::HashSet;
 use std::ops::Deref;
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// Latent functions of the engine, which can only be called from state code.
 const LATENT_FUNCTIONS: &[&str] = &[
@@ -1894,7 +1894,7 @@ impl Visit for Type {
     }
 }
 
-impl Visit for Rc<AstNode<VarDeclaration>> {
+impl Visit for Arc<AstNode<VarDeclaration>> {
     fn visit(&self, visitor: &mut Visitor) {
         self.type_.visit(visitor);
         if let Type::Pod(PodType::Bool) = &self.type_ {

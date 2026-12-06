@@ -13,7 +13,7 @@ static analysis on it, building mods with UCC, and reading package files:
 | `crates/usagi-pkg` | The package reader (`usagi_pkg`). See [Packages](#packages). |
 | `crates/usagi-runtime` | Classes and objects on top of the package reader (`usagi_runtime`): layouts, values, classes' defaults worked out through their chains, values as text and from text, localization (`.int`) files as DumpInt writes them (`localization`, `dump_int`), classes read from packages (`CompiledClasses`), their metadata (`ClassInfo`) and which extends which (`ClassIndex`). See [Runtime](#runtime) and [Defaults](#defaults). |
 | `crates/usagi-io` | Exporting package data to file formats (`usagi_io`): asset models, adapters from `usagi-pkg`'s types, and writers. See [Exporting](#exporting). |
-| `crates/usagi-compiler` | `usagi_compiler`, the UnrealScript compiler, ported from UCC (`Editor/Src/UnScrCom.cpp`): so far function bodies (`compile_function`: a function's syntax tree to the `Expr`s UCC writes, against compiled packages' declarations). Not published. See [`docs/COMPILER.md`](docs/COMPILER.md#progress). |
+| `crates/usagi-compiler` | `usagi_compiler`, the UnrealScript compiler, ported from UCC (`Editor/Src/UnScrCom.cpp`): a mod's packages from source (`Make::package`, behind `usagi build --compiler=usagi`; `Builder` makes a package's classes, declarations, code and defaults, and `compile_function` a function's syntax tree to the `Expr`s UCC writes), against the game's compiled packages, and `usagi-compile`, a binary for trying it out. See [`docs/COMPILER.md`](docs/COMPILER.md#progress). |
 | `crates/usagi-tui` | `usagi-tui`, a terminal UI (ratatui) for browsing a game's packages and classes: the runtime's first client. See [The TUI](#the-tui). |
 | `crates/usagi-cli` | The `usagi` binary: `parse`, `lint` (and `lint rule`), `format` (in `src/format.rs`), `build` (in `src/build/`), `pkg` (in `src/pkg/`; `pkg obj` in `obj.rs`, `pkg defaults` in `defaults.rs`, `pkg dumpint` in `dumpint.rs`, `pkg export` in `export.rs`, `pkg import-texture` in `import_texture.rs`, `pkg new` in `new.rs`, and `pkg diff` in `diff.rs`; a game's `Paths` are found by `usagi_runtime::Game`) and configuration files. Its tests are in `tests/cli.rs` (and `tests/import_texture.rs`, which builds a game with `usagi-pkg`'s test builder). |
 
@@ -117,11 +117,11 @@ folder and the `.ini` files, and symlink the source package folders).
 
 Releases are built by `.github/workflows/release.yml` when a `v*` tag is
 pushed. It also publishes `usagi-pkg`, `usagi-runtime`, `usagi-core`,
-`usagi-io` and then `usagi-cli` to crates.io, so before tagging, set
-`version` in the root `Cargo.toml` to match the tag, and the `usagi-pkg`,
-`usagi-runtime`, `usagi-core` and `usagi-io` dependencies' `version` in the
-crates' `Cargo.toml` files (`usagi-runtime`, `usagi-core`, `usagi-io` and
-`usagi-cli`) to the same.
+`usagi-io`, `usagi-compiler` and then `usagi-cli` to crates.io, so before
+tagging, set `version` in the root `Cargo.toml` to match the tag, and the
+`usagi-pkg`, `usagi-runtime`, `usagi-core`, `usagi-io` and `usagi-compiler`
+dependencies' `version` in the crates' `Cargo.toml` files (`usagi-runtime`,
+`usagi-core`, `usagi-io`, `usagi-compiler` and `usagi-cli`) to the same.
 
 ## Don't hard-code what the packages say
 
@@ -168,10 +168,10 @@ document, update the document in the same change.
 | `src/volatile.rs` | Properties whose saved value the engine never uses (`VOLATILE_PROPERTIES`), which `pkg diff` shows only with `--all`. Add one with a row in its table, citing where in the engine's source the value is worked out. |
 | `src/packages.rs` | `Packages`: finding packages by a game's `Paths`, resolving imports, and finding properties' declarations. |
 | `src/tagged.rs` | `write_properties`: tagged properties written as the engine writes them, with names from a `Names` (see [Writing tagged properties](docs/PACKAGE_FORMAT.md#writing-tagged-properties)). |
-| `src/editor.rs` | `PackageEditor`: adds names, imports and exports to a package and writes it again, every export through its type (see [Changing a package](docs/PACKAGE_FORMAT.md#changing-a-package)). |
+| `src/editor.rs` | `PackageEditor`: adds names, imports and exports to a package and writes it again, every export through its type, or gives the package as it is so far (`snapshot`, remaking only what changed; see [Changing a package](docs/PACKAGE_FORMAT.md#changing-a-package)). |
 | `src/resave.rs` | `Package::resave`: an export's data written again as it would be at another offset, through the types that read it. Never copies data it can't read with a type (see [Writing an export's data again](docs/PACKAGE_FORMAT.md#writing-an-exports-data-again)). |
 | `src/pattern.rs` | Object references and globs (`ObjectPattern`), and finding the objects they match. |
-| `src/package.rs` | `Package`: reads a file (decompressing a `.uz2`) into memory, or maps it (`Package::map`, `unsafe`: the file mustn't change while it's mapped, and on Windows can't be replaced meanwhile; only `pkg export` uses it), keeps its exports' data, looks up names, paths, outers and references, and writes the package back (`to_bytes`; see [Writing a package](docs/PACKAGE_FORMAT.md#writing-a-package)). |
+| `src/package.rs` | `Package`: reads a file (decompressing a `.uz2`) into memory, opens it (`Package::open`: the tables now, the data when it's first needed; what `Packages` does), or maps it (`Package::map`, `unsafe`: the file mustn't change while it's mapped, and on Windows can't be replaced meanwhile; only `pkg export` uses it), keeps its exports' data, looks up names, paths, outers and references, and writes the package back (`to_bytes`; see [Writing a package](docs/PACKAGE_FORMAT.md#writing-a-package)). |
 | `src/reader.rs` | The byte cursor: integers, compact indices and strings. |
 | `src/error.rs` | `Error`. |
 | `tests/` | Integration tests (`tests/write.rs` for writing; `tests/resave.rs` for `resave`; `tests/tagged.rs` for `write_properties`; `tests/editor.rs` for `PackageEditor`; `tests/corpus.rs`, ignored, writes a real game's packages and exports back and compares them, with `USAGI_PKG_CORPUS`); `tests/common/mod.rs` writes packages (summary, tables and data) and `.uz2` files, and `tests/common/builder.rs` builds packages whose classes, properties and objects refer to each other. |

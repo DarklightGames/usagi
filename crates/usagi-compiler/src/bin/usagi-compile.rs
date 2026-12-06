@@ -1,8 +1,8 @@
 //! Compiles a mod's packages with usagi's compiler instead of UCC, for
 //! trying it out: `usagi-compile <game or mod dir> --out <dir>`.
 //!
-//! Not part of `usagi build` yet. It writes only to `--out`, never to the
-//! game's folders. Packages are compiled in the mod's `EditPackages` order,
+//! `usagi build --compiler=usagi` compiles the same way, in the game's
+//! folders; this writes only to `--out`, never to them. Packages are compiled in the mod's `EditPackages` order,
 //! those with a `Classes` folder in the game's folder; the ones before a
 //! package, and any compiled here before it, are what it can see.
 
@@ -91,16 +91,11 @@ fn run() -> Result<(), String> {
     let global_order = lines(&options.global_order)?;
     let global_names = lines(&options.global_names)?;
     let global_objects = lines(&options.global_objects)?;
-    let make = Make {
-        game: &game,
-        edit_packages: &edit_packages,
-        system_ini: &system_ini,
-        user_ini: user_ini.as_ref(),
-        lenient: options.lenient,
-        global_order,
-        global_names,
-        global_objects,
-    };
+    let mut make = Make::new(&game, &edit_packages, &system_ini, user_ini.as_ref());
+    make.lenient = options.lenient;
+    make.global_order = global_order;
+    make.global_names = global_names;
+    make.global_objects = global_objects;
     let built = |name: &str| {
         usagi_pkg::Packages::new(game.paths.clone())
             .get(name)
@@ -126,7 +121,7 @@ fn run() -> Result<(), String> {
             continue;
         };
         eprintln!("compiling {name}");
-        let file = make.package(name, &classes, &out, &mut |w| eprintln!("{w}"))?;
+        let file = make.package(name, &classes, &out, &mut |w| eprintln!("{w}"), &mut |_| {})?;
         eprintln!("wrote {}", file.display());
     }
     Ok(())

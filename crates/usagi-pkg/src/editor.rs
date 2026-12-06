@@ -9,6 +9,7 @@
 //! is made for the offset it gets. What can't be written again is refused
 //! ([`Error::Unwritable`]), never copied.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -79,6 +80,7 @@ impl Reorder {
 
 /// Makes the data of a new export, given the file offset it's saved at.
 type MakeData = Box<dyn Fn(usize) -> Result<Vec<u8>> + Send + Sync>;
+type Version = Box<dyn Fn() -> u64 + Send + Sync>;
 
 /// Where an export's data comes from.
 enum Data {
@@ -86,7 +88,44 @@ enum Data {
     Original(usize),
     /// Made when the package is written, once its offset is known.
     New(MakeData),
+    /// Made when the package is written, wherever it is, and the same as
+    /// long as its version is (see [`PackageEditor::add_versioned`]).
+    Versioned(MakeData, Version),
 }
+
+/// What [`PackageEditor::snapshot`] keeps from one call to the next: the
+/// exports' data, each where it was put the last time it changed, in
+/// chunks that don't change once a snapshot has them (each call adds one).
+#[derive(Default)]
+struct SnapshotCache {
+    chunks: Vec<crate::package::Chunk>,
+    /// How many bytes the chunks hold.
+    len: usize,
+    /// For each export, its data's version (if it has one), offset and
+    /// size.
+    at: Vec<Option<(Option<u64>, usize, usize)>>,
+}
+
+impl SnapshotCache {
+    /// `size` bytes at `at`, in the chunks or in `pending`, the chunk being
+    /// made.
+    fn get<'a>(&'a self, pending: &'a [u8], at: usize, size: usize) -> &'a [u8] {
+        if at >= self.len {
+            return &pending[at - self.len..][..size];
+        }
+        let i = self.chunks.partition_point(|(base, _)| *base <= at) - 1;
+        let (base, bytes) = &self.chunks[i];
+        &bytes[at - base..][..size]
+    }
+}
+
+/// How much of a snapshot's bytes may be data no export uses any more
+/// before it's compacted: as much as is used, and this much more.
+const SNAPSHOT_SLACK: usize = 1 << 20;
+
+/// How many chunks a snapshot's bytes may be in before they're compacted
+/// into one.
+const SNAPSHOT_CHUNKS: usize = 256;
 
 /// The package's names, added to as they're asked for, so that tagged
 /// properties can be written with names the package doesn't have yet (see
@@ -111,6 +150,31 @@ pub struct PackageEditor {
     tables: Tables,
     /// What each export's data is, in step with the export table.
     data: Vec<Data>,
+    snapshot: SnapshotCache,
+    names: NameIndex,
+}
+
+/// The name table's first index of each name, as it is and with ASCII
+/// letters folded to lower case, kept with the table.
+#[derive(Default)]
+struct NameIndex {
+    exact: HashMap<String, usize>,
+    folded: HashMap<String, usize>,
+}
+
+impl NameIndex {
+    fn of(names: &[NameEntry]) -> NameIndex {
+        let mut index = NameIndex::default();
+        for (i, entry) in names.iter().enumerate() {
+            index.add(&entry.name, i);
+        }
+        index
+    }
+
+    fn add(&mut self, name: &str, at: usize) {
+        self.exact.entry(name.to_string()).or_insert(at);
+        self.folded.entry(name.to_ascii_lowercase()).or_insert(at);
+    }
 }
 
 impl PackageEditor {
@@ -125,8 +189,10 @@ impl PackageEditor {
         PackageEditor {
             summary,
             package,
+            names: NameIndex::of(&tables.names),
             tables,
             data,
+            snapshot: SnapshotCache::default(),
         }
     }
 
@@ -266,22 +332,20 @@ impl PackageEditor {
                     name: name.to_string(),
                     flags: NEW_NAME_FLAGS,
                 });
-                self.tables.names.len() - 1
+                let at = self.tables.names.len() - 1;
+                self.names.add(name, at);
+                at
             }
         }
     }
 
     /// The index of a name the package has.
     pub fn find_name(&self, name: &str) -> Option<usize> {
-        let names = &self.tables.names;
-        names
-            .iter()
-            .position(|entry| entry.name == name)
-            .or_else(|| {
-                names
-                    .iter()
-                    .position(|entry| entry.name.eq_ignore_ascii_case(name))
-            })
+        self.names
+            .exact
+            .get(name)
+            .or_else(|| self.names.folded.get(&name.to_ascii_lowercase()))
+            .copied()
     }
 
     /// The import of the object `object_name` in `outer`, of class
@@ -356,6 +420,135 @@ impl PackageEditor {
         data: impl Fn(usize) -> Result<Vec<u8>> + Send + Sync + 'static,
     ) -> ObjectRef {
         self.push(class, outer, name, flags, Data::New(Box::new(data)))
+    }
+
+    /// Adds an export as [`add`](PackageEditor::add) does, whose data
+    /// doesn't depend on its offset and is the same as long as `version`
+    /// returns the same: [`snapshot`](PackageEditor::snapshot) makes it
+    /// again only when that changes.
+    pub fn add_versioned(
+        &mut self,
+        class: ObjectRef,
+        outer: ObjectRef,
+        name: &str,
+        flags: ObjectFlags,
+        version: impl Fn() -> u64 + Send + Sync + 'static,
+        data: impl Fn(usize) -> Result<Vec<u8>> + Send + Sync + 'static,
+    ) -> ObjectRef {
+        self.push(
+            class,
+            outer,
+            name,
+            flags,
+            Data::Versioned(Box::new(data), Box::new(version)),
+        )
+    }
+
+    /// The package as it is, to look objects up in while it's being made:
+    /// its tables, and each export's data as it is now. Unlike
+    /// [`to_bytes`](PackageEditor::to_bytes), the data is laid out in no
+    /// particular order, and the references aren't checked. Data kept from
+    /// the last call is used again: a versioned export's
+    /// ([`add_versioned`](PackageEditor::add_versioned)) when its version
+    /// is the same, any other's when it's made the same again where it was.
+    ///
+    /// # Errors
+    ///
+    /// An export's data can't be made (the error says which).
+    pub fn snapshot(&mut self, packages: &Packages) -> Result<Package> {
+        // Taken while the data is made (and lost if that fails: it's only
+        // a cache).
+        let mut cache = std::mem::take(&mut self.snapshot);
+        cache.at.resize(self.data.len(), None);
+        // Compacted when it's mostly data no export uses any more. Only
+        // versioned data can move; the rest is made again.
+        let used: usize = cache.at.iter().flatten().map(|(_, _, size)| size).sum();
+        if cache.len > 2 * used + SNAPSHOT_SLACK || cache.chunks.len() > SNAPSHOT_CHUNKS {
+            let mut bytes = Vec::with_capacity(used);
+            let mut at = std::mem::take(&mut cache.at);
+            for entry in &mut at {
+                *entry = entry.and_then(|(version, at, size)| {
+                    let version = version?;
+                    bytes.extend_from_slice(cache.get(&[], at, size));
+                    Some((Some(version), bytes.len() - size, size))
+                });
+            }
+            cache.at = at;
+            cache.len = bytes.len();
+            cache.chunks = vec![(0, Arc::new(bytes))];
+        }
+        // What's made this time, after the rest.
+        let mut pending = Vec::new();
+        let mut tables = self.tables.clone();
+        for (i, data) in self.data.iter().enumerate() {
+            let kept = cache.at[i];
+            let make = |at: usize| match data {
+                Data::Original(original) => packages
+                    .resave(&self.package, *original, at)
+                    .map(|(_, bytes)| bytes),
+                Data::New(make) | Data::Versioned(make, _) => make(at),
+            };
+            let version = match data {
+                Data::Versioned(_, version) => Some(version()),
+                _ => None,
+            };
+            let reused = match (kept, version) {
+                (Some((Some(was), at, size)), Some(now)) if was == now => Some((at, size)),
+                // Made again where it was, and the same as it was.
+                (Some((_, at, size)), None) => {
+                    let bytes = make(at).map_err(|e| self.export_error(i, e))?;
+                    (bytes == cache.get(&pending, at, size)).then_some((at, size))
+                }
+                _ => None,
+            };
+            let (at, size) = match reused {
+                Some(found) => found,
+                None => {
+                    let at = cache.len + pending.len();
+                    let bytes = make(at).map_err(|e| self.export_error(i, e))?;
+                    pending.extend_from_slice(&bytes);
+                    (at, bytes.len())
+                }
+            };
+            cache.at[i] = Some((version, at, size));
+            let export = &mut tables.exports[i];
+            export.serial_size = u32::try_from(size).expect("an export's data is under 4 GiB");
+            export.serial_offset = (size != 0).then_some(at as u32);
+        }
+        let mut summary = self.summary.clone();
+        summary.name_count = tables.names.len() as u32;
+        summary.import_count = tables.imports.len() as u32;
+        summary.export_count = tables.exports.len() as u32;
+        if !pending.is_empty() {
+            cache.chunks.push((cache.len, Arc::new(pending)));
+            cache.len = cache.chunks.last().map_or(0, |(base, b)| base + b.len());
+        }
+        let package = Package::from_parts(
+            self.package.name.clone(),
+            summary,
+            tables,
+            Arc::new(cache.chunks.clone()),
+            cache.len,
+        );
+        self.snapshot = cache;
+        Ok(package)
+    }
+
+    /// `error` making export `i`'s data, saying which export it is.
+    fn export_error(&self, i: usize, error: Error) -> Error {
+        let which = format!(
+            "export {} ({})",
+            ObjectRef::Export(i).raw(),
+            self.name_of(self.tables.exports[i].object_name)
+        );
+        match error {
+            Error::Unwritable(message) => Error::Unwritable(format!("{}: {}", which, message)),
+            Error::InvalidData { offset, reason } => Error::InvalidData {
+                offset,
+                reason: format!("{}: {}", which, reason),
+            },
+            other => other,
+        }
     }
 
     /// Sets the struct an export extends (`SuperField`, in the export table:
@@ -472,25 +665,9 @@ impl PackageEditor {
                 Data::Original(original) => packages
                     .resave(&self.package, *original, at)
                     .map(|(_, bytes)| bytes),
-                Data::New(make) => make(at),
+                Data::New(make) | Data::Versioned(make, _) => make(at),
             }
-            .map_err(|error| {
-                let which = format!(
-                    "export {} ({})",
-                    ObjectRef::Export(i).raw(),
-                    self.name_of(export.object_name)
-                );
-                match error {
-                    Error::Unwritable(message) => {
-                        Error::Unwritable(format!("{}: {}", which, message))
-                    }
-                    Error::InvalidData { offset, reason } => Error::InvalidData {
-                        offset,
-                        reason: format!("{}: {}", which, reason),
-                    },
-                    other => other,
-                }
-            })?;
+            .map_err(|error| self.export_error(i, error))?;
             export.serial_size =
                 u32::try_from(bytes.len()).expect("an export's data is under 4 GiB");
             export.serial_offset = (!bytes.is_empty()).then_some(at as u32);
@@ -561,6 +738,7 @@ impl PackageEditor {
         let object = |old: ObjectRef| order.object(old);
         let old = self.tables.clone();
         self.tables.names = names.iter().map(|&i| old.names[i].clone()).collect();
+        self.names = NameIndex::of(&self.tables.names);
         self.tables.imports = imports
             .iter()
             .map(|&i| {
@@ -594,6 +772,8 @@ impl PackageEditor {
             .iter()
             .map(|&i| data[i].take().expect("a permutation"))
             .collect();
+        // Its data's places are by the old order.
+        self.snapshot = SnapshotCache::default();
         Ok(())
     }
 

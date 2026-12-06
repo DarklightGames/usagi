@@ -306,51 +306,95 @@ pub fn replication_position(script_text: &str) -> Option<(i32, i32)> {
 /// of that line when nothing is on it, in the class's `script_text`. The
 /// offset is in UTF-16 units; the line is 1-based.
 pub fn code_position(original: &str, script_text: &str, offset: usize) -> (i32, i32) {
-    position(original, script_text, offset, false)
+    Positions::new(original, script_text).code(offset)
 }
 
 /// Like [`code_position`], for the start of a token: one at the start of a
 /// line is on that line, not at the end of the one before.
 pub fn token_position(original: &str, script_text: &str, offset: usize) -> (i32, i32) {
-    position(original, script_text, offset, true)
+    Positions::new(original, script_text).token(offset)
 }
 
-fn position(original: &str, script_text: &str, offset: usize, token: bool) -> (i32, i32) {
-    // How many characters that aren't line ends come before the offset: the
-    // script text has the same, with its own line ends (and lines too long
-    // cut in two).
-    let wanted = original[..offset.min(original.len())]
-        .chars()
-        .filter(|c| !matches!(c, '\n' | '\r'))
-        .count();
-    let rest_all: Vec<(usize, char)> = script_text
-        .chars()
-        .scan(0usize, |u, c| {
-            let at = *u;
-            *u += c.len_utf16();
-            Some((at, c))
-        })
-        .collect();
-    let mut seen = 0;
-    let mut index = 0;
-    let mut line = 0usize;
-    while index < rest_all.len() && seen < wanted {
-        match rest_all[index].1 {
-            '\n' => line += 1,
-            '\r' => {}
-            _ => seen += 1,
+/// [`code_position`] and [`token_position`] for one source and its script
+/// text, worked out once for any number of offsets.
+///
+/// A position is found by how many characters that aren't line ends come
+/// before the offset in the source: the script text has the same, with its
+/// own line ends (and lines too long cut in two).
+pub struct Positions {
+    /// Each character of the source: its byte offset, and how many
+    /// characters before it aren't line ends. Then the source's length and
+    /// their count.
+    source: Vec<(usize, usize)>,
+    /// The script text's characters, with their offsets in UTF-16 units.
+    chars: Vec<(usize, char)>,
+    /// The index in `chars` just past its `k`th character that isn't a line
+    /// end (`0` for none).
+    after: Vec<usize>,
+    /// How many line feeds come before each index in `chars` (and its end).
+    lines: Vec<usize>,
+    /// The script text's length in UTF-16 units.
+    length: usize,
+}
+
+impl Positions {
+    pub fn new(original: &str, script_text: &str) -> Positions {
+        let mut source = Vec::with_capacity(original.len() + 1);
+        let mut count = 0;
+        for (at, c) in original.char_indices() {
+            source.push((at, count));
+            if !matches!(c, '\n' | '\r') {
+                count += 1;
+            }
         }
-        index += 1;
-    }
-    while token && index < rest_all.len() && matches!(rest_all[index].1, '\r' | '\n') {
-        if rest_all[index].1 == '\n' {
-            line += 1;
+        source.push((original.len(), count));
+        let mut chars = Vec::with_capacity(script_text.len());
+        let mut after = vec![0];
+        let mut lines = vec![0];
+        let mut length = 0;
+        for c in script_text.chars() {
+            chars.push((length, c));
+            length += c.len_utf16();
+            if !matches!(c, '\n' | '\r') {
+                after.push(chars.len());
+            }
+            lines.push(lines.last().copied().unwrap_or(0) + usize::from(c == '\n'));
         }
-        index += 1;
+        Positions {
+            source,
+            chars,
+            after,
+            lines,
+            length,
+        }
     }
-    let pos = rest_all
-        .get(index)
-        .map_or(script_text.encode_utf16().count(), |(at, _)| *at);
-    let line_no = line as i32 + 1;
-    (line_no, pos as i32)
+
+    /// [`code_position`] of `offset`.
+    pub fn code(&self, offset: usize) -> (i32, i32) {
+        self.position(offset, false)
+    }
+
+    /// [`token_position`] of `offset`.
+    pub fn token(&self, offset: usize) -> (i32, i32) {
+        self.position(offset, true)
+    }
+
+    fn position(&self, offset: usize, token: bool) -> (i32, i32) {
+        let offset = offset.min(self.source.last().map_or(0, |(at, _)| *at));
+        let wanted = match self.source.binary_search_by_key(&offset, |(at, _)| *at) {
+            Ok(i) => self.source[i].1,
+            // Not at a character: the count up to the one it's in.
+            Err(i) => self.source[i.saturating_sub(1)].1,
+        };
+        let mut index = self.after.get(wanted).copied().unwrap_or(self.chars.len());
+        let mut line = self.lines[index];
+        while token && index < self.chars.len() && matches!(self.chars[index].1, '\r' | '\n') {
+            if self.chars[index].1 == '\n' {
+                line += 1;
+            }
+            index += 1;
+        }
+        let pos = self.chars.get(index).map_or(self.length, |(at, _)| *at);
+        (line as i32 + 1, pos as i32)
+    }
 }

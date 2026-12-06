@@ -480,3 +480,254 @@ fn a_super_struct_that_isnt_there_is_refused_when_written() {
         Err(Error::InvalidTable(_))
     ));
 }
+
+/// An export's data made from a number that can be changed, counting how
+/// often it's made.
+struct Counted {
+    value: Arc<std::sync::atomic::AtomicU64>,
+    made: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Counted {
+    fn new(value: u64) -> Counted {
+        Counted {
+            value: Arc::new(value.into()),
+            made: Arc::default(),
+        }
+    }
+
+    fn set(&self, value: u64) {
+        self.value.store(value, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn made(&self) -> usize {
+        self.made.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Its version: the value.
+    fn version(&self) -> impl Fn() -> u64 + Send + Sync + use<> {
+        let value = Arc::clone(&self.value);
+        move || value.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Its data: `size` bytes of the value.
+    fn data(
+        &self,
+        size: usize,
+    ) -> impl Fn(usize) -> usagi_pkg::Result<Vec<u8>> + Send + Sync + use<> {
+        let (value, made) = (Arc::clone(&self.value), Arc::clone(&self.made));
+        move |_| {
+            made.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(vec![
+                value.load(std::sync::atomic::Ordering::SeqCst) as u8;
+                size
+            ])
+        }
+    }
+}
+
+#[test]
+fn a_snapshot_is_the_package_as_it_is_made_again_only_where_it_changed() {
+    let package = package();
+    let mut editor = PackageEditor::new(package.clone());
+    let packages = packages();
+    let class = ObjectRef::Import(1);
+    let versioned = Counted::new(1);
+    editor.add_versioned(
+        class,
+        ObjectRef::Null,
+        "Versioned",
+        FLAGS,
+        versioned.version(),
+        versioned.data(3),
+    );
+    let plain = Counted::new(7);
+    editor.add(class, ObjectRef::Null, "Plain", FLAGS, plain.data(2));
+    editor.add_empty(class, ObjectRef::Null, "Empty", FLAGS);
+
+    let first = editor.snapshot(&packages).unwrap();
+    assert_eq!(first.name, "MyPkg");
+    assert_eq!(first.exports().len(), 4);
+    // Data is made for where the snapshot puts it, not the file.
+    let at = first.exports()[0].serial_offset.unwrap() as usize;
+    assert_eq!(first.export_data(0), texture_data(at));
+    assert_eq!(mips(&first, 0), mips(&package, 0));
+    assert_eq!(first.export_data(1), [1, 1, 1]);
+    assert_eq!(first.export_data(2), [7, 7]);
+    assert_eq!(first.export_data(3), [] as [u8; 0]);
+    assert_eq!(first.summary.export_count, 4);
+    assert_eq!(first.summary.name_count as usize, first.names().len());
+    assert_eq!(first.size, 3 + 2 + package.export_data(0).len());
+    assert!(format!("{first:?}").contains("bytes>"));
+    assert_eq!(versioned.made(), 1);
+
+    // Nothing changed: the versioned export isn't made again, the others
+    // are and are the same, so they stay where they were.
+    let second = editor.snapshot(&packages).unwrap();
+    assert_eq!(versioned.made(), 1);
+    assert_eq!(plain.made(), 2);
+    assert_eq!(second, first);
+
+    // What changed is made again, and put after the rest.
+    versioned.set(2);
+    plain.set(9);
+    let third = editor.snapshot(&packages).unwrap();
+    assert_eq!(versioned.made(), 2);
+    assert_eq!(third.export_data(1), [2, 2, 2]);
+    assert_eq!(third.export_data(2), [9, 9]);
+    assert_eq!(third.export_data(0), first.export_data(0));
+    assert_ne!(third, first);
+    // The earlier snapshot keeps what it had.
+    assert_eq!(first.export_data(1), [1, 1, 1]);
+    // Writing the package isn't changed by any of it.
+    let written = Package::from_bytes(&editor.to_bytes(&packages).unwrap()).unwrap();
+    assert_eq!(written.export_data(1), [2, 2, 2]);
+    assert_eq!(written.export_data(2), [9, 9]);
+}
+
+#[test]
+fn a_snapshot_is_compacted_when_its_data_is_mostly_old() {
+    let mut editor = PackageEditor::new(package());
+    let packages = packages();
+    let class = ObjectRef::Import(1);
+    // Big data that changes: the old copies pile up until they're more than
+    // twice what's used and a megabyte.
+    let big = Counted::new(0);
+    editor.add_versioned(
+        class,
+        ObjectRef::Null,
+        "Big",
+        FLAGS,
+        big.version(),
+        big.data(400_000),
+    );
+    let plain = Counted::new(5);
+    editor.add(class, ObjectRef::Null, "Plain", FLAGS, plain.data(2));
+    for value in 1..=8 {
+        big.set(value);
+        let snapshot = editor.snapshot(&packages).unwrap();
+        assert!(snapshot.export_data(1).iter().all(|&b| b == value as u8));
+        assert_eq!(snapshot.export_data(1).len(), 400_000);
+        assert_eq!(snapshot.export_data(2), [5, 5]);
+        assert!(snapshot.size < 6 * 400_000, "{}", snapshot.size);
+    }
+    // Small changes, each in a chunk of its own, until there are too many.
+    let small = Counted::new(0);
+    editor.add_versioned(
+        class,
+        ObjectRef::Null,
+        "Small",
+        FLAGS,
+        small.version(),
+        small.data(1),
+    );
+    for value in 0..300 {
+        small.set(value);
+        let snapshot = editor.snapshot(&packages).unwrap();
+        assert_eq!(snapshot.export_data(3), [value as u8]);
+        assert_eq!(snapshot.export_data(2), [5, 5]);
+        assert_eq!(snapshot.export_data(1).len(), 400_000);
+    }
+}
+
+#[test]
+fn a_snapshot_says_which_export_it_cant_make() {
+    let mut editor = PackageEditor::new(package());
+    let packages = packages();
+    let fail = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let failing = Arc::clone(&fail);
+    editor.add(
+        ObjectRef::Import(1),
+        ObjectRef::Null,
+        "Fickle",
+        FLAGS,
+        move |_| {
+            if failing.load(std::sync::atomic::Ordering::SeqCst) {
+                Err(Error::Unwritable("not now".into()))
+            } else {
+                Ok(vec![1])
+            }
+        },
+    );
+    editor.snapshot(&packages).unwrap();
+    // Made again where it was.
+    fail.store(true, std::sync::atomic::Ordering::SeqCst);
+    let Err(Error::Unwritable(message)) = editor.snapshot(&packages) else {
+        panic!("it can't be made");
+    };
+    assert!(
+        message.contains("Fickle") && message.contains("not now"),
+        "{message}"
+    );
+    // And the first time.
+    let mut editor = PackageEditor::new(package());
+    editor.add(
+        ObjectRef::Import(1),
+        ObjectRef::Null,
+        "Broken",
+        FLAGS,
+        |_| {
+            Err(Error::InvalidData {
+                offset: 3,
+                reason: "bad".into(),
+            })
+        },
+    );
+    let Err(Error::InvalidData { offset, reason }) = editor.snapshot(&packages) else {
+        panic!("it can't be made");
+    };
+    assert_eq!(offset, 3);
+    assert!(reason.contains("Broken"), "{reason}");
+}
+
+#[test]
+fn reordering_the_tables_keeps_names_and_snapshots_right() {
+    let mut editor = PackageEditor::create("Ordered", 0x9E2A83C1, 128, 29).unwrap();
+    let packages = packages();
+    let core = editor
+        .import("Core", "Package", ObjectRef::Null, "Core")
+        .unwrap();
+    let class = editor.import("Core", "Class", core, "Thing").unwrap();
+    let a = Counted::new(1);
+    let b = Counted::new(2);
+    editor.add_versioned(class, ObjectRef::Null, "A", FLAGS, a.version(), a.data(1));
+    editor.add_versioned(class, ObjectRef::Null, "B", FLAGS, b.version(), b.data(1));
+    editor.snapshot(&packages).unwrap();
+    let names = editor.names().len();
+    let order: Vec<usize> = (0..names).rev().collect();
+    let reorder = usagi_pkg::Reorder::new(order, vec![1, 0], vec![1, 0]);
+    assert_eq!(reorder.object(ObjectRef::Null), ObjectRef::Null);
+    assert_eq!(reorder.object(ObjectRef::Import(0)), ObjectRef::Import(1));
+    assert_eq!(reorder.object(ObjectRef::Export(1)), ObjectRef::Export(0));
+    editor.reorder(&reorder).unwrap();
+    // Names are found where they are now.
+    let b_name = editor.find_name("b").unwrap();
+    assert_eq!(editor.names()[b_name].name, "B");
+    assert_eq!(editor.exports()[0].object_name, b_name);
+    // The snapshot's data follows the exports.
+    let snapshot = editor.snapshot(&packages).unwrap();
+    assert_eq!(snapshot.export_data(0), [2]);
+    assert_eq!(snapshot.export_data(1), [1]);
+
+    // Orders that aren't permutations, and data that can't move.
+    let wrong = usagi_pkg::Reorder::new((0..names).collect(), vec![0, 0], vec![0, 5]);
+    assert!(matches!(editor.reorder(&wrong), Err(Error::Unwritable(_))));
+    let mut original = PackageEditor::new(package());
+    let same = usagi_pkg::Reorder::new(
+        (0..original.names().len()).collect(),
+        (0..original.imports().len()).collect(),
+        vec![0],
+    );
+    assert!(matches!(original.reorder(&same), Err(Error::Unwritable(_))));
+}
+
+#[test]
+fn names_are_found_as_they_are_first_then_in_any_case() {
+    let mut editor = PackageEditor::create("Named", 0x9E2A83C1, 128, 29).unwrap();
+    let lower = editor.name("thing");
+    // A name in another case is the same name.
+    assert_eq!(editor.name("THING"), lower);
+    assert_eq!(editor.find_name("Thing"), Some(lower));
+    assert_eq!(editor.find_name("thing"), Some(lower));
+    assert_eq!(editor.find_name("other"), None);
+}

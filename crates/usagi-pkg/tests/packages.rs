@@ -528,6 +528,12 @@ fn finding_packages() {
     // One added takes the place of one of the same name.
     let added = packages.add(Package::read(&dir.path().join("Base.u")).unwrap());
     assert!(Arc::ptr_eq(&added, &packages.get("Base").unwrap()));
+    // The packages read or added, in the order they were first; those that
+    // couldn't be read aren't.
+    let mut other = Package::read(&dir.path().join("Base.u")).unwrap();
+    other.name = "Other".into();
+    packages.add(other);
+    assert_eq!(packages.load_order(), ["base", "other"]);
 }
 
 #[test]
@@ -1072,4 +1078,114 @@ fn errors_in_values_read_by_their_declarations() {
         error(|b| b.simple("Ints", ARRAY, &[0x81])),
         "invalid data at offset 3: an array has -1 elements"
     );
+}
+
+#[test]
+fn opening_a_package_reads_its_data_when_its_first_needed() {
+    let dir = TempDir::new().unwrap();
+    let mut b = Builder::new();
+    // Enough names that the name table doesn't fit in what's read first.
+    for i in 0..400 {
+        b.name(&format!("AQuiteLongNameForTheNameTable{i:04}"));
+    }
+    let package = b.package("Core");
+    let class = b.import("Core", "Class", package, "Object");
+    let thing = b.export(class, 0, "Thing");
+    b.set_data(thing, vec![1, 2, 3, 4]);
+    let path = dir.path().join("Opened.u");
+    b.write(dir.path(), "Opened.u");
+
+    let read = Package::read(&path).unwrap();
+    let opened = Package::open(&path).unwrap();
+    assert_eq!(opened.name, "Opened");
+    assert_eq!(opened.names(), read.names());
+    assert_eq!(opened.exports(), read.exports());
+    assert_eq!(opened.export_data(0), [1, 2, 3, 4]);
+    assert_eq!(opened, read);
+    assert!(format!("{opened:?}").contains("bytes>"));
+    // SAFETY: nothing changes the file while it's mapped.
+    let mapped = unsafe { Package::map(&path) }.unwrap();
+    assert_eq!(mapped.export_data(0), [1, 2, 3, 4]);
+
+    // A .uz2 file is read whole.
+    let uz2 = dir.path().join("Opened.u.uz2");
+    std::fs::write(&uz2, usagi_pkg::uz2::compress(&b.bytes())).unwrap();
+    let compressed = Package::open(&uz2).unwrap();
+    assert!(compressed.compressed_size.is_some());
+    assert_eq!(compressed.export_data(0), [1, 2, 3, 4]);
+
+    // Files whose tables can't be read on their own are read whole, and
+    // fail as reading them does.
+    let broken = |file: &str, bytes: Vec<u8>| {
+        let path = dir.path().join(file);
+        std::fs::write(&path, bytes).unwrap();
+        let error = Package::open(&path).unwrap_err();
+        assert!(!matches!(error, usagi_pkg::Error::Io(_)), "{error:?}");
+    };
+    broken("NotAPackage.u", b"not a package".to_vec());
+    let summary = |names| {
+        common::SummaryBytes {
+            names,
+            ..common::SummaryBytes::default()
+        }
+        .bytes()
+    };
+    // Names past the end of the file, and names that never end.
+    broken("NamesPastTheEnd.u", summary((1, 1_000_000)));
+    broken("EndlessNames.u", summary((1000, 0)));
+    assert!(matches!(
+        Package::open(&dir.path().join("Missing.u")),
+        Err(usagi_pkg::Error::Io(_))
+    ));
+
+    // A file that changes after its tables are read can't be read from.
+    let changed = Package::open(&path).unwrap();
+    std::fs::write(&path, b"something else").unwrap();
+    let panic = std::panic::catch_unwind(|| changed.export_data(0).to_vec()).unwrap_err();
+    let message = panic.downcast_ref::<String>().unwrap();
+    assert!(message.contains("changed or went away"), "{message}");
+}
+
+#[test]
+fn classes_are_found_in_packages_that_are_being_added_to() {
+    let packages = Packages::new(Vec::new());
+    let made = |classes: &[&str]| {
+        let mut b = Builder::new();
+        for class in classes {
+            b.class(class, 0, 0, Vec::new());
+        }
+        let mut package = Package::from_bytes(&b.bytes()).unwrap();
+        package.name = "Made".into();
+        package
+    };
+    let index = |packages: &Packages, class: &str| {
+        packages
+            .class_scope(&format!("Made.{class}"))
+            .map(|scope| scope.export)
+    };
+    packages.add(made(&["A", "Dup", "Dup"]));
+    // The first of a name.
+    assert_eq!(index(&packages, "dup"), Some(1));
+    assert_eq!(index(&packages, "B"), None);
+    // Added to: the classes it had are where they were, and the new ones
+    // are found.
+    packages.add(made(&["A", "Dup", "Dup", "B"]));
+    assert_eq!(index(&packages, "B"), Some(3));
+    assert_eq!(index(&packages, "A"), Some(0));
+    // Nothing new, then another of a name it has: still the first.
+    packages.add(made(&["A", "Dup", "Dup", "B"]));
+    assert_eq!(index(&packages, "B"), Some(3));
+    packages.add(made(&["A", "Dup", "Dup", "B", "A"]));
+    assert_eq!(index(&packages, "A"), Some(0));
+    // Moved, or fewer: found again.
+    packages.add(made(&["B", "A"]));
+    assert_eq!(index(&packages, "A"), Some(1));
+    assert_eq!(index(&packages, "Dup"), None);
+    packages.add(made(&["Z"]));
+    assert_eq!(index(&packages, "Z"), Some(0));
+    assert_eq!(index(&packages, "B"), None);
+    // A package with another class where one was.
+    packages.add(made(&["Y"]));
+    assert_eq!(index(&packages, "Y"), Some(0));
+    assert_eq!(index(&packages, "Z"), None);
 }

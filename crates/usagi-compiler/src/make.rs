@@ -30,12 +30,61 @@ pub struct Make<'a> {
     pub global_order: Vec<String>,
     pub global_names: Vec<String>,
     pub global_objects: Vec<String>,
+    /// The packages read so far, kept for the next package to compile, as
+    /// UCC keeps them loaded from one package to the next; with the folder
+    /// the compiled packages are written to, which comes first on its
+    /// paths.
+    loaded: std::sync::Mutex<Option<(PathBuf, Arc<usagi_pkg::Packages>)>>,
 }
 
-impl Make<'_> {
+impl<'a> Make<'a> {
+    /// Compiling the packages of `edit_packages` for `game`, with the
+    /// `.ini` files UCC reads.
+    pub fn new(
+        game: &'a Game,
+        edit_packages: &'a [String],
+        system_ini: &'a Ini,
+        user_ini: Option<&'a Ini>,
+    ) -> Self {
+        Make {
+            game,
+            edit_packages,
+            system_ini,
+            user_ini,
+            lenient: false,
+            global_order: Vec::new(),
+            global_names: Vec::new(),
+            global_objects: Vec::new(),
+            loaded: std::sync::Mutex::default(),
+        }
+    }
+
+    /// The packages, read from the game's paths with `out` first, shared
+    /// by every package compiled into `out`.
+    fn packages(&self, out: &Path) -> Arc<usagi_pkg::Packages> {
+        let mut loaded = self.loaded.lock().expect("the packages");
+        if let Some((dir, packages)) = &*loaded
+            && dir == out
+        {
+            return Arc::clone(packages);
+        }
+        let mut paths = self.game.paths.clone();
+        paths.insert(
+            0,
+            usagi_pkg::SearchPath {
+                dir: out.to_path_buf(),
+                extension: ".u".into(),
+            },
+        );
+        let packages = Arc::new(usagi_pkg::Packages::new(paths));
+        *loaded = Some((out.to_path_buf(), Arc::clone(&packages)));
+        packages
+    }
+
     /// Compiles package `name`, whose sources are in `classes`, and writes
     /// `<out>/<name>.u`, which later packages find first. `warn` gets what
-    /// the sources do that is ignored. Returns the file.
+    /// the sources do that is ignored, and `progress` the lines UCC prints
+    /// for each class (`Builder::with_progress`). Returns the file.
     ///
     /// # Errors
     ///
@@ -47,6 +96,7 @@ impl Make<'_> {
         classes: &Path,
         out: &Path,
         warn: &mut dyn FnMut(String),
+        progress: &mut dyn FnMut(&str),
     ) -> Result<PathBuf, String> {
         let index = self
             .edit_packages
@@ -56,19 +106,36 @@ impl Make<'_> {
         let mut files = Vec::new();
         source_files(classes, &mut files);
         let precedences = usagi_core::Precedences::stock();
+        // Each file read and parsed on its own, all at once; what they say
+        // is said in their order.
+        use rayon::prelude::*;
+        let parsed: Vec<(Vec<String>, Result<Source, String>)> = files
+            .par_iter()
+            .map(|file| {
+                let mut warnings = Vec::new();
+                let source = (|| {
+                    let bytes =
+                        std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
+                    let text = decode(&bytes);
+                    check_execs(file, &text, &mut |w| warnings.push(w))?;
+                    let program = usagi_core::parse_program_with_precedences(
+                        &text,
+                        &Default::default(),
+                        &precedences,
+                    )
+                    .map_err(|e| format!("{}: {e:?}", file.display()))?
+                    .program;
+                    Ok(Source { text, program })
+                })();
+                (warnings, source)
+            })
+            .collect();
         let mut sources = Vec::new();
-        for file in &files {
-            let bytes = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
-            let text = decode(&bytes);
-            check_execs(file, &text, warn)?;
-            let program = usagi_core::parse_program_with_precedences(
-                &text,
-                &Default::default(),
-                &precedences,
-            )
-            .map_err(|e| format!("{}: {e:?}", file.display()))?
-            .program;
-            sources.push(Source { text, program });
+        for (warnings, source) in parsed {
+            for warning in warnings {
+                warn(warning);
+            }
+            sources.push(source?);
         }
         let visible: Vec<String> = self.edit_packages[..index].to_vec();
         let config_packages: Vec<String> = visible
@@ -77,15 +144,7 @@ impl Make<'_> {
             .cloned()
             .collect();
         // Compiled packages go first on the search path, so later ones see them.
-        let mut paths = self.game.paths.clone();
-        paths.insert(
-            0,
-            usagi_pkg::SearchPath {
-                dir: out.to_path_buf(),
-                extension: ".u".into(),
-            },
-        );
-        let packages = Arc::new(usagi_pkg::Packages::new(paths));
+        let packages = self.packages(out);
         let mut builder = Builder::new(Arc::clone(&packages), name, visible)
             .map_err(|e| format!("{name}: {e}"))?
             .with_global_order(self.global_order.clone())
@@ -94,7 +153,8 @@ impl Make<'_> {
                 Some(self.system_ini.clone()),
                 self.user_ini.cloned(),
                 config_packages,
-            );
+            )
+            .with_progress(progress);
         if self.lenient {
             builder = builder.lenient();
         }
@@ -105,7 +165,13 @@ impl Make<'_> {
             .to_bytes(&packages)
             .map_err(|e| format!("{name}: {e}"))?;
         let file = out.join(format!("{name}.u"));
-        std::fs::write(&file, bytes).map_err(|e| format!("{}: {e}", file.display()))?;
+        std::fs::write(&file, &bytes).map_err(|e| format!("{}: {e}", file.display()))?;
+        // The later packages see it as it was written, as they would read
+        // it from the file.
+        let mut written =
+            usagi_pkg::Package::from_bytes(&bytes).map_err(|e| format!("{name}: {e}"))?;
+        written.name = name.to_string();
+        packages.add(written);
         Ok(file)
     }
 }

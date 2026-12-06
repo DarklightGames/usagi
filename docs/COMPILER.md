@@ -129,8 +129,39 @@ directives are ignored with a warning (packages are found without them);
 any other `#exec` is an error. `--global-order`, `--global-names` and
 `--global-objects` take dumps of UCC's tables (see above); without them the
 tables' order differs from UCC's, though the exports' content is the same.
-It isn't part of `usagi build`: `usagi-cli` can't depend on this crate
-until it is published.
+`usagi build --compiler=usagi` compiles with the same code (`Make::package`),
+in the game's folders, in place of UCC; see [CLI.md](CLI.md).
+
+### Speed
+
+A `Make` (`Make::new`) reads the game's packages once and shares them among the
+packages it compiles. A package it has written takes the place of the one on
+the game's paths. `Packages` opens a package's tables alone, and reads its data
+only when that's needed (`Package::open`). A package's source files are read and
+parsed in parallel (rayon), and their warnings and errors are reported in file
+order. The rest of a package is made in one thread, as UCC makes it, since each
+class can see the ones made before it.
+
+What made the compiler slow was making the package being built visible to lookups
+after each step. That's `PackageEditor::snapshot`: it remakes only the exports
+whose data changed, by the version the builder gives each one. A version is a
+count of the changes to its record, plus an epoch that changes when the defaults
+or hooks do, since those change what an export writes. The builder also
+remembers what it has worked out:
+- each class's text, script CRC and token positions;
+- the objects found in other packages;
+- each package's members and visible packages (`EnvCache`, shared by every
+  `Env` of a build);
+- each package's classes by name (`Packages::class_scope`), kept for the next
+  version of a package that's only been added to.
+
+On Red Orchestra with Darkest Hour, `usagi-compile` makes the 17 packages it
+can in 7.5 s, from 45 s. Each is byte-identical to before, apart from its
+GUID.
+
+`Make::package` reports UCC's progress lines as it goes (`Parsing <class>`,
+`Compiling <class>`, `Importing Defaults for <class>`), which `usagi build`
+shows as it shows UCC's.
 
 ## Testing
 
@@ -206,8 +237,9 @@ recompiled only as far as its script.
 
 ## Progress
 
-`crates/usagi-compiler` compiles function bodies (step 4 of the order
-above): `compile_function(env, linker, class, function, declaration)` turns
+`crates/usagi-compiler` compiles a mod's packages, and `usagi build
+--compiler=usagi` uses it in place of UCC (the first half of step 6 of the
+order above). Function bodies came first: `compile_function(env, linker, class, function, declaration)` turns
 a function's syntax tree into the `Expr`s UCC writes for it, ending with
 `EX_EndOfScript`. It follows `CompileExpr`, `CompileFieldExpr` and
 `CompileCommand`; each expression is the list of tokens UCC would write
@@ -457,7 +489,12 @@ What whole-package parity needs, from reading `UObject::SavePackage`
 - A default property's object is found as UCC finds it: `Pkg.Name` by its
   name within the package, whether it's in a group or not (of several of one
   name, the one made last: the global array's order); a bare name among all
-  the objects loaded; of the class given where there are several. A
+  the objects loaded; of the class given where there are several. Without a
+  dump of UCC's object array, the objects loaded are those of the packages
+  read so far, the newest package first (`Packages::load_order`): a package
+  a value or the code names as `Package.Name` is loaded, as UCC loads it, so
+  a later bare name finds its objects (`Class'ATCannonDestroyedEmitter'`
+  after `Class'AHZ_ROVehicles.ATCannonDestroyedEmitter'`). A
   reference equal to the superclass's default isn't written, so the same
   object has to come out as the same path on both sides.
 - Classes' defaults are imported in `ImportPropertiesScripts`' order: from
@@ -484,9 +521,8 @@ What whole-package parity needs, from reading `UObject::SavePackage`
   `Rotator` and `Color` are written whole, each member and element, since
   `UStructProperty::SerializeItem` gives them no defaults to leave any out.
   Not yet built: subobjects of compiled superclasses named by a bare name,
-  subobjects whose class is `CLASS_Localized` (`RF_PerObjectLocalized`), and
-  objects the package makes with `#exec` (a class whose defaults name one is
-  left out, as a lenient build says).
+  and objects the package makes with `#exec` (a class whose defaults name
+  one is left out, as a lenient build says).
 - `ignores` stubs take the net flags of the function they ignore (as the
   second pass visits them, so the order of the class's children matters), and
   a function of this package only passes its own flags on once the second
@@ -509,7 +545,7 @@ What whole-package parity needs, from reading `UObject::SavePackage`
 - A name's spelling is the first the engine saw, so names have to be taken
   from the base packages first.
 
-Not yet: `EX_DebugInfo` and line numbers, a state's own
-variables as locals of its code, class and struct layouts, replication, full
-package emission, and the rest of what the [wishlist](WISHLIST.md) and the
-stages after function bodies hold.
+Not yet: the tables' order without dumps of UCC's global tables (deriving
+the native classes and names, and the order packages were loaded in),
+`#exec` imports, `EX_DebugInfo` and line numbers (`usagi build --debug`),
+making `--compiler=usagi` the default, and the extended syntax.

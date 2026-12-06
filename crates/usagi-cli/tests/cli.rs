@@ -6297,5 +6297,8 @@ fn build_compiler_must_be_ucc_or_usagi() {
         .unwrap();
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("ucc") && stderr.contains("usagi"), "{stderr}");
+    assert!(
+        stderr.contains("ucc") && stderr.contains("usagi"),
+        "{stderr}"
+    );
 }

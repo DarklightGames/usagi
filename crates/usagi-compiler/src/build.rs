@@ -17,8 +17,8 @@ use usagi_core::ast::{Program, ProgramStatement, Type};
 use usagi_pkg::archive::{FString, NameRef, SaveHooks, Saver, Serialize};
 use usagi_pkg::script::Expr;
 use usagi_pkg::{
-    Class, Const, Enum, Field as PkgField, Guid, ObjectFlags, ObjectRef, Package, PackageEditor,
-    Packages, PropertyDecl, PropertyKind, Reorder, Scope, State, Struct, TextBuffer,
+    Class, Const, Enum, Field as PkgField, Guid, ObjectFlags, ObjectRef, PackageEditor, Packages,
+    PropertyDecl, PropertyKind, Reorder, Scope, State, Struct, TextBuffer,
 };
 
 use crate::declare::{
@@ -60,8 +60,9 @@ pub struct Source {
 }
 
 /// A record that's written when the package is, and can be changed until
-/// then.
-struct Slot<T>(Arc<Mutex<T>>);
+/// then. Its generation counts the times it may have been changed, so that
+/// what was written from it can be kept until it is.
+struct Slot<T>(Arc<Mutex<(T, u64)>>);
 
 impl<T> Clone for Slot<T> {
     fn clone(&self) -> Self {
@@ -70,8 +71,20 @@ impl<T> Clone for Slot<T> {
 }
 
 impl<T> Slot<T> {
+    fn new(record: T) -> Self {
+        Slot(Arc::new(Mutex::new((record, 0))))
+    }
+
     fn with<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
-        f(&mut self.0.lock().expect("lock"))
+        let mut guard = self.0.lock().expect("lock");
+        guard.1 += 1;
+        f(&mut guard.0)
+    }
+
+    /// The record, unchanged, with its generation.
+    fn read<R>(&self, f: impl FnOnce(&T, u64) -> R) -> R {
+        let guard = self.0.lock().expect("lock");
+        f(&guard.0, guard.1)
     }
 }
 
@@ -297,6 +310,28 @@ pub struct Builder<'a> {
     hooks: Hooks,
     /// Whether something a type can name was added since the last write.
     types_dirty: bool,
+    /// Compiled code not yet in its function's or state's record. Nothing
+    /// looks code up, so it's put in only once every class is compiled
+    /// (`place_code`): otherwise every `sync` would write all the code so
+    /// far again, which grows with the square of the package.
+    code: Vec<Box<dyn FnOnce() + Send>>,
+    /// Each source's imported text (`import::class_text`), by the address
+    /// of its text, and classes' script text checksums by lower case path:
+    /// neither changes while the package is built.
+    class_texts: Mutex<HashMap<usize, Arc<crate::import::ClassText>>>,
+    /// Where UCC says code starts in each source, by the address of its
+    /// text (`import::Positions`).
+    positions: Mutex<HashMap<usize, Arc<crate::import::Positions>>>,
+    script_crcs: Mutex<HashMap<String, u32>>,
+    /// What `find_anywhere` found in other packages, which don't change.
+    found_anywhere: HashMap<String, Option<String>>,
+    /// Bumped when what every export's data depends on changes (the
+    /// defaults, the hooks), so that the editor's snapshot makes it again.
+    epoch: Arc<std::sync::atomic::AtomicU64>,
+    /// What every `Env` of the build works out about the packages.
+    env_cache: Arc<crate::env::EnvCache>,
+    /// Gets UCC's progress lines (see `with_progress`).
+    progress: Option<Box<dyn FnMut(&str) + 'a>>,
     /// Whether a class that can't be built is left out (and said so on
     /// stderr), not an error: for sources that aren't what the packages
     /// were compiled from.
@@ -341,6 +376,8 @@ pub struct Builder<'a> {
     /// The paths of the objects of other packages, by package: lowercase
     /// path to the export's index.
     others: HashMap<String, Arc<HashMap<String, usize>>>,
+    /// The paths in each of `others`, by the last name in them.
+    others_by_name: HashMap<String, Arc<HashMap<String, Vec<String>>>>,
     /// The class of the object being looked for, which tells apart objects
     /// of one name (a mesh and its animation).
     class_hint: Option<String>,
@@ -380,6 +417,14 @@ impl<'a> Builder<'a> {
             parse_order: HashMap::new(),
             hooks: Arc::new(Mutex::new(None)),
             types_dirty: true,
+            code: Vec::new(),
+            class_texts: Mutex::default(),
+            positions: Mutex::default(),
+            script_crcs: Mutex::default(),
+            found_anywhere: HashMap::new(),
+            progress: None,
+            env_cache: Arc::default(),
+            epoch: Arc::default(),
             lenient: false,
             global_order: HashMap::new(),
             global_names: HashMap::new(),
@@ -399,6 +444,7 @@ impl<'a> Builder<'a> {
             sources: HashMap::new(),
             todo: HashMap::new(),
             others: HashMap::new(),
+            others_by_name: HashMap::new(),
             class_hint: None,
             by_path: HashMap::new(),
             default_slots: HashMap::new(),
@@ -465,6 +511,26 @@ impl<'a> Builder<'a> {
     pub fn lenient(mut self) -> Self {
         self.lenient = true;
         self
+    }
+
+    /// Calls `progress` with the lines UCC prints for each class as it
+    /// makes a package: `Parsing <Class>` as its declarations are made,
+    /// `Compiling <Class>` as its code is, and `Importing Defaults for
+    /// <Class>` as its defaults are.
+    pub fn with_progress(mut self, progress: impl FnMut(&str) + 'a) -> Self {
+        self.progress = Some(Box::new(progress));
+        self
+    }
+
+    fn bump_epoch(&self) {
+        self.epoch
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn report(&mut self, line: &str) {
+        if let Some(progress) = &mut self.progress {
+            progress(line);
+        }
     }
 
     /// Builds the package: each class's objects, a class after the one it
@@ -576,12 +642,9 @@ impl<'a> Builder<'a> {
             .collect();
         for mut class in work {
             let object = class.object;
-            self.context = (
-                2,
-                class_name_of(class.source)
-                    .unwrap_or_default()
-                    .to_lowercase(),
-            );
+            let class_name = class_name_of(class.source).unwrap_or_default();
+            self.report(&format!("Compiling {class_name}"));
+            self.context = (2, class_name.to_lowercase());
             if let Err(e) = self.second_pass(&mut class) {
                 let path = self.editor_path(object);
                 if !self.lenient {
@@ -598,8 +661,18 @@ impl<'a> Builder<'a> {
             eprintln!("left out the defaults: {e}");
         }
         self.auto_instance_properties()?;
+        self.place_code();
         self.sort_tables()?;
         Ok(self.editor)
+    }
+
+    /// Puts the compiled code in the records, for the tables' sort and the
+    /// package to write.
+    fn place_code(&mut self) {
+        for place in self.code.drain(..) {
+            place();
+        }
+        self.synced = false;
     }
 
     /// Saving an object property whose class is auto-instanced makes it
@@ -865,6 +938,7 @@ impl<'a> Builder<'a> {
             config: self.config.clone(),
         });
         for (_, name, scope, object) in order {
+            self.report(&format!("Importing Defaults for {name}"));
             self.context = (3, name.to_lowercase());
             let key = (scope.package.name.to_lowercase(), scope.export);
             let subobjects = defaults
@@ -903,6 +977,7 @@ impl<'a> Builder<'a> {
             let filled = self.fill(list);
             if let Some(slot) = self.default_slots.get(&name.to_lowercase()) {
                 *slot.lock().expect("the defaults") = filled;
+                self.bump_epoch();
             }
         }
         self.synced = false;
@@ -913,6 +988,7 @@ impl<'a> Builder<'a> {
     /// looks up was added since.
     fn env_stale(&self) -> Env {
         Env::with_visible(Arc::clone(&self.packages), self.visible.clone())
+            .with_cache(Arc::clone(&self.env_cache))
             .with_recency(Arc::clone(&self.global_objects))
     }
 
@@ -1265,6 +1341,7 @@ impl<'a> Builder<'a> {
         }
         let counter = Arc::new(Counter::new(&self.editor));
         *self.hooks.lock().expect("the hooks") = Some(counter.clone());
+        self.bump_epoch();
         self.editor
             .to_bytes(&self.packages)
             .map_err(|e| crate::CompileError(format!("can't write {}: {e}", self.name)))?;
@@ -1345,6 +1422,7 @@ impl<'a> Builder<'a> {
             .reorder(&reorder)
             .map_err(|e| crate::CompileError(e.to_string()))?;
         *self.hooks.lock().expect("the hooks") = Some(Arc::new(Remap(reorder)));
+        self.bump_epoch();
         self.synced = false;
         Ok(())
     }
@@ -1357,6 +1435,7 @@ impl<'a> Builder<'a> {
         self.sync()?;
         Ok(
             Env::with_visible(Arc::clone(&self.packages), self.visible.clone())
+                .with_cache(Arc::clone(&self.env_cache))
                 .with_recency(Arc::clone(&self.global_objects)),
         )
     }
@@ -1367,13 +1446,14 @@ impl<'a> Builder<'a> {
             return Ok(());
         }
         let t0 = std::time::Instant::now();
-        let bytes = self
+        // The package as it is, without writing it all again: only what
+        // changed since the last time is made again.
+        let mut package = self
             .editor
-            .to_bytes(&self.packages)
+            .snapshot(&self.packages)
             .map_err(|e| crate::CompileError(format!("can't write {}: {e}", self.name)))?;
-        let mut package = Package::from_bytes(&bytes)
-            .map_err(|e| crate::CompileError(format!("can't read {}: {e}", self.name)))?;
         package.name = self.name.clone();
+        let size = package.size;
         let t1 = std::time::Instant::now();
         self.packages.add(package);
         self.synced = true;
@@ -1382,7 +1462,7 @@ impl<'a> Builder<'a> {
                 "sync: write {:?} read+add {:?} bytes {}",
                 t1 - t0,
                 t1.elapsed(),
-                bytes.len()
+                size
             );
         }
         Ok(())
@@ -1410,13 +1490,28 @@ impl<'a> Builder<'a> {
             self.editor.summary.version(),
             self.editor.summary.licensee_version(),
         );
-        let slot = Slot(Arc::new(Mutex::new(record)));
+        let slot = Slot::new(record);
         let kept = slot.clone();
         let hooks = Arc::clone(&self.hooks);
         let none_index = self.editor.name("None") as i32;
-        let object = self
-            .editor
-            .add(class, outer, name, ObjectFlags(flags), move |offset| {
+        // The data changes when the record does, or the defaults or hooks
+        // (the epoch). None of these records has a lazy array, the only data
+        // whose bytes depend on where they are.
+        let probe = slot.clone();
+        let epoch = Arc::clone(&self.epoch);
+        let current = move || {
+            let generation = probe.read(|_, generation| generation);
+            let epoch = epoch.load(std::sync::atomic::Ordering::Relaxed);
+            debug_assert!(generation < 1 << 40 && epoch < 1 << 24);
+            epoch << 40 | generation
+        };
+        let object = self.editor.add_versioned(
+            class,
+            outer,
+            name,
+            ObjectFlags(flags),
+            current,
+            move |offset| {
                 let hooks = hooks.lock().expect("the hooks").clone();
                 let hooks_again = hooks.clone();
                 let mut head = Saver::new(version, licensee).hooked(hooks.clone());
@@ -1427,7 +1522,7 @@ impl<'a> Builder<'a> {
                 let mut saver = Saver::new(version, licensee)
                     .at(offset + head.len())
                     .hooked(hooks);
-                kept.with(|r| r.clone().serialize(&mut saver))?;
+                kept.read(|r, _| r.clone().serialize(&mut saver))?;
                 let mut data = head;
                 data.extend(saver.into_bytes());
                 if let Some(defaults) = &defaults {
@@ -1441,7 +1536,8 @@ impl<'a> Builder<'a> {
                     }
                 }
                 Ok(data)
-            });
+            },
+        );
         self.made.push(self.context.clone());
         self.synced = false;
         let path = self.editor_path(object);
@@ -1584,6 +1680,21 @@ impl<'a> Builder<'a> {
     /// The full path of the object a bare name or a `Package.Name` stands
     /// for, when it isn't an object by that exact path.
     fn find_anywhere(&mut self, lower: &str) -> Result<Option<String>> {
+        if let Some(found) = self.found_anywhere.get(lower) {
+            return Ok(found.clone());
+        }
+        let found = self.find_anywhere_uncached(lower)?;
+        // This package's objects change as it's built.
+        if !lower
+            .split_once('.')
+            .is_some_and(|(package, _)| package.eq_ignore_ascii_case(&self.name))
+        {
+            self.found_anywhere.insert(lower.to_string(), found.clone());
+        }
+        Ok(found)
+    }
+
+    fn find_anywhere_uncached(&mut self, lower: &str) -> Result<Option<String>> {
         let (package, name) = match lower.split_once('.') {
             None => (None, lower),
             Some((package, name)) if !name.contains('.') => (Some(package), name),
@@ -1600,11 +1711,13 @@ impl<'a> Builder<'a> {
                 continue;
             }
             let index = self.index_of(&package)?;
+            let by_name = self.by_name_of(&package)?;
+            let prefix = format!("{package}.");
             // Only objects of the package itself or of its groups, not a
             // class's members.
             let mut keys: Vec<&String> = Vec::new();
-            for key in index.keys() {
-                if !(key.starts_with(&format!("{package}.")) && key.ends_with(&suffix)) {
+            for key in by_name.get(name).into_iter().flatten() {
+                if !key.starts_with(&prefix) {
                     continue;
                 }
                 let parent = &key[..key.len() - suffix.len()];
@@ -1649,6 +1762,23 @@ impl<'a> Builder<'a> {
             }
         }
         Ok(None)
+    }
+
+    /// The paths of [`index_of`](Self::index_of), by their last name.
+    fn by_name_of(&mut self, package: &str) -> Result<Arc<HashMap<String, Vec<String>>>> {
+        let key = package.to_lowercase();
+        if let Some(found) = self.others_by_name.get(&key) {
+            return Ok(Arc::clone(found));
+        }
+        let index = self.index_of(package)?;
+        let mut map: HashMap<String, Vec<String>> = HashMap::new();
+        for path in index.keys() {
+            let name = path.rsplit('.').next().unwrap_or(path);
+            map.entry(name.to_string()).or_default().push(path.clone());
+        }
+        let map = Arc::new(map);
+        self.others_by_name.insert(key, Arc::clone(&map));
+        Ok(map)
     }
 
     /// The objects of a package of the game, by path.
@@ -1804,7 +1934,7 @@ impl<'a> Builder<'a> {
             .map_err(|e| crate::CompileError(e.to_string()))?;
         self.classes.insert(class_name.to_lowercase());
         // Its text.
-        let imported = crate::import::class_text(&source.text);
+        let imported = self.class_text(source);
         let text_class = self.core("TextBuffer")?;
         let (text_object, _) = self.add(
             text_class,
@@ -1832,10 +1962,9 @@ impl<'a> Builder<'a> {
         object: ObjectRef,
         record: &Slot<Class>,
     ) -> Result<()> {
-        let saved = std::mem::replace(
-            &mut self.context,
-            (1, class_name_of(source).unwrap_or_default().to_lowercase()),
-        );
+        let class_name = class_name_of(source).unwrap_or_default();
+        self.report(&format!("Parsing {class_name}"));
+        let saved = std::mem::replace(&mut self.context, (1, class_name.to_lowercase()));
         let result = self.declarations_in(source, object, record);
         self.context = saved;
         result
@@ -1856,7 +1985,6 @@ impl<'a> Builder<'a> {
                 self.declarations(parent_source, parent_object, &parent_record)?;
             }
         }
-        self.types_dirty = true;
         let class_path = self.editor_path(object);
         let class_name = class_path.rsplit('.').next().unwrap_or("").to_string();
         // The class's fields, first first: a new field goes to the front,
@@ -2134,7 +2262,7 @@ impl<'a> Builder<'a> {
         let function_class = self.core("Function")?;
         // UCC notes where the code starts in its first pass: at the first
         // token that isn't a declaration (or the `}` if there is none).
-        let script_text = crate::import::class_text(&source.text).script_text;
+        let positions = self.positions(source);
         let (position_line, position_at) = match &declaration.body {
             Some(body) => {
                 let first = body.statements.iter().find_map(|s| match s {
@@ -2142,13 +2270,9 @@ impl<'a> Builder<'a> {
                     _ => None,
                 });
                 let at = first.unwrap_or_else(|| body.span.end.saturating_sub(1));
-                crate::import::token_position(&source.text, &script_text, at)
+                positions.token(at)
             }
-            None => crate::import::code_position(
-                &source.text,
-                &script_text,
-                declaration_end(&source.text, declaration.name.span.end),
-            ),
+            None => positions.code(declaration_end(&source.text, declaration.name.span.end)),
         };
         let (mut added, slot) = self.add_field(
             function_class,
@@ -2274,15 +2398,11 @@ impl<'a> Builder<'a> {
         };
         // Where its code starts: at its first label, or past the `}` and
         // its line end.
-        let script_text = crate::import::class_text(&source.text).script_text;
+        let positions = self.positions(source);
         let (state_line, state_pos) = match declaration.labels.first() {
-            Some(label) => crate::import::token_position(
-                &source.text,
-                &script_text,
-                skip_space(&source.text, label.label.span.start),
-            ),
+            Some(label) => positions.token(skip_space(&source.text, label.label.span.start)),
             None => {
-                let (line, at) = crate::import::code_position(&source.text, &script_text, end);
+                let (line, at) = positions.code(end);
                 (line, at - 1)
             }
         };
@@ -2448,8 +2568,8 @@ impl<'a> Builder<'a> {
         let super_ref = self.object(&env.path(&original.scope))?;
         let friendly = self.name_ref(&original.friendly_name);
         let function_class = self.core("Function")?;
-        let script_text = crate::import::class_text(&source.text).script_text;
-        let (line, text_pos) = crate::import::code_position(&source.text, &script_text, end);
+        let positions = self.positions(source);
+        let (line, text_pos) = positions.code(end);
         let (mut added, slot) = self.add_field(
             function_class,
             outer,
@@ -2592,9 +2712,8 @@ impl<'a> Builder<'a> {
                 return Err(failure);
             }
             depends.extend(found);
-            let position = crate::import::replication_position(
-                &crate::import::class_text(&source.text).script_text,
-            );
+            let position =
+                crate::import::replication_position(&self.class_text(source).script_text);
             work.record.with(|c| {
                 c.state.structure.script = usagi_pkg::script::Script {
                     size: 0,
@@ -2705,18 +2824,57 @@ impl<'a> Builder<'a> {
         Ok(())
     }
 
+    /// A source's text as UCC imports it, worked out once.
+    fn class_text(&self, source: &Source) -> Arc<crate::import::ClassText> {
+        let mut texts = self.class_texts.lock().expect("the class texts");
+        Arc::clone(
+            texts
+                .entry(source.text.as_ptr() as usize)
+                .or_insert_with(|| Arc::new(crate::import::class_text(&source.text))),
+        )
+    }
+
+    /// Positions in a source's script text, worked out once.
+    fn positions(&self, source: &Source) -> Arc<crate::import::Positions> {
+        let key = source.text.as_ptr() as usize;
+        if let Some(found) = self.positions.lock().expect("the positions").get(&key) {
+            return Arc::clone(found);
+        }
+        let text = self.class_text(source);
+        let positions = Arc::new(crate::import::Positions::new(
+            &source.text,
+            &text.script_text,
+        ));
+        self.positions
+            .lock()
+            .expect("the positions")
+            .insert(key, Arc::clone(&positions));
+        positions
+    }
+
     /// The checksum of a class's script text: from this package's source
     /// if it's one of its classes, else from the compiled package's.
     fn script_crc(&self, path: &str) -> u32 {
+        let key = path.to_lowercase();
+        if let Some(&crc) = self.script_crcs.lock().expect("the checksums").get(&key) {
+            return crc;
+        }
+        let crc = self.script_crc_uncached(path);
+        self.script_crcs
+            .lock()
+            .expect("the checksums")
+            .insert(key, crc);
+        crc
+    }
+
+    fn script_crc_uncached(&self, path: &str) -> u32 {
         if path.eq_ignore_ascii_case("core.class") {
             return 0;
         }
         if let Some((package, name)) = path.split_once('.') {
             if package.eq_ignore_ascii_case(&self.name) {
                 if let Some(source) = self.sources.get(&name.to_lowercase()) {
-                    return usagi_pkg::str_crc(
-                        &crate::import::class_text(&source.text).script_text,
-                    );
+                    return usagi_pkg::str_crc(&self.class_text(source).script_text);
                 }
             }
         }
@@ -3004,9 +3162,12 @@ impl<'a> Builder<'a> {
                 exprs
             }
         };
-        work.slot.with(|f| {
-            f.structure.script = usagi_pkg::script::Script { size: 0, exprs };
-        });
+        let slot = work.slot.clone();
+        self.code.push(Box::new(move || {
+            slot.with(|f| {
+                f.structure.script = usagi_pkg::script::Script { size: 0, exprs };
+            });
+        }));
         Ok(depends)
     }
 
@@ -3037,13 +3198,15 @@ impl<'a> Builder<'a> {
         if let Some(failure) = failure {
             return Err(failure);
         }
-        work.slot.with(|s| {
-            s.structure.script = usagi_pkg::script::Script {
-                size: 0,
-                exprs: code.exprs,
-            };
-            s.label_table_offset = code.label_table_offset;
-        });
+        work.slot
+            .with(|s| s.label_table_offset = code.label_table_offset);
+        let slot = work.slot.clone();
+        let exprs = code.exprs;
+        self.code.push(Box::new(move || {
+            slot.with(|s| {
+                s.structure.script = usagi_pkg::script::Script { size: 0, exprs };
+            });
+        }));
         Ok(found)
     }
 

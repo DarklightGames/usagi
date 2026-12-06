@@ -1,7 +1,7 @@
 use std::fmt::{Debug, Formatter};
 use std::hash::{Hash, Hasher};
 use std::ops::Deref;
-use std::rc::Rc;
+use std::sync::Arc;
 use strum_macros::{Display, EnumString};
 
 #[derive(Debug, Copy, Clone)]
@@ -296,7 +296,7 @@ pub enum ProgramStatement {
     ClassDeclaration(AstNode<ClassDeclaration>),
     CompilerDirective(CompilerDirective),
     ConstDeclaration(AstNode<ConstDeclaration>),
-    VarDeclaration(Rc<AstNode<VarDeclaration>>),
+    VarDeclaration(Arc<AstNode<VarDeclaration>>),
     EnumDeclaration(AstNode<EnumDeclaration>),
     StructDeclaration(AstNode<StructDeclaration>),
     FunctionDeclaration(AstNode<FunctionDeclaration>),

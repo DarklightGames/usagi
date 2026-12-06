@@ -21,9 +21,7 @@ const MAX_CHAIN: usize = 64;
 /// which declare the classes, their variables and functions.
 pub struct Env {
     pub packages: Arc<Packages>,
-    /// The constants, enums and structs of each package, by lowercase
-    /// package name.
-    members: RwLock<HashMap<String, Arc<HashMap<(usize, String), usize>>>>,
+    cache: Arc<EnvCache>,
     /// Packages every class sees, besides those its package imports: with
     /// `FindObject( ANY_PACKAGE, ... )` UCC finds any loaded package's.
     visible: Vec<String>,
@@ -32,14 +30,62 @@ pub struct Env {
     recency: Arc<HashMap<String, usize>>,
 }
 
+/// What an [`Env`] works out about packages, which other `Env`s of the
+/// same packages and visible packages can share (see [`Env::with_cache`]).
+/// Each entry is for the package it was worked out from, and is worked out
+/// again for a package that has replaced it.
+#[derive(Default)]
+pub struct EnvCache {
+    /// Each package's constants, enums and structs, by their outer and
+    /// lowercase name; by lowercase package name.
+    members: RwLock<
+        HashMap<
+            String,
+            (
+                Arc<usagi_pkg::Package>,
+                Arc<HashMap<(usize, String), usize>>,
+            ),
+        >,
+    >,
+    /// The packages each package's classes see, by lowercase package name.
+    visible: RwLock<HashMap<String, (Arc<usagi_pkg::Package>, Arc<Vec<String>>)>>,
+}
+
+impl EnvCache {
+    fn get<V: Clone>(
+        map: &RwLock<HashMap<String, (Arc<usagi_pkg::Package>, V)>>,
+        package: &Arc<usagi_pkg::Package>,
+        make: impl FnOnce() -> V,
+    ) -> V {
+        let key = package.name.to_ascii_lowercase();
+        if let Some((of, value)) = map.read().expect("lock").get(&key)
+            && Arc::ptr_eq(of, package)
+        {
+            return value.clone();
+        }
+        let value = make();
+        map.write()
+            .expect("lock")
+            .insert(key, (Arc::clone(package), value.clone()));
+        value
+    }
+}
+
 impl Env {
     pub fn new(packages: Arc<Packages>) -> Env {
         Env {
             packages,
-            members: RwLock::new(HashMap::new()),
+            cache: Arc::default(),
             visible: Vec::new(),
             recency: Arc::default(),
         }
+    }
+
+    /// The same, sharing what it works out with the other `Env`s of this
+    /// cache, which must have the same visible packages.
+    pub fn with_cache(mut self, cache: Arc<EnvCache>) -> Env {
+        self.cache = cache;
+        self
     }
 
     /// Which of same-named objects a search finds, from UCC's object table.
@@ -318,10 +364,10 @@ impl Env {
         let name = name.rsplit('.').next().unwrap_or(name);
         let found: Vec<(String, Scope)> = self
             .visible_packages(from)
-            .into_iter()
+            .iter()
             .filter_map(|package| {
                 let scope = self.packages.class_scope(&format!("{package}.{name}"))?;
-                Some((package, scope))
+                Some((package.clone(), scope))
             })
             .collect();
         match self.latest(found) {
@@ -360,10 +406,10 @@ impl Env {
         let name = name.rsplit('.').next().unwrap_or(name);
         let found: Vec<(String, Cls)> = self
             .visible_packages(from)
-            .into_iter()
+            .iter()
             .filter_map(|package| {
                 let class = self.cls(&format!("{package}.{name}")).ok()?;
-                Some((package, class))
+                Some((package.clone(), class))
             })
             .collect();
         match self.latest(found) {
@@ -457,10 +503,13 @@ impl Env {
     /// The constants, enums and structs of every class in a package, by the
     /// class's export and their names in lowercase.
     fn members(&self, package: &Arc<usagi_pkg::Package>) -> Arc<HashMap<(usize, String), usize>> {
-        let key = package.name.to_ascii_lowercase();
-        if let Some(index) = self.members.read().expect("lock").get(&key) {
-            return Arc::clone(index);
-        }
+        EnvCache::get(&self.cache.members, package, || self.read_members(package))
+    }
+
+    fn read_members(
+        &self,
+        package: &Arc<usagi_pkg::Package>,
+    ) -> Arc<HashMap<(usize, String), usize>> {
         let mut index = HashMap::new();
         for (i, export) in package.exports().iter().enumerate() {
             if let ObjectRef::Export(outer) = export.outer {
@@ -472,20 +521,15 @@ impl Env {
                 }
             }
         }
-        let index = Arc::new(index);
-        self.members
-            .write()
-            .expect("lock")
-            .insert(key, Arc::clone(&index));
-        index
+        Arc::new(index)
     }
 
     /// The enum called `name` (`FindObject<UEnum>( ANY_PACKAGE, ... )`),
     /// in `from`'s package and the packages it imports from.
     pub fn find_enum_by_name(&self, from: &Scope, name: &str) -> Option<Scope> {
         let name = name.to_ascii_lowercase();
-        for package in self.visible_packages(from) {
-            let Some(package) = self.packages.get(&package) else {
+        for package in self.visible_packages(from).iter() {
+            let Some(package) = self.packages.get(package) else {
                 continue;
             };
             let members = self.members(&package);
@@ -532,11 +576,17 @@ impl Env {
 
     /// The packages a class's code can refer to: its own, and those its
     /// package imports from.
-    fn visible_packages(&self, from: &Scope) -> Vec<String> {
+    fn visible_packages(&self, from: &Scope) -> Arc<Vec<String>> {
         self.visible_packages_of(&from.package)
     }
 
-    fn visible_packages_of(&self, package: &Arc<usagi_pkg::Package>) -> Vec<String> {
+    fn visible_packages_of(&self, package: &Arc<usagi_pkg::Package>) -> Arc<Vec<String>> {
+        EnvCache::get(&self.cache.visible, package, || {
+            Arc::new(self.read_visible_packages(package))
+        })
+    }
+
+    fn read_visible_packages(&self, package: &Arc<usagi_pkg::Package>) -> Vec<String> {
         let mut packages = vec![package.name.clone()];
         for n in &self.visible {
             if !packages.iter().any(|p| p.eq_ignore_ascii_case(n)) {

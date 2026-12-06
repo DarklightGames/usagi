@@ -248,6 +248,93 @@ struct FunctionsInfo {
     states: Vec<(String, usize)>,
 }
 
+/// A package's classes by lowercase name, and how many exports were looked
+/// at to find them.
+#[derive(Debug, Clone)]
+struct ClassIndex {
+    exports: usize,
+    classes: Arc<HashMap<String, usize>>,
+}
+
+impl ClassIndex {
+    fn of(package: &Package) -> ClassIndex {
+        ClassIndex {
+            exports: 0,
+            classes: Arc::default(),
+        }
+        .extended(package)
+    }
+
+    /// With the classes among `package`'s exports after those already
+    /// looked at.
+    fn extended(mut self, package: &Package) -> ClassIndex {
+        let exports = package.exports();
+        let mut added: Option<HashMap<String, usize>> = None;
+        for (i, export) in exports.iter().enumerate().skip(self.exports) {
+            if export.class == ObjectRef::Null && export.outer == ObjectRef::Null {
+                let name = package.name(export.object_name).to_lowercase();
+                if !self.classes.contains_key(&name) {
+                    added
+                        .get_or_insert_with(|| (*self.classes).clone())
+                        .entry(name)
+                        .or_insert(i);
+                }
+            }
+        }
+        if let Some(added) = added {
+            self.classes = Arc::new(added);
+        }
+        self.exports = exports.len();
+        self
+    }
+
+    /// The index of `package`, which replaces the package this is the
+    /// index of: this one extended, if its classes are still where they
+    /// were (the package was added to, as it's being made).
+    fn replaced_by(self, package: &Package) -> ClassIndex {
+        let exports = package.exports();
+        let kept = self.exports <= exports.len()
+            && self.classes.iter().all(|(name, &i)| {
+                let export = &exports[i];
+                export.class == ObjectRef::Null
+                    && export.outer == ObjectRef::Null
+                    && package.name(export.object_name).eq_ignore_ascii_case(name)
+            });
+        if kept {
+            self.extended(package)
+        } else {
+            ClassIndex::of(package)
+        }
+    }
+}
+
+/// What's worked out about packages' exports, by the package's lowercase
+/// name and the export: forgotten a package at a time.
+#[derive(Debug)]
+struct PerPackage<V>(RwLock<HashMap<String, HashMap<usize, V>>>);
+
+impl<V> Default for PerPackage<V> {
+    fn default() -> Self {
+        PerPackage(RwLock::default())
+    }
+}
+
+impl<V: Clone> PerPackage<V> {
+    fn get(&self, (package, export): &(String, usize)) -> Option<V> {
+        let all = self.0.read().expect("lock");
+        all.get(package)?.get(export).cloned()
+    }
+
+    fn insert(&self, (package, export): (String, usize), value: V) {
+        let mut all = self.0.write().expect("lock");
+        all.entry(package).or_default().insert(export, value);
+    }
+
+    fn remove(&self, package: &str) {
+        self.0.write().expect("lock").remove(package);
+    }
+}
+
 /// Packages that refer to each other, loaded as they're needed from
 /// directories, and declarations read from them, cached.
 #[derive(Debug, Default)]
@@ -257,9 +344,15 @@ pub struct Packages {
     dirs: Mutex<HashMap<PathBuf, HashMap<String, PathBuf>>>,
     /// Packages by lowercase name; `None` if it couldn't be read.
     loaded: RwLock<HashMap<String, Option<Arc<Package>>>>,
-    structs: RwLock<HashMap<(String, usize), Arc<StructInfo>>>,
-    functions: RwLock<HashMap<(String, usize), Arc<FunctionsInfo>>>,
-    resolved: RwLock<HashMap<(String, usize), Option<Scope>>>,
+    /// The packages read or added, by lowercase name, in the order they
+    /// were first.
+    order: RwLock<Vec<String>>,
+    structs: PerPackage<Arc<StructInfo>>,
+    functions: PerPackage<Arc<FunctionsInfo>>,
+    resolved: PerPackage<Option<Scope>>,
+    /// Each package's classes (exports of no class and no outer), by
+    /// lowercase name: the first of a name.
+    classes: RwLock<HashMap<String, ClassIndex>>,
 }
 
 impl Packages {
@@ -277,27 +370,37 @@ impl Packages {
     pub fn add(&self, package: Package) -> Arc<Package> {
         let package = Arc::new(package);
         let name = package.name.to_lowercase();
-        self.structs
+        self.structs.remove(&name);
+        self.functions.remove(&name);
+        self.resolved.remove(&name);
+        {
+            let mut classes = self.classes.write().expect("lock");
+            if let Some(index) = classes.remove(&name) {
+                classes.insert(name.clone(), index.replaced_by(&package));
+            }
+        }
+        let replaced = self
+            .loaded
             .write()
             .expect("lock")
-            .retain(|(owner, _), _| *owner != name);
-        self.functions
-            .write()
-            .expect("lock")
-            .retain(|(owner, _), _| *owner != name);
-        self.resolved
-            .write()
-            .expect("lock")
-            .retain(|(owner, _), _| *owner != name);
-        self.loaded
-            .write()
-            .expect("lock")
-            .insert(package.name.to_lowercase(), Some(Arc::clone(&package)));
+            .insert(name.clone(), Some(Arc::clone(&package)));
+        if !matches!(replaced, Some(Some(_))) {
+            self.order.write().expect("lock").push(name);
+        }
         package
     }
 
+    /// The names (lower case) of the packages read or added so far, in the
+    /// order they were first: the order the engine would have loaded them
+    /// in, as far as these packages know.
+    pub fn load_order(&self) -> Vec<String> {
+        self.order.read().expect("lock").clone()
+    }
+
     /// The package named `name` (in any case): one added, or the file in
-    /// the directories. `None` if there's none, or it can't be read.
+    /// the directories, opened with [`Package::open`] (its data is read when
+    /// it's first needed, and the file mustn't change before then). `None`
+    /// if there's none, or it can't be read.
     pub fn get(&self, name: &str) -> Option<Arc<Package>> {
         let key = name.to_lowercase();
         if let Some(package) = self.loaded.read().expect("lock").get(&key) {
@@ -307,16 +410,23 @@ impl Packages {
             let file = format!("{}{}", key, search.extension.to_lowercase());
             self.find_file(&search.dir, &file)
         });
+        // Only the tables are read until an export's data is needed: most
+        // packages are only looked into.
         let package = path
-            .and_then(|path| Package::read(&path).ok())
+            .and_then(|path| Package::open(&path).ok())
             .map(Arc::new);
         // Another thread may have read it meanwhile: keep the first, so that
         // a package is one `Arc` (scopes compare packages by identity).
         self.loaded
             .write()
             .expect("lock")
-            .entry(key)
-            .or_insert(package)
+            .entry(key.clone())
+            .or_insert_with(|| {
+                if package.is_some() {
+                    self.order.write().expect("lock").push(key);
+                }
+                package
+            })
             .clone()
     }
 
@@ -382,14 +492,11 @@ impl Packages {
             }),
             ObjectRef::Import(import) => {
                 let key = (package.name.to_lowercase(), import);
-                if let Some(scope) = self.resolved.read().expect("lock").get(&key) {
-                    return scope.clone();
+                if let Some(scope) = self.resolved.get(&key) {
+                    return scope;
                 }
                 let scope = self.resolve_import(package, import);
-                self.resolved
-                    .write()
-                    .expect("lock")
-                    .insert(key, scope.clone());
+                self.resolved.insert(key, scope.clone());
                 scope
             }
         }
@@ -471,13 +578,19 @@ impl Packages {
     /// The class at `path` (`Engine.Actor`, in any case) that its package
     /// exports, found by the search paths.
     pub fn class_scope(&self, path: &str) -> Option<Scope> {
-        let (package, name) = path.split_once('.')?;
-        let package = self.get(package)?;
-        let export = package.exports().iter().position(|export| {
-            export.class == ObjectRef::Null
-                && export.outer == ObjectRef::Null
-                && package.name(export.object_name).eq_ignore_ascii_case(name)
-        })?;
+        let (package_name, name) = path.split_once('.')?;
+        let package = self.get(package_name)?;
+        let key = package_name.to_lowercase();
+        let found = self.classes.read().expect("lock").get(&key).cloned();
+        let index = found.unwrap_or_else(|| {
+            let index = ClassIndex::of(&package);
+            self.classes
+                .write()
+                .expect("lock")
+                .insert(key, index.clone());
+            index
+        });
+        let export = *index.classes.get(&name.to_lowercase())?;
         Some(Scope { package, export })
     }
 
@@ -696,14 +809,11 @@ impl Packages {
 
     fn functions_info(&self, scope: &Scope) -> Option<Arc<FunctionsInfo>> {
         let key = (scope.package.name.to_lowercase(), scope.export);
-        if let Some(info) = self.functions.read().expect("lock").get(&key) {
-            return Some(Arc::clone(info));
+        if let Some(info) = self.functions.get(&key) {
+            return Some(info);
         }
         let info = Arc::new(self.read_functions_info(scope).ok()??);
-        self.functions
-            .write()
-            .expect("lock")
-            .insert(key, Arc::clone(&info));
+        self.functions.insert(key, Arc::clone(&info));
         Some(info)
     }
 
@@ -789,14 +899,11 @@ impl Packages {
 
     fn struct_info(&self, scope: &Scope) -> Option<Arc<StructInfo>> {
         let key = (scope.package.name.to_lowercase(), scope.export);
-        if let Some(info) = self.structs.read().expect("lock").get(&key) {
-            return Some(Arc::clone(info));
+        if let Some(info) = self.structs.get(&key) {
+            return Some(info);
         }
         let info = Arc::new(self.read_struct_info(scope).ok()??);
-        self.structs
-            .write()
-            .expect("lock")
-            .insert(key, Arc::clone(&info));
+        self.structs.insert(key, Arc::clone(&info));
         Some(info)
     }
 

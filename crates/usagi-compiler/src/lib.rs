@@ -1,9 +1,11 @@
 //! An UnrealScript compiler, ported from UCC (`Editor/Src/UnScrCom.cpp`):
 //! see `docs/COMPILER.md`.
 //!
-//! So far it compiles function bodies: [`compile_function`] turns the
-//! syntax tree of a function into the [`Expr`](usagi_pkg::script::Expr)s UCC
-//! writes for it, against the declarations of compiled packages. Objects and
+//! [`Make`] compiles a mod's packages from source against the game's
+//! compiled packages (`usagi build --compiler=usagi`), each package's
+//! objects made by a [`Builder`]. [`compile_function`] turns the syntax tree
+//! of a function into the [`Expr`](usagi_pkg::script::Expr)s UCC writes for
+//! it. Objects and
 //! names the code refers to are looked up by path through a [`Linker`], so
 //! the same code can be linked into a package being written or checked
 //! against one UCC wrote.
@@ -32,8 +34,10 @@ pub use declare::{
     struct_header, struct_member_types, struct_parent, struct_size, type_has_flag,
     variable_headers, variable_types,
 };
-pub use env::{Env, Field, LayoutItem, layout_size};
-pub use import::{ClassText, class_text, code_position, replication_position, token_position};
+pub use env::{Env, EnvCache, Field, LayoutItem, layout_size};
+pub use import::{
+    ClassText, Positions, class_text, code_position, replication_position, token_position,
+};
 pub use link::Linker;
 pub use make::Make;
 pub use types::{Cls, Kind, Ty};

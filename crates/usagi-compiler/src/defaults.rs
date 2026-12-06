@@ -299,6 +299,9 @@ impl Resolver<'_> {
     /// loaded (the engine's global object array, when it's known), the one
     /// made last, of the class if there is one.
     fn loaded_named(&self, class: Option<&str>, name: &str) -> Option<String> {
+        if self.building.global_objects.is_empty() {
+            return self.loaded_named_by_load_order(class, name);
+        }
         let suffix = format!(".{}|", name.to_lowercase());
         let wanted = class.map(|c| format!("|{}", c.to_lowercase()));
         let mut best: Option<(bool, usize, &str)> = None;
@@ -327,6 +330,45 @@ impl Resolver<'_> {
             let full = loaded.full_path(ObjectRef::Export(i))?;
             (full.to_lowercase() == lower).then_some(full)
         })
+    }
+
+    /// [`loaded_named`](Self::loaded_named) without the global object
+    /// array: the objects of the packages loaded so far, the newest package
+    /// first (a package named `Package.Name` earlier, as a value or by the
+    /// code, is loaded, as UCC loads it), and in a package the last export
+    /// first. One of the class given, if any, else the first of the name.
+    fn loaded_named_by_load_order(&self, class: Option<&str>, name: &str) -> Option<String> {
+        let packages = self.building.compiled.packages();
+        let mut other = None;
+        for package in packages.load_order().iter().rev() {
+            let Some(loaded) = packages.get(package) else {
+                continue;
+            };
+            for (i, export) in loaded.exports().iter().enumerate().rev() {
+                if !loaded.name(export.object_name).eq_ignore_ascii_case(name) {
+                    continue;
+                }
+                // A class's class is `Core.Class`, written as no class.
+                let class_name = match export.class {
+                    ObjectRef::Null => "class".to_string(),
+                    of => loaded
+                        .full_path(of)
+                        .map(|p| p.rsplit('.').next().unwrap_or_default().to_lowercase())
+                        .unwrap_or_default(),
+                };
+                if class_name == "package" {
+                    continue;
+                }
+                let Some(full) = loaded.full_path(ObjectRef::Export(i)) else {
+                    continue;
+                };
+                if class.is_none_or(|c| c.eq_ignore_ascii_case(&class_name)) {
+                    return Some(full);
+                }
+                other.get_or_insert(full);
+            }
+        }
+        other
     }
 
     /// The full path of the object `Package.Name` stands for when the package

@@ -104,18 +104,7 @@ pub fn read(bytes: &[u8], summary: &Summary) -> Result<Tables> {
     let mut r = Reader::new(bytes);
 
     r.seek(summary.name_offset as usize);
-    let mut names = Vec::new();
-    for _ in 0..summary.name_count {
-        let name = if summary.version() >= STRING_NAMES_VERSION {
-            r.string("name table")?
-        } else {
-            r.c_string("name table")?
-        };
-        names.push(NameEntry {
-            name: name.chars().take(MAX_NAME_LEN).collect(),
-            flags: r.u32("name table")?,
-        });
-    }
+    let names = read_names(&mut r, summary)?;
     let name_count = names.len();
     let name = |r: &mut Reader, object: &dyn Fn() -> String, field: &str| {
         let index = r.index("import or export table")?;
@@ -196,6 +185,31 @@ pub fn read(bytes: &[u8], summary: &Summary) -> Result<Tables> {
     };
     tables.check_references()?;
     Ok(tables)
+}
+
+/// The name table, read from where `r` is.
+fn read_names(r: &mut Reader, summary: &Summary) -> Result<Vec<NameEntry>> {
+    let mut names = Vec::new();
+    for _ in 0..summary.name_count {
+        let name = if summary.version() >= STRING_NAMES_VERSION {
+            r.string("name table")?
+        } else {
+            r.c_string("name table")?
+        };
+        names.push(NameEntry {
+            name: name.chars().take(MAX_NAME_LEN).collect(),
+            flags: r.u32("name table")?,
+        });
+    }
+    Ok(names)
+}
+
+/// How many bytes the name table takes, if `bytes` (the file from the
+/// start of the table) holds all of it.
+pub(crate) fn names_size(bytes: &[u8], summary: &Summary) -> Option<usize> {
+    let mut r = Reader::new(bytes);
+    read_names(&mut r, summary).ok()?;
+    Some(r.pos())
 }
 
 /// A name as the engine writes it: Latin-1 if every character fits, UTF-16

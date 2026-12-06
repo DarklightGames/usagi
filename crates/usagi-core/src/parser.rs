@@ -1187,7 +1187,7 @@ impl UnrealScriptParser {
                 [statement_empty(_e)] => ProgramStatement::Empty,
                 [compiler_directive(c)] => ProgramStatement::CompilerDirective(c),
                 [const_declaration(c)] => ProgramStatement::ConstDeclaration(c),
-                [var_declaration(v)] => ProgramStatement::VarDeclaration(Rc::new(v)),
+                [var_declaration(v)] => ProgramStatement::VarDeclaration(std::sync::Arc::new(v)),
                 [enum_declaration(e)] => ProgramStatement::EnumDeclaration(e),
                 [struct_declaration(s)] => ProgramStatement::StructDeclaration(s),
                 [function_declaration(f)] => ProgramStatement::FunctionDeclaration(f),

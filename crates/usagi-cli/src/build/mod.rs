@@ -538,16 +538,7 @@ fn usagi_make(
         .file_stem()
         .map(|stem| format!("{}User.ini", stem.to_string_lossy()))
         .and_then(|file| Ini::read(&target.ini_path.with_file_name(file)).ok());
-    let make = usagi_compiler::Make {
-        game: &game,
-        edit_packages: &target.packages,
-        system_ini: &system_ini,
-        user_ini: user_ini.as_ref(),
-        lenient: false,
-        global_order: Vec::new(),
-        global_names: Vec::new(),
-        global_objects: Vec::new(),
-    };
+    let make = usagi_compiler::Make::new(&game, &target.packages, &system_ini, user_ini.as_ref());
     let kind = if options.debug { "Debug" } else { "Release" };
     for package in packages {
         line(&format!(
@@ -559,9 +550,15 @@ fn usagi_make(
             line(&format!("Error: {}: no Classes folder", package.name));
             break;
         };
-        let result = make.package(&package.name, &classes, &target.sys_dir, &mut |warning| {
-            line(&warning)
-        });
+        // Warnings and each class's progress, as UCC prints them.
+        let output = std::cell::RefCell::new(&mut *line);
+        let result = make.package(
+            &package.name,
+            &classes,
+            &target.sys_dir,
+            &mut |warning| (output.borrow_mut())(&warning),
+            &mut |progress| (output.borrow_mut())(progress),
+        );
         if let Err(message) = result {
             line(&format!("Error: {message}"));
             // Later packages need this one.

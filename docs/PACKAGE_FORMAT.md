@@ -1226,6 +1226,17 @@ object references in range, import outers that are imports, export outers
 that are exports, top-level imports of class `Core.Package`, and export data
 within the file.
 
+`Package::read` reads the whole file into memory. `Package::open` reads only
+steps 1 to 4, which is all that looking up a package's objects needs: the
+summary's first block, the name table (reading a bigger block until the names
+end), and the file from the import or export table, whichever is first, to the
+end. The exports' data is read, as the whole file, the first time it's needed.
+`Packages` opens packages this way, since a build looks up classes in many
+packages but reads the data of few. If the file's size or modification time
+has changed by then, reading the data panics, as the tables already read may
+no longer be the file's. A `.uz2` file, or one whose names aren't between their
+offset and the end of the file, is read whole, as `read` does.
+
 ## Writing a package
 
 `Package::to_bytes` writes a package as `UObject::SavePackage` lays it out
@@ -1347,6 +1358,21 @@ only the `None` ending their tagged properties, as the corpus's are) and
 the package gains as they go. A package needs its name set
 (`Package::name`, which a package read from a file has): `Packages` keeps what
 it works out about classes by it.
+
+`PackageEditor::snapshot` gives the package as it is so far, for looking things
+up in while it's being made (the compiler adds it to its `Packages` after each
+class): its tables, and its exports' data written as `to_bytes` would write it,
+though not where the file would have it. The snapshot's data isn't a file: each
+export's data is made for the offset it has in the snapshot, and the summary
+and tables aren't in it. So that a snapshot costs what changed rather than the
+whole package, the editor keeps each export's data from the last one. An export
+added with `add_versioned` has a version function, and its data is made again
+only when the version changes. Any other export's data is made again each time,
+and kept where it was if the bytes are the same; if they aren't, it goes after the rest.
+Snapshots share the data they have in common: each new one adds one chunk to the
+last one's. When more than half the bytes are old data, plus 1 MiB, or there are
+more than 256 chunks, the kept data is copied into one chunk again.
+Reordering the tables starts the snapshots over.
 
 `PackageEditor::set_super_struct` sets the struct a new export extends in the
 export table (`SuperField`: a class's superclass, a function's overridden
