@@ -499,7 +499,9 @@ counts that property's value with a second counting archive whose
 the real index takes 3 bytes or more (an index of 8,192 or more), the
 property's real size is 3 or more, so its tag gets a size byte (bits 4-6 are
 5), which the struct's size didn't count. A struct's size is short by one
-byte for each such property in it. This happens in big maps, where export
+byte for each such property in it. It can be long, too: a size of 1, 2, 4,
+12 or 16 has no size byte, so a property whose real size is 4, counted as 3,
+gets a size byte in the count that it doesn't have in the file. This happens in big maps, where export
 and name indices are large: an actor's `Region`, whose `Zone` is an object.
 
 So a tagged struct must be read by its tags, as usagi does.
@@ -514,18 +516,26 @@ that an array of tagged structs is self-describing.
 The size of an array of tagged structs is wrong in the same way as a
 struct's (Materials of a static mesh in a big map, for example), and in some
 other ways too: Darkest Hour's class defaults have arrays of structs whose
-size is 2 bytes short, with no large indices involved. The loader doesn't
-look at it ([below](#reading-by-the-declarations)).
+size is 2 bytes short, with no large indices involved, and its
+`RandomAttachmentGroups` (structs holding structs holding arrays of structs)
+is 6 bytes long in `DH_OpelBlitzSupport`. The loader doesn't look at it
+([below](#reading-by-the-declarations)).
 
 Without the declarations, usagi takes an array's elements to be tagged
 structs if they read as such (each a non-empty list of properties of known
 types ending in `None`), and either end where the tag's size says, or a tag
-follows them and no property's tag is where the size says. A `None` where
-the size says doesn't count: in a short array, the size can end at the `None`
-that ends its last element. Otherwise it skips the array by its size. This is
-a guess, and it's wrong for some of Darkest Hour's arrays: an array of names
-whose bytes happen to read as structs, followed by properties. With the
-declarations, nothing is guessed.
+follows them. If a property's tag is also where the size says, the size
+wins if the rest of the list reads from there to its `None`, and so does it
+if the rest doesn't read from where the elements end; otherwise they win.
+Reading the rest is how an array whose size is wrong is told apart from
+elements that only happen to read as structs and swallow the properties
+after them. (While reading the rest, an array in it ends where its elements
+do, without reading on again.) A `None` where the size says doesn't count:
+in a short array, the size can end at the `None` that ends its last element.
+Otherwise it skips the array by its size. This is a guess, and it's wrong
+for some of Darkest Hour's arrays: an array of names whose bytes happen to
+read as structs, followed by properties. With the declarations, nothing is
+guessed.
 
 ### Reading by the declarations
 

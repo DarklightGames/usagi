@@ -275,7 +275,7 @@ impl Iterator for Properties<'_> {
             packages,
             structure,
         });
-        let property = read_property(self.package, &mut self.reader, 0, schema)
+        let property = read_property(self.package, &mut self.reader, 0, schema, false)
             .map_err(data_error)
             .transpose();
         self.done = !matches!(property, Some(Ok(_)));
@@ -422,11 +422,15 @@ pub(crate) fn data_error(error: Error) -> Error {
 
 /// Reads a property, or `None` at the `None` that ends the list. `depth` is
 /// how many structs it's inside.
+///
+/// `checking` is whether this is reading the rest of a list to choose where
+/// an array ends ([`rest_reads`]).
 fn read_property(
     package: &Package,
     r: &mut Reader,
     depth: usize,
     schema: Option<Schema>,
+    checking: bool,
 ) -> Result<Option<Property>> {
     let offset = r.pos();
     let property_name = name(package, r, "property tag")?;
@@ -500,7 +504,7 @@ fn read_property(
                 r.bytes(tag_size, "property value")?;
                 Value::Bool(tag.array_bit)
             }
-            _ => match tagged_value(package, kind, struct_name, tag_size, r, depth) {
+            _ => match tagged_value(package, kind, struct_name, tag_size, r, depth, checking) {
                 Some(value) => value,
                 None => sized_value(package, &tag, r)?,
             },
@@ -531,6 +535,7 @@ fn tagged_value(
     tag_size: usize,
     r: &mut Reader,
     depth: usize,
+    checking: bool,
 ) -> Option<Value> {
     if package.summary.licensee_version() < TAGGED_STRUCTS_LICENSEE_VERSION || depth >= MAX_DEPTH {
         return None;
@@ -540,13 +545,13 @@ fn tagged_value(
         PropertyType::Struct
             if !is_binary_struct(struct_name.expect("a struct's tag has its name")) =>
         {
-            Value::Struct(struct_properties(package, &mut t, depth)?)
+            Value::Struct(struct_properties(package, &mut t, depth, checking)?)
         }
         PropertyType::Array => {
             let len = usize::try_from(t.index("property value").ok()?).ok()?;
             let mut elements = Vec::new();
             for _ in 0..len {
-                let element = struct_properties(package, &mut t, depth)?;
+                let element = struct_properties(package, &mut t, depth, checking)?;
                 if element.is_empty() || element.iter().any(|p| p.kind == PropertyType::Unknown) {
                     return None;
                 }
@@ -556,12 +561,23 @@ fn tagged_value(
             // where they end wins if a tag follows them, unless a property's
             // tag is where the size says: then they're something else that
             // happens to read as structs, and swallow the properties after.
+            // But UCC's sizes for arrays of structs that hold structs can be
+            // wrong either way: `FArchiveCountSize` counts a nested tag's
+            // names and objects through the counting archive above it, whose
+            // `MapName` and `MapObject` give 0 (`Core/Src/UnClass.cpp`,
+            // `Core/Inc/UnArc.h`), and the size it gets decides whether the
+            // tag has a size byte (Darkest Hour's `RandomAttachmentGroups`).
+            // So the size wins only if the rest of the list reads from there,
+            // and the elements win if it reads from where they end.
             let mut sized = r.clone();
             sized.seek(r.pos().saturating_add(tag_size));
-            if elements.is_empty()
-                || (t.pos() != sized.pos()
-                    && (tag_at(package, &mut sized) == Some(TagStart::Property)
-                        || tag_at(package, &mut t.clone()).is_none()))
+            if elements.is_empty() || tag_at(package, &mut t.clone()).is_none() {
+                return None;
+            }
+            if t.pos() != sized.pos()
+                && tag_at(package, &mut sized.clone()) == Some(TagStart::Property)
+                && !checking
+                && (rest_reads(package, &sized, depth) || !rest_reads(package, &t, depth))
             {
                 return None;
             }
@@ -738,7 +754,7 @@ fn typed_value(
                     structure,
                 });
                 let mut properties = Vec::new();
-                while let Some(property) = read_property(package, r, depth + 1, schema)? {
+                while let Some(property) = read_property(package, r, depth + 1, schema, false)? {
                     properties.push(property);
                 }
                 Value::Struct(properties)
@@ -870,12 +886,32 @@ fn is_binary_struct(name: &str) -> bool {
 }
 
 /// A struct's tagged properties, up to the `None` that ends them.
-fn struct_properties(package: &Package, r: &mut Reader, depth: usize) -> Option<Vec<Property>> {
+fn struct_properties(
+    package: &Package,
+    r: &mut Reader,
+    depth: usize,
+    checking: bool,
+) -> Option<Vec<Property>> {
     let mut properties = Vec::new();
-    while let Some(property) = read_property(package, r, depth + 1, None).ok()? {
+    while let Some(property) = read_property(package, r, depth + 1, None, checking).ok()? {
         properties.push(property);
     }
     Some(properties)
+}
+
+/// Whether the properties from `r` read, without their declarations, to the
+/// `None` that ends their list. An array among them ends where its elements
+/// do if a tag follows them, without reading on, so the choices don't
+/// multiply.
+fn rest_reads(package: &Package, r: &Reader, depth: usize) -> bool {
+    let mut r = r.clone();
+    loop {
+        match read_property(package, &mut r, depth, None, true) {
+            Ok(Some(_)) => {}
+            Ok(None) => return true,
+            Err(_) => return false,
+        }
+    }
 }
 
 /// What starts at `r`: a property's tag, or the `None` that ends a list.
