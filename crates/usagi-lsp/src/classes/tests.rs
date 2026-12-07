@@ -19,7 +19,7 @@ fn project() -> tempfile::TempDir {
     write(
         "Engine",
         "Pawn",
-        "class Pawn extends Actor;\nstruct Wound { var int Depth; };\n\n/** How well it is. */\nvar int Health;\nvar Gun Weapon;\nstate Dead\n{\n    function Die() {}\n}\n",
+        "class Pawn extends Actor;\nenum EMood { MOOD_Calm, MOOD_Angry };\nstruct Wound { var int Depth; var EMood Mood; };\n\n/** How well it is. */\nvar int Health;\nvar Gun Weapon;\nstate Dead\n{\n    function Die() {}\n}\n",
     );
     write("Mod", "Gun", "class Gun extends Actor;\nvar int Ammo;\n");
     std::fs::write(dir.path().join("Engine").join("Notes.txt"), "").unwrap();
@@ -33,6 +33,8 @@ function F(Pawn Other)
 {
     local array<Gun> Guns;
     local int I;
+    local Pawn.Wound Cut;
+    local Pawn.EMood Feeling;
     Health = 1;
     Guns.Length = 0;
     I.Bad = 1;
@@ -42,6 +44,9 @@ function F(Pawn Other)
     Super(Actor).Die();
     class'Gun'.default.Ammo = 3;
     Nope = 4;
+    Cut.Depth = 5;
+    Cut.Mood = MOOD_Angry;
+    Feeling = MOOD_Calm;
 }
 
 state Dead
@@ -57,7 +62,7 @@ fn resolve(classes: &mut Classes, root: &Path, target: Target) -> Option<(String
     let path = root.join("Mine").join("Classes").join("Foo.uc");
     let current = Current {
         path: path.clone(),
-        tree: Some((&tree, FOO)),
+        tree: Some((&tree.symbols, &tree.comments, FOO)),
     };
     let found = classes.resolve(
         &[root.to_path_buf()],
@@ -142,7 +147,7 @@ fn super_in_a_class_with_no_parent() {
     let member = tree.symbols.member_uses()[0].clone();
     let current = Current {
         path: PathBuf::from("Thing.uc"),
-        tree: Some((&tree, text)),
+        tree: Some((&tree.symbols, &tree.comments, text)),
     };
     let found = Classes::default().resolve(
         &[],
@@ -151,6 +156,90 @@ fn super_in_a_class_with_no_parent() {
         &Target::Member(member),
     );
     assert!(found.is_none());
+}
+
+#[test]
+fn structs_and_enums_named_with_their_class() {
+    let project = project();
+    let root = project.path();
+    let mut classes = Classes::default();
+    // A field of a `Class.Struct` local.
+    let (markdown, file, text) = resolve(&mut classes, root, member("Depth", 0)).unwrap();
+    assert_eq!((file.as_str(), text.as_str()), ("Pawn.uc", "Depth"));
+    assert!(markdown.contains("*struct member in Pawn*"), "{markdown}");
+    assert!(resolve(&mut classes, root, member("Mood", 0)).is_some());
+    // Values of the enum, inherited here; and a struct's missing field.
+    let (markdown, ..) = resolve(&mut classes, root, target("MOOD_Calm")).unwrap();
+    assert!(markdown.contains("*enum value in Pawn*"), "{markdown}");
+    let source = FOO.replace("Cut.Depth", "Cut.Nope");
+    let tree = usagi_core::parse_program(&source).unwrap();
+    let nope = (tree.symbols.member_uses().iter()).find(|m| m.name.eq_ignore_ascii_case("Nope"));
+    let current = Current {
+        path: root.join("Mine").join("Classes").join("Foo.uc"),
+        tree: Some((&tree.symbols, &tree.comments, &source)),
+    };
+    let target = Target::Member(nope.unwrap().clone());
+    let found = classes.resolve(
+        &[root.to_path_buf()],
+        &Precedences::default(),
+        &current,
+        &target,
+    );
+    assert!(found.is_none());
+}
+
+/// `Thing` declares an enum and a function that takes a `Mod.Gun` whose
+/// class `Gun` declares nothing it uses: values of another class's enum are
+/// found through the classes the document declares things with.
+#[test]
+fn values_of_other_classes_enums() {
+    let project = project();
+    let root = project.path();
+    let folder = root.join("Mod").join("Classes");
+    std::fs::write(
+        folder.join("Radio.uc"),
+        "class Radio extends Actor;\nenum EAnswer { ANSWER_Yes, ANSWER_No };\nstruct Reply { var EAnswer A; };\n",
+    )
+    .unwrap();
+    let text = "class Caller extends Actor;\nfunction F(Radio.Reply R) { if (R.A == ANSWER_No) { Gone = 1; } }\n";
+    let tree = usagi_core::parse_program(text).unwrap();
+    let current = Current {
+        path: root.join("Mine").join("Classes").join("Caller.uc"),
+        tree: Some((&tree.symbols, &tree.comments, text)),
+    };
+    let mut classes = Classes::default();
+    let used = |name: &str| {
+        let uses = tree.symbols.unresolved_uses();
+        Target::Use(
+            uses.iter()
+                .find(|u| u.name.eq_ignore_ascii_case(name))
+                .unwrap()
+                .clone(),
+        )
+    };
+    let roots = [root.to_path_buf()];
+    let found = classes.resolve(
+        &roots,
+        &Precedences::default(),
+        &current,
+        &used("ANSWER_No"),
+    );
+    assert!(found.unwrap().markdown.contains("*enum value in Radio*"));
+    assert!(
+        classes
+            .resolve(&roots, &Precedences::default(), &current, &used("Gone"))
+            .is_none()
+    );
+
+    // What highlighting is told: the enum value; nothing for what isn't
+    // found.
+    let uses = tree.symbols.unresolved_uses();
+    let classified = classes.classify(&roots, &Precedences::default(), &current, uses);
+    let at = text.find("ANSWER_No").unwrap();
+    assert_eq!(
+        classified,
+        vec![(at, (crate::semantic::Kind::EnumMember, 0))]
+    );
 }
 
 #[test]

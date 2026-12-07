@@ -247,6 +247,7 @@ runs against, so it should say which packages it checked.
        `var Actor A`, `local Pawn P`, `function Actor F(Pawn Other)`), and
        both halves of a struct or enum named with its class
        (`local DarkestHourGame.ArtilleryResponse R`);
+     - the class's own name, after `class`;
      - a name after `extends`, `expands` or `within`, or in `class<...>` or
        `array<...>`;
      - the class before an object literal (`Texture'...'`).
@@ -255,8 +256,18 @@ runs against, so it should say which packages it checked.
      and neither do the compiler's types (`Name=G` is a property).
    - **Names** come from the last tree's symbol table: properties,
      functions, parameters, locals, constants, enums and their values,
-     structs, states and labels. Names declared in other classes are
-     coloured as functions when called and as variables otherwise.
+     structs, states and labels. A `const` and a `var const` are
+     `readOnly`, which themes colour as constants, as they do enum values.
+   - **Names declared in other classes** are coloured as functions when
+     called and as variables otherwise, until the lookups thread has found
+     what they are (`Classes::classify`). After each parse, the worker
+     sends it the tree's table, and it looks up each name the file uses but
+     doesn't declare, as hover does. The main loop adds what it finds to
+     that version's names and asks the editor to fetch the tokens again.
+     The classification comes on the same queue as the tree, after it; if
+     the document has parsed again since, it's dropped. On Darkest Hour
+     it takes 8 to 26 ms after a parse, once the class's chain is read
+     (0.3 to 0.6 s the first time).
      - When the tree is of the current text, each name is coloured by what
        it declares or refers to, by position.
      - When the text has changed since, each name is coloured by what the
@@ -364,9 +375,20 @@ runs against, so it should say which packages it checked.
        that declares it, and the comments above it. A comment counts only
        if it starts its own line, and rules (`-----`, `=====`) are left
        out.
+     - **Structs.** A member of a struct (`Response.Type`) is found in the
+       struct's own scope, as `typing` finds it, whether the struct is
+       named alone or with its class (`DarkestHourGame.ArtilleryResponse`).
+     - **Other classes' enums.** UCC finds a value of an enum another
+       class declares through the type it expects (`Hint->Enum` in
+       `FScriptCompiler::GetToken`): the other side of a comparison or
+       assignment, or a `switch`'s subject. The table doesn't record those,
+       so a value not found in the class's chain is looked for in the enums
+       of the classes the document declares things with (its variables',
+       locals', arguments' and return types, and the class in
+       `Class.Struct`).
      - **Not yet:**
        - classes that only compiled packages have;
-       - struct members (`Loc.X`);
+       - members of a struct a struct extends;
        - references across the project, which needs every class (a
          background index, as `usagi lint` builds);
        - object literals.

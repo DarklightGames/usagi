@@ -30,7 +30,7 @@ use crate::edits::Edits;
 use crate::navigation::{self, Tree};
 use crate::semantic::{self, Names};
 use crate::uri_to_path;
-use crate::worker::{Analysed, Job, Resolve, Want};
+use crate::worker::{Analysed, Classified, Done, Job, Resolve, Want};
 
 /// How long to wait after a change before parsing, so that typing doesn't
 /// parse on every key.
@@ -49,7 +49,7 @@ struct Reported {
 pub struct Server {
     client: Sender<Message>,
     jobs: Sender<Job>,
-    results: Receiver<Analysed>,
+    results: Receiver<Done>,
     /// Completions, for the packages thread.
     completions: Sender<completion::Job>,
     documents: HashMap<Uri, Document>,
@@ -72,7 +72,7 @@ impl Server {
     pub fn new(
         client: Sender<Message>,
         jobs: Sender<Job>,
-        results: Receiver<Analysed>,
+        results: Receiver<Done>,
         completions: Sender<completion::Job>,
         refresh: bool,
     ) -> Self {
@@ -111,11 +111,11 @@ impl Server {
                         Message::Response(_) => {}
                     }
                 }
-                recv(self.results) -> analysed => {
-                    if let Ok(analysed) = analysed {
-                        self.analysed(analysed);
-                    }
-                }
+                recv(self.results) -> done => match done {
+                    Ok(Done::Analysed(analysed)) => self.analysed(analysed),
+                    Ok(Done::Classified(classified)) => self.classified(classified),
+                    Err(_) => {}
+                },
                 recv(timer) -> _ => self.start_due(),
             }
         }
@@ -395,7 +395,8 @@ impl Server {
         self.publish(uri.clone(), diagnostics, Some(version));
         let problems = analysis.problems;
         if let Some(tree) = analysis.tree {
-            self.names.insert(uri.clone(), Names::new(version, &tree));
+            let names = Names::new(version, &tree);
+            self.names.insert(uri.clone(), names);
             self.trees.insert(
                 uri.clone(),
                 Tree {
@@ -406,18 +407,37 @@ impl Server {
                 },
             );
             // The names can now be coloured by what they refer to.
-            if self.refresh {
-                self.last_request += 1;
-                let request = Request::new(
-                    self.last_request.into(),
-                    SemanticTokensRefresh::METHOD.to_string(),
-                    (),
-                );
-                let _ = self.client.send(request.into());
-            }
+            self.refresh_tokens();
         }
         // Only the problems of this version have fixes that fit the text.
         self.reported.insert(uri, Reported { version, problems });
+    }
+
+    /// What the lookups found the names from other classes in a version of
+    /// a document are. It comes after that version's tree, on the same
+    /// queue: the worker sends the tree before it asks for this. If the
+    /// document has parsed again since, it's out of date, and the next one
+    /// is on its way.
+    fn classified(&mut self, classified: Classified) {
+        if let Some(names) = (self.names.get_mut(&classified.uri))
+            .filter(|names| names.version == classified.version)
+        {
+            names.classified(&classified.classes);
+            self.refresh_tokens();
+        }
+    }
+
+    /// Asks the editor to fetch the tokens again, if it can.
+    fn refresh_tokens(&mut self) {
+        if self.refresh {
+            self.last_request += 1;
+            let request = Request::new(
+                self.last_request.into(),
+                SemanticTokensRefresh::METHOD.to_string(),
+                (),
+            );
+            let _ = self.client.send(request.into());
+        }
     }
 
     fn publish(&self, uri: Uri, diagnostics: Vec<Diagnostic>, version: Option<i32>) {

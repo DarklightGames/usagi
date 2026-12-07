@@ -61,6 +61,20 @@ pub struct Resolve {
     pub name: Range<usize>,
 }
 
+/// What the worker and the lookups thread send the main loop.
+pub enum Done {
+    Analysed(Analysed),
+    Classified(Classified),
+}
+
+/// What the names a document uses but doesn't declare are, by where each
+/// starts in a version of its text.
+pub struct Classified {
+    pub uri: Uri,
+    pub version: i32,
+    pub classes: Vec<(usize, crate::semantic::Class)>,
+}
+
 /// A finished analysis, for the main loop.
 pub struct Analysed {
     pub uri: Uri,
@@ -71,7 +85,7 @@ pub struct Analysed {
 /// Starts the worker. It runs until `jobs` is closed.
 pub fn spawn(
     jobs: Receiver<Job>,
-    results: Sender<Analysed>,
+    results: Sender<Done>,
     client: Sender<Message>,
     roots: Vec<PathBuf>,
 ) -> std::thread::JoinHandle<()> {
@@ -80,7 +94,7 @@ pub fn spawn(
         .stack_size(usagi_core::STACK_SIZE)
         .spawn(move || {
             let (lookups, asked) = crossbeam_channel::unbounded();
-            let classes = crate::classes::spawn(asked, client.clone());
+            let classes = crate::classes::spawn(asked, client.clone(), results.clone());
             let mut worker = Worker {
                 client,
                 roots,
@@ -132,7 +146,7 @@ struct Worker {
 }
 
 impl Worker {
-    fn run(&mut self, job: Job, results: &Sender<Analysed>) {
+    fn run(&mut self, job: Job, results: &Sender<Done>) {
         match job {
             Job::Analyse {
                 uri,
@@ -155,11 +169,24 @@ impl Worker {
                         });
                     }
                 }
-                let _ = results.send(Analysed {
+                // Then what the names from other classes are, once the main
+                // loop has the tree.
+                let classify = (analysis.tree.as_ref()).map(|tree| Ask::Classify {
+                    uri: uri.clone(),
+                    version,
+                    path: path.clone().unwrap_or_default(),
+                    roots: self.source_roots(path.as_deref()),
+                    precedences: config.settings.precedences.clone(),
+                    table: Box::new(tree.symbols.clone()),
+                });
+                let _ = results.send(Done::Analysed(Analysed {
                     uri,
                     version,
                     analysis,
-                });
+                }));
+                if let Some(classify) = classify {
+                    let _ = self.lookups.send(classify);
+                }
             }
             Job::Format { id, text, path } => {
                 let config = self.config(path.as_deref());

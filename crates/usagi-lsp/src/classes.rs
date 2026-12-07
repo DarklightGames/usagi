@@ -21,21 +21,21 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use usagi_core::ProgramResult;
 use usagi_core::operators::Precedences;
-use usagi_core::project::{ClassId, Declaration, Lookup, Origin, Parent, Project};
+use usagi_core::project::{ClassId, Declaration, Origin, Parent, Project};
 use usagi_core::symbols::{MemberOf, MemberUse, Namespace, ReferenceKind, ScopeKind, SymbolTable};
-use usagi_core::symbols::{Operand, TypeRef, UnresolvedUse};
-use usagi_core::typing::type_of;
+use usagi_core::symbols::{Operand, SymbolKind, TypeRef, UnresolvedUse};
+use usagi_core::typing::{Typed, type_of};
 use usagi_runtime::game::find_ci;
 
 use crossbeam_channel::{Receiver, Sender};
 use lsp_server::{Message, Response};
-use lsp_types::{Hover, HoverContents, Location, MarkupContent, MarkupKind};
+use lsp_types::{Hover, HoverContents, Location, MarkupContent, MarkupKind, Uri};
 
 use crate::document::Document;
 use crate::navigation::describe;
-use crate::worker::{Resolve, Want};
+use crate::semantic::{Class, symbol_class};
+use crate::worker::{Classified, Done, Resolve, Want};
 
 /// What the lookups thread is asked, with the game's source roots (the
 /// mod's first) and how its operators group.
@@ -45,6 +45,16 @@ pub enum Ask {
         job: Box<Resolve>,
         roots: Vec<PathBuf>,
         precedences: Precedences,
+    },
+    /// What the names a document uses but doesn't declare are, for
+    /// highlighting: answered to the main loop.
+    Classify {
+        uri: Uri,
+        version: i32,
+        path: PathBuf,
+        roots: Vec<PathBuf>,
+        precedences: Precedences,
+        table: Box<SymbolTable>,
     },
     /// Read a class and its parents, so that a document that extends it
     /// finds them read when it's first asked.
@@ -57,7 +67,11 @@ pub enum Ask {
 
 /// Starts the thread that looks names up in the project's classes, with
 /// the parser's large stack. It runs until `asked` is closed.
-pub fn spawn(asked: Receiver<Ask>, client: Sender<Message>) -> std::thread::JoinHandle<()> {
+pub fn spawn(
+    asked: Receiver<Ask>,
+    client: Sender<Message>,
+    done: Sender<Done>,
+) -> std::thread::JoinHandle<()> {
     std::thread::Builder::new()
         .name("usagi-lsp-classes".to_string())
         .stack_size(usagi_core::STACK_SIZE)
@@ -72,6 +86,26 @@ pub fn spawn(asked: Receiver<Ask>, client: Sender<Message>) -> std::thread::Join
                     } => {
                         let response = classes.answer(*job, &roots, &precedences);
                         let _ = client.send(response.into());
+                    }
+                    Ask::Classify {
+                        uri,
+                        version,
+                        path,
+                        roots,
+                        precedences,
+                        table,
+                    } => {
+                        let current = Current {
+                            path,
+                            tree: Some((&table, &[], "")),
+                        };
+                        let uses = table.unresolved_uses();
+                        let classes = classes.classify(&roots, &precedences, &current, uses);
+                        let _ = done.send(Done::Classified(Classified {
+                            uri,
+                            version,
+                            classes,
+                        }));
                     }
                     Ask::Warm {
                         roots,
@@ -110,11 +144,11 @@ pub struct Source {
     pub document: Document,
 }
 
-/// The document the lookup is for: its path, and its last tree and the text
-/// it was parsed from, if it has one.
+/// The document the lookup is for: its path, and its last tree's table, its
+/// comments and the text it was parsed from, if it has one.
 pub struct Current<'a> {
     pub path: PathBuf,
-    pub tree: Option<(&'a ProgramResult, &'a str)>,
+    pub tree: Option<(&'a SymbolTable, &'a [Range<usize>], &'a str)>,
 }
 
 /// Where a declaration is: in the document's last tree, or in a class's
@@ -228,7 +262,8 @@ impl Classes {
     fn answer(&mut self, job: Resolve, roots: &[PathBuf], precedences: &Precedences) -> Response {
         let current = Current {
             path: job.path.clone().unwrap_or_default(),
-            tree: (job.tree.as_ref()).map(|(tree, text)| (&**tree, &**text)),
+            tree: (job.tree.as_ref())
+                .map(|(tree, text)| (&tree.symbols, tree.comments.as_slice(), &**text)),
         };
         let found = self.resolve(roots, precedences, &current, &job.target);
         let now = Document::new(job.text, 0);
@@ -267,6 +302,36 @@ impl Classes {
         current: &Current,
         target: &Target,
     ) -> Option<Found> {
+        self.session(roots, precedences, current).resolve(target)
+    }
+
+    /// What the names the document uses but doesn't declare are, by where
+    /// each starts, for highlighting: those found in its parents, or as a
+    /// value of another class's enum.
+    pub fn classify(
+        &mut self,
+        roots: &[PathBuf],
+        precedences: &Precedences,
+        current: &Current,
+        uses: &[UnresolvedUse],
+    ) -> Vec<(usize, Class)> {
+        let mut session = self.session(roots, precedences, current);
+        let mut classes = Vec::new();
+        for used in uses {
+            if let Some(found) = session.use_declaration(used) {
+                let class = symbol_class(&session.project.symbol(found).kind);
+                classes.push((used.span.start, class));
+            }
+        }
+        classes
+    }
+
+    fn session<'a>(
+        &'a mut self,
+        roots: &[PathBuf],
+        precedences: &'a Precedences,
+        current: &'a Current<'a>,
+    ) -> Session<'a> {
         let index = self.index(roots);
         let mut session = Session {
             classes: self,
@@ -277,8 +342,9 @@ impl Classes {
             sources: HashMap::new(),
             tried: HashSet::new(),
             project: Project::build(Vec::new()),
+            enum_values: None,
         };
-        if let Some((tree, _)) = current.tree {
+        if let Some((table, ..)) = current.tree {
             let root = roots
                 .iter()
                 .position(|r| current.path.starts_with(r))
@@ -288,14 +354,14 @@ impl Classes {
                 package: package_of(&current.path),
                 path: current.path.clone(),
             };
-            if let Some(class) = tree.symbols.class() {
+            if let Some(class) = table.class() {
                 // The file is the class: the one on disk is older.
                 session.tried.insert(class.name.to_lowercase());
             }
-            session.files.push((origin, tree.symbols.clone()));
+            session.files.push((origin, table.clone()));
             session.rebuild();
         }
-        session.resolve(target)
+        session
     }
 }
 
@@ -309,6 +375,9 @@ struct Session<'a> {
     /// The classes looked for in the index, in lowercase.
     tried: HashSet<String>,
     project: Project,
+    /// The values of the enums of the classes the document declares things
+    /// with, by name in lowercase, once they're needed.
+    enum_values: Option<HashMap<String, Declaration>>,
 }
 
 /// The class a type names, if it's a class or an object of one.
@@ -326,8 +395,19 @@ impl Session<'_> {
     }
 
     /// Loads the class `name` from the index, the first time it's asked
-    /// for. Whether anything was loaded.
+    /// for, and builds the project again. Whether anything was loaded.
     fn load(&mut self, name: &str) -> bool {
+        let loaded = self.add(name);
+        if loaded {
+            self.rebuild();
+        }
+        loaded
+    }
+
+    /// Adds the class `name` from the index to the files, the first time
+    /// it's asked for, without building the project again. Whether anything
+    /// was added.
+    fn add(&mut self, name: &str) -> bool {
         if !self.tried.insert(name.to_lowercase()) {
             return false;
         }
@@ -344,9 +424,6 @@ impl Session<'_> {
                 self.sources.insert(path, source);
                 loaded = true;
             }
-        }
-        if loaded {
-            self.rebuild();
         }
         loaded
     }
@@ -384,20 +461,48 @@ impl Session<'_> {
     }
 
     /// The type of `operand` in `scope` of the document's class, with the
-    /// classes it goes through loaded.
-    fn class_of(
-        &mut self,
-        scope: usagi_core::symbols::ScopeId,
-        operand: &Operand,
-    ) -> Option<(ClassId, String)> {
+    /// classes it goes through loaded: each class, and the class a struct or
+    /// enum is named with (`Class.Struct`).
+    fn typed(&mut self, scope: usagi_core::symbols::ScopeId, operand: &Operand) -> Option<Typed> {
         if let Operand::Member(inner, _) | Operand::Index(inner) | Operand::Call(inner) = operand {
-            self.class_of(scope, inner);
+            if let Some(inner) = self.typed(scope, inner) {
+                self.load_type(&inner);
+            }
         }
-        let current = self.current()?;
-        let typed = type_of(&self.project, current, scope, operand)?;
-        let name = class_name(&typed.type_)?.to_string();
-        let class = self.class(&name)?;
-        Some((class, name))
+        type_of(&self.project, self.current()?, scope, operand)
+    }
+
+    /// Loads the class `typed` names, or the class a struct or enum it
+    /// names is declared in, with their parents.
+    fn load_type(&mut self, typed: &Typed) {
+        if let Some(name) = class_name(&typed.type_) {
+            let owner = name.split('.').next().unwrap_or(name).to_string();
+            self.class(&owner);
+        }
+    }
+
+    /// The member `name` in `namespace` of what `typed` is: a class's, or a
+    /// struct's field.
+    fn member_of(&self, typed: &Typed, namespace: Namespace, name: &str) -> Option<Declaration> {
+        let type_name = class_name(&typed.type_)?;
+        if let Some(class) = self.project.class_from(typed.class, type_name) {
+            return self.project.lookup(class, namespace, name).found();
+        }
+        // A struct (`Struct` or `Class.Struct`), as `typing` finds its
+        // members: in the struct's own scope.
+        let struct_ = self.project.resolve_type(typed.class, type_name).found()?;
+        let table = self.project.table(struct_.class);
+        let (scope, _) =
+            (table.scopes()).find(|(_, scope)| scope.kind == ScopeKind::Struct(struct_.symbol))?;
+        let name = usagi_core::ast::Identifier::new(name);
+        let symbol = *table
+            .scope(scope)
+            .declarations(Namespace::Value, &name)
+            .first()?;
+        Some(Declaration {
+            class: struct_.class,
+            symbol,
+        })
     }
 
     fn resolve(&mut self, target: &Target) -> Option<Found> {
@@ -407,19 +512,7 @@ impl Session<'_> {
                 let class = self.class(class)?;
                 self.project.lookup(class, Namespace::Type, name).found()?
             }
-            Target::Use(used) => {
-                let current = self.current_chain()?;
-                let state = self.state_of(current, used.scope);
-                used.namespaces.iter().find_map(|&namespace| {
-                    match (&state, namespace) {
-                        (Some(state), Namespace::Function) => self
-                            .project
-                            .lookup_function_in_state(current, state, &used.name),
-                        _ => self.project.lookup(current, namespace, &used.name),
-                    }
-                    .found()
-                })?
-            }
+            Target::Use(used) => self.use_declaration(used)?,
             Target::Member(member) => {
                 let namespace = match (&member.of, member.kind) {
                     (MemberOf::Default(_), _) => Namespace::Value,
@@ -429,6 +522,19 @@ impl Session<'_> {
                     _ => Namespace::Value,
                 };
                 let class = match &member.of {
+                    MemberOf::Object(operand)
+                    | MemberOf::Static(operand)
+                    | MemberOf::Default(operand) => {
+                        // The document's own chain first, for the names the
+                        // operand uses; then what its type names, and its
+                        // type again, in the project as it is then.
+                        self.current_chain()?;
+                        let typed = self.typed(member.scope, operand)?;
+                        self.load_type(&typed);
+                        let typed = self.typed(member.scope, operand)?;
+                        let found = self.member_of(&typed, namespace, &member.name)?;
+                        return self.found(found);
+                    }
                     MemberOf::Super(None) => {
                         let current = self.current_chain()?;
                         match self.project.parent(current) {
@@ -437,23 +543,93 @@ impl Session<'_> {
                         }
                     }
                     MemberOf::Super(Some(name)) => self.class(name)?,
-                    MemberOf::Object(operand)
-                    | MemberOf::Static(operand)
-                    | MemberOf::Default(operand) => {
-                        // The document's own chain first, for the names the
-                        // operand uses.
-                        self.current_chain()?;
-                        let (_, name) = self.class_of(member.scope, operand)?;
-                        self.project.class(&name)?
-                    }
                 };
-                match self.project.lookup(class, namespace, &member.name) {
-                    Lookup::Found(declaration) => declaration,
-                    _ => return None,
-                }
+                self.project
+                    .lookup(class, namespace, &member.name)
+                    .found()?
             }
         };
         self.found(declaration)
+    }
+
+    /// The declaration a name the document uses but doesn't declare refers
+    /// to: in the class's chain (a state's own functions first), or a
+    /// value of another class's enum.
+    fn use_declaration(&mut self, used: &UnresolvedUse) -> Option<Declaration> {
+        let current = self.current_chain()?;
+        let state = self.state_of(current, used.scope);
+        let found = used.namespaces.iter().find_map(|&namespace| {
+            match (&state, namespace) {
+                (Some(state), Namespace::Function) => self
+                    .project
+                    .lookup_function_in_state(current, state, &used.name),
+                _ => self.project.lookup(current, namespace, &used.name),
+            }
+            .found()
+        });
+        let value = used.namespaces.contains(&Namespace::Value);
+        found.or_else(|| {
+            value
+                .then(|| self.foreign_enum_value(current, &used.name))
+                .flatten()
+        })
+    }
+
+    /// A value of an enum another class declares, which UCC finds through
+    /// the type the value is expected to have (`Hint->Enum` in
+    /// `FScriptCompiler::GetToken`, `Editor/Src/UnScrCom.cpp`): the other
+    /// side of a comparison or assignment, or a `switch`'s subject. The
+    /// file's table doesn't record those, but a class can only expect a
+    /// type it declares something with, so the enums looked in are those
+    /// of the classes the document's declarations name as types (`var
+    /// Gun G`, `local DarkestHourGame.ArtilleryResponse R`).
+    fn foreign_enum_value(&mut self, current: ClassId, name: &str) -> Option<Declaration> {
+        if self.enum_values.is_none() {
+            self.load_declared_types(current);
+            let mut values = HashMap::new();
+            for class in self.project.classes() {
+                for (symbol, declared) in self.project.table(class).iter() {
+                    if matches!(declared.kind, SymbolKind::EnumValue { .. }) {
+                        let found = Declaration { class, symbol };
+                        values.entry(declared.name.to_lowercase()).or_insert(found);
+                    }
+                }
+            }
+            self.enum_values = Some(values);
+        }
+        self.enum_values
+            .as_ref()?
+            .get(&name.to_lowercase())
+            .copied()
+    }
+
+    /// Loads the classes the document's declarations name as types, all at
+    /// once: the project is built again once.
+    fn load_declared_types(&mut self, current: ClassId) {
+        let mut owners: Vec<String> = Vec::new();
+        for symbol in self.project.table(current).symbols() {
+            let type_ = match &symbol.kind {
+                SymbolKind::Function { return_type, .. } => return_type.as_ref(),
+                kind => kind.type_(),
+            };
+            if let Some(type_name) = type_.and_then(class_name) {
+                let owner = type_name
+                    .split('.')
+                    .next()
+                    .unwrap_or(type_name)
+                    .to_lowercase();
+                if !owners.contains(&owner) {
+                    owners.push(owner);
+                }
+            }
+        }
+        let mut added = false;
+        for owner in &owners {
+            added |= self.add(owner);
+        }
+        if added {
+            self.rebuild();
+        }
     }
 
     /// The state whose code `scope` is in, if it's in one.
@@ -474,8 +650,8 @@ impl Session<'_> {
     /// a loaded class's.
     fn text(&self, path: &Path) -> Option<(&str, &[Range<usize>])> {
         if *path == self.current.path {
-            let (tree, text) = self.current.tree?;
-            return Some((text, &tree.comments));
+            let (_, comments, text) = self.current.tree?;
+            return Some((text, comments));
         }
         let source = self.sources.get(path)?;
         Some((&source.document.text, &source.comments))

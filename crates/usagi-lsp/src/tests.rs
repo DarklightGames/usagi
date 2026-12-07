@@ -829,3 +829,57 @@ fn hover_and_definition_through_the_projects_source() {
     assert_eq!(hover(&mut client, 3, 0), None);
     client.shutdown();
 }
+
+#[test]
+fn names_from_other_classes_are_coloured_once_looked_up() {
+    use crate::semantic::Kind;
+    use lsp_types::request::SemanticTokensFullRequest;
+    use lsp_types::{
+        SemanticTokens, SemanticTokensParams, SemanticTokensWorkspaceClientCapabilities,
+        WorkspaceClientCapabilities,
+    };
+
+    let game = tempfile::tempdir().unwrap();
+    let root = game.path();
+    std::fs::create_dir_all(root.join("System")).unwrap();
+    std::fs::write(root.join("System").join("Default.ini"), "[Core.System]\r\n").unwrap();
+    let classes = root.join("Engine").join("Classes");
+    std::fs::create_dir_all(&classes).unwrap();
+    std::fs::write(
+        classes.join("Pawn.uc"),
+        "class Pawn extends Object;\nenum EMood { MOOD_Calm };\nvar EMood Mood;\n",
+    )
+    .unwrap();
+    let foo = uri(&root.join("Mine").join("Classes").join("Foo.uc"));
+    let capabilities = ClientCapabilities {
+        workspace: Some(WorkspaceClientCapabilities {
+            semantic_tokens: Some(SemanticTokensWorkspaceClientCapabilities {
+                refresh_support: Some(true),
+            }),
+            ..WorkspaceClientCapabilities::default()
+        }),
+        ..ClientCapabilities::default()
+    };
+    let mut client = Client::start_with(None, capabilities);
+    client.open(
+        &foo,
+        "class Foo extends Pawn;\nfunction F() { Mood = MOOD_Calm; }\n",
+    );
+    // Once for the tree, and once more for what the lookups found.
+    client.next("workspace/semanticTokens/refresh");
+    client.next("workspace/semanticTokens/refresh");
+    let params = SemanticTokensParams {
+        text_document: TextDocumentIdentifier::new(foo.clone()),
+        work_done_progress_params: Default::default(),
+        partial_result_params: Default::default(),
+    };
+    let tokens: SemanticTokens = serde_json::from_value(
+        client
+            .request(SemanticTokensFullRequest::METHOD, params)
+            .unwrap(),
+    )
+    .unwrap();
+    let types: Vec<u32> = tokens.data.iter().map(|t| t.token_type).collect();
+    assert!(types.contains(&(Kind::EnumMember as u32)), "{types:?}");
+    client.shutdown();
+}

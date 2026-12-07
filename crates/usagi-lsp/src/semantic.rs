@@ -17,6 +17,7 @@
 use std::collections::HashMap;
 
 use lsp_types::{SemanticToken, SemanticTokenModifier, SemanticTokenType, SemanticTokensLegend};
+use usagi_core::ast::VarModifier;
 use usagi_core::lexer::{Token, TokenKind, lex};
 use usagi_core::{ProgramResult, ReferenceKind, SymbolKind};
 
@@ -82,7 +83,7 @@ pub fn legend() -> SemanticTokensLegend {
 const BUILT_IN_TYPES: &[&str] = &["bool", "byte", "float", "int", "name", "pointer", "string"];
 
 /// A class and modifiers for a name.
-type Class = (Kind, u32);
+pub(crate) type Class = (Kind, u32);
 
 /// What the names of a document are, from its last tree.
 #[derive(Default)]
@@ -139,6 +140,12 @@ impl Names {
         names
     }
 
+    /// What the lookups found the names declared in other classes are, by
+    /// where each starts, for the version of the text the names are of.
+    pub fn classified(&mut self, classes: &[(usize, Class)]) {
+        self.by_offset.extend(classes.iter().copied());
+    }
+
     fn class(&self, current: bool, start: usize, text: &str) -> Option<Class> {
         if current {
             self.by_offset.get(&start).copied()
@@ -148,9 +155,14 @@ impl Names {
     }
 }
 
-fn symbol_class(kind: &SymbolKind) -> Class {
+/// How a name is coloured by what it declares: a `const` and a `var const`
+/// are read-only, which themes colour as constants, as enum values are.
+pub(crate) fn symbol_class(kind: &SymbolKind) -> Class {
     match kind {
         SymbolKind::Const { .. } => (Kind::Variable, READONLY),
+        SymbolKind::Variable { modifiers, .. } if modifiers.contains(&VarModifier::Const) => {
+            (Kind::Property, READONLY)
+        }
         SymbolKind::Variable { .. } | SymbolKind::StructMember { .. } => (Kind::Property, 0),
         SymbolKind::Argument { .. } => (Kind::Parameter, 0),
         SymbolKind::Local { .. } => (Kind::Variable, 0),
@@ -228,7 +240,7 @@ fn significant(tokens: &[Token], i: usize, back: bool) -> Option<usize> {
 
 /// Whether the identifier at `i` names a type, by where it is: before the
 /// name it declares (`var Actor A`, `local Pawn P`, `function Actor F(Pawn
-/// Other)`), after `extends`, `expands` or `within`, or in `class<...>` or
+/// Other)`), after `class`, `extends`, `expands` or `within`, or in `class<...>` or
 /// `array<...>`. Two names in a row are a type and what it declares, in
 /// every declaration UnrealScript has. A struct or enum may be named with
 /// its class (`DarkestHourGame.ArtilleryResponse R`).
@@ -251,7 +263,8 @@ fn is_type_position(text: &str, tokens: &[Token], i: usize) -> bool {
     }
     match significant(tokens, i, true) {
         Some(j) if tokens[j].kind == TokenKind::Keyword => {
-            one_of(j, &["extends", "expands", "within"])
+            // `class Foo`: the class's own name.
+            one_of(j, &["class", "extends", "expands", "within"])
         }
         Some(j) if word(j) == "<" => {
             significant(tokens, j, true).is_some_and(|k| one_of(k, &["class", "array"]))
@@ -370,6 +383,7 @@ mod tests {
         let got = decoded(text, None, 1);
         let expected = [
             (0, 0, "class", Kind::Keyword, 0),
+            (0, 6, "Foo", Kind::Type, 0),
             (0, 10, "extends", Kind::Keyword, 0),
             (0, 18, "Actor", Kind::Type, 0),
             (0, 25, "// é", Kind::Comment, 0),
@@ -517,6 +531,7 @@ defaultproperties
             .map(|(_, _, s, _, m)| (s, m))
             .collect();
         let expected = [
+            ("Foo", 0),
             ("Actor", 0),
             ("Controller", 0),
             ("Pawn", 0),
@@ -533,5 +548,40 @@ defaultproperties
         ];
         let expected: Vec<_> = expected.iter().map(|(s, m)| (s.to_string(), *m)).collect();
         assert_eq!(types, expected);
+    }
+
+    #[test]
+    fn constant_variables_are_read_only() {
+        let kinds = |text: &str| {
+            let tree = usagi_core::parse_program(text).unwrap();
+            let symbol = &tree.symbols.symbols()[0];
+            symbol_class(&symbol.kind)
+        };
+        assert_eq!(
+            kinds("class A;\nvar const int X;\n"),
+            (Kind::Property, READONLY)
+        );
+        assert_eq!(kinds("class A;\nvar int X;\n"), (Kind::Property, 0));
+    }
+
+    #[test]
+    fn names_classified_by_the_lookups() {
+        let text = "class A extends B;\nfunction F() { X = Y; }\n";
+        let tree = usagi_core::parse_program(text).unwrap();
+        let mut names = Names::new(1, &tree);
+        let y = text.find("Y;").unwrap();
+        names.classified(&[(y, (Kind::EnumMember, 0))]);
+        let found: Vec<_> = decoded(text, Some(&names), 1)
+            .into_iter()
+            .filter(|(_, _, s, _, _)| s == "X" || s == "Y")
+            .map(|(_, _, s, k, _)| (s, k))
+            .collect();
+        assert_eq!(
+            found,
+            vec![
+                ("X".to_string(), Kind::Property),
+                ("Y".to_string(), Kind::EnumMember)
+            ]
+        );
     }
 }

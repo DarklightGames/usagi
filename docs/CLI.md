@@ -534,8 +534,9 @@ extension in `editors/vscode` starts it for VS Code.
   classes a lookup needs are read. Hover shows the declaration's line and
   the comments above it. **References** are found within the file only.
 - **Highlighting.** It gives each file's tokens (`semanticTokens/full`),
-  with names coloured by what the file declares them as, and types' names
-  (`var Actor A`, `extends Pawn`, `class<Weapon>`) coloured as types.
+  with names coloured by what they are (declared in the file, or looked up
+  in its parents and the classes it uses), and types' names (`class Foo`,
+  `var Actor A`, `extends Pawn`, `class<Weapon>`) coloured as types.
 
 `--stdio` is accepted and changes nothing, since language clients pass it.
 `--config` and `--no-config` don't apply. It exits with 0 after a shutdown,
