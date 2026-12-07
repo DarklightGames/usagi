@@ -415,4 +415,8 @@ runs against, so it should say which packages it checked.
      lints the game's compiled classes (a `ClassLibrary`, in place of
      `NoLibrary` in `usagi-cli/src/project.rs` and the server's index), and
      report a call when no function, class or type has the name.
+   Inlay hints come with the index (see the [wishlist](WISHLIST.md#language-server)):
+   arguments' names at calls first, from the function's declaration, found
+   as go-to-definition finds it; then enum values' numbers, constants'
+   values, and the functions a declaration overrides.
 6. **A tolerant grammar**, if member completion in broken code needs it.
