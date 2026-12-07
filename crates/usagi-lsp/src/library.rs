@@ -188,11 +188,28 @@ fn search_path(root: &Path, dir: &Path, extension: &str) -> String {
     parts.join("/")
 }
 
+/// The game the folder `dir` is in. Outside a mod's folder, that's the mod
+/// the configuration builds by default (`[build] mod`), as `usagi build`
+/// takes it, if it has one: a mod's source packages are in the game's folder.
+fn find_game(dir: &Path) -> Option<Game> {
+    let game = Game::find(dir)?;
+    if game.mod_root.is_some() {
+        return Some(game);
+    }
+    let modded = usagi_config::find(dir)
+        .and_then(|path| usagi_config::load(Some(&path), false, dir).ok())
+        .and_then(|config| {
+            let name = config.file.build.mod_name.clone()?;
+            Game::find(&usagi_config::game_root(&config).join(name))
+        });
+    Some(modded.unwrap_or(game))
+}
+
 impl Library {
     /// What can be typed at `context`, in the game the folder `dir` is in.
     /// An error says why there's nothing to offer.
     pub fn complete(&mut self, dir: &Path, context: &Context) -> Result<Found, String> {
-        let game = Game::find(dir).ok_or_else(|| {
+        let game = find_game(dir).ok_or_else(|| {
             format!(
                 "{} isn't in a game (no System/Default.ini above it)",
                 dir.display()

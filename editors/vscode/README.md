@@ -19,7 +19,8 @@ What it gives:
   in it (or a subclass's objects), whatever group it's in. The group isn't
   inserted, since UCC finds the object without it, unless two objects have
   the same name. The game is the one the file is in (the folder with
-  `System/Default.ini`).
+  `System/Default.ini`), with the mod `usagi.toml` builds by default
+  (`[build] mod`), if it names one.
 - **Hover, Go to Definition (F12) and Find All References (Shift+F12)**
   for names declared in the same file. While the file doesn't parse, they
   use the last version that did.

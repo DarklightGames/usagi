@@ -271,6 +271,53 @@ fn packages_are_read_again_when_they_change() {
 }
 
 #[test]
+fn the_configurations_mod_outside_its_folder() {
+    let game = game();
+    let root = game.path();
+    // A mod whose `System` folder adds `ModTex.utx` to the game's paths.
+    let system = root.join("MyMod").join("System");
+    std::fs::create_dir_all(&system).unwrap();
+    std::fs::write(
+        system.join("Default.ini"),
+        "[Core.System]\r\n+Paths=../MyMod/System/*.utx\r\n",
+    )
+    .unwrap();
+    let mut b = Builder::new();
+    b.export(0, 0, "Nothing");
+    b.write(&system, "ModTex.utx");
+    let mut library = Library::default();
+    let packages = |library: &mut Library| {
+        let found = complete(library, &game, "Texture", &[], "");
+        found
+            .items
+            .iter()
+            .map(|i| i.name.clone())
+            .collect::<Vec<_>>()
+    };
+    assert!(!packages(&mut library).contains(&"ModTex".to_string()));
+
+    // The configuration builds it by default.
+    std::fs::write(root.join("usagi.toml"), "[build]\nmod = \"MyMod\"\n").unwrap();
+    let mut library = Library::default();
+    assert!(packages(&mut library).contains(&"ModTex".to_string()));
+    assert!(packages(&mut library).contains(&"Engine".to_string()));
+
+    // In the mod's own folder, it's that mod, whatever the configuration.
+    std::fs::write(root.join("usagi.toml"), "").unwrap();
+    let inside = root.join("MyMod").join("Classes");
+    std::fs::create_dir_all(&inside).unwrap();
+    let found = Library::default()
+        .complete(&inside, &context("Texture", &[], "Mod"))
+        .unwrap();
+    assert_eq!(found.items.len(), 1);
+
+    // One that names a mod that isn't there is the game.
+    std::fs::write(root.join("usagi.toml"), "[build]\nmod = \"Nope\"\n").unwrap();
+    let mut library = Library::default();
+    assert!(packages(&mut library).contains(&"Engine".to_string()));
+}
+
+#[test]
 fn search_paths_read_as_the_ini_writes_them() {
     let root = Path::new("/game");
     let system = root.join("System");

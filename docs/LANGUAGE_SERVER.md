@@ -262,7 +262,10 @@ runs against, so it should say which packages it checked.
      closing quote, and the trigger characters are `'` and `.`.
    - **What.** `library.rs` keeps one `Packages` per game, found from the
      document's folder (`Game::find`), on a thread of its own, so a parse
-     never holds a completion up.
+     never holds a completion up. Outside a mod's folder, the game is the
+     mod the configuration builds by default (`[build] mod`), as `usagi
+     build` takes it, since a mod's source packages are in the game's
+     folder.
      - Before the first `.`, it offers every package on the game's paths:
        for `class'...'`, only script packages (`.u`).
      - After it, the groups directly under the path, then every object

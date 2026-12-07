@@ -524,7 +524,9 @@ extension in `editors/vscode` starts it for VS Code.
   the reference's class or a class that extends it. An object in a group
   inserts just its name, which UCC finds in any group, unless another
   object below the path has the same name. The game is found from the
-  file's folder, as `usagi build` finds it. Its packages are read again when
+  file's folder, as `usagi build` finds it: for a file outside a mod's
+  folder, with the mod the configuration builds by default (`[build] mod`).
+  Its packages are read again when
   they change.
 - **Hover, go to definition and references** for names declared in the
   same file (not yet those inherited or in other classes). Hover shows the
