@@ -1141,6 +1141,41 @@ fn out_arguments_a_function_never_uses() {
     assert!(problems_of(Lint::UnassignedOutArgument, &[OBJECT, orphan]).is_empty());
 }
 
+#[test]
+fn a_default_given_as_an_out_argument() {
+    let base = "class Base extends Object;\n\
+        var int Count;\n\
+        var int Slots[4];\n\
+        var T Other;\n\
+        function Fill(out int X, int Y) {}\n";
+    let source = "class T extends Base;\n\
+        static function Take(out int X) {}\n\
+        function F(T Other)\n\
+        {\n\
+        \x20   Fill(default.Count, 1);\n\
+        \x20   Fill(Count, default.Count);\n\
+        \x20   Fill(Other.default.Count, 1);\n\
+        \x20   Fill(default.Slots[1], 1);\n\
+        \x20   Take(default.Count);\n\
+        \x20   Unknown(default.Count);\n\
+        \x20   global.Fill(default.Count, 1);\n\
+        \x20   Other.Fill(default.Count, 1);\n\
+        \x20   Fill(default.Other.Count, 1);\n\
+        }\n";
+    assert_eq!(
+        problems_of(Lint::DefaultAsOutArgument, &[OBJECT, base, source]),
+        found(&[
+            (5, "default.Count"),
+            (7, "Other.default.Count"),
+            (8, "default.Slots[1]"),
+            (9, "default.Count"),
+            (11, "default.Count"),
+            (12, "default.Count"),
+            (13, "default.Other.Count"),
+        ])
+    );
+}
+
 /// The `(line, text, message, whether it has a fix)` of each R019 problem in
 /// the last source, with the others in the project.
 fn redundant(sources: &[&str]) -> Vec<(usize, String, String, bool)> {
