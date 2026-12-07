@@ -11,6 +11,7 @@ mod completion;
 mod document;
 mod edits;
 mod library;
+mod navigation;
 mod semantic;
 mod server;
 mod worker;
@@ -93,6 +94,9 @@ fn capabilities() -> ServerCapabilities {
             ]),
             ..CodeActionOptions::default()
         })),
+        hover_provider: Some(true.into()),
+        definition_provider: Some(OneOf::Left(true)),
+        references_provider: Some(OneOf::Left(true)),
         completion_provider: Some(CompletionOptions {
             trigger_characters: Some(vec!["'".to_string(), ".".to_string()]),
             ..CompletionOptions::default()

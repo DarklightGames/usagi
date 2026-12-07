@@ -11,20 +11,22 @@ use lsp_types::notification::{
     Notification as _, PublishDiagnostics,
 };
 use lsp_types::request::{
-    CodeActionRequest, Completion, Formatting, Request as _, SemanticTokensFullRequest,
-    SemanticTokensRefresh,
+    CodeActionRequest, Completion, Formatting, GotoDefinition, HoverRequest, References,
+    Request as _, SemanticTokensFullRequest, SemanticTokensRefresh,
 };
 use lsp_types::{
     CodeAction, CodeActionKind, CodeActionOrCommand, CodeActionParams, CompletionParams,
-    Diagnostic, DiagnosticSeverity, DocumentFormattingParams, NumberOrString,
-    PublishDiagnosticsParams, Range, SemanticTokens, SemanticTokensParams, TextEdit, Uri,
-    WorkspaceEdit,
+    Diagnostic, DiagnosticSeverity, DocumentFormattingParams, GotoDefinitionParams, Hover,
+    HoverContents, HoverParams, Location, MarkupContent, MarkupKind, NumberOrString,
+    PublishDiagnosticsParams, Range, ReferenceParams, SemanticTokens, SemanticTokensParams,
+    TextDocumentPositionParams, TextEdit, Uri, WorkspaceEdit,
 };
-use usagi_core::{Applicability, Fix, ProgramError, ProgramErrorSeverity, ProgramResult};
+use usagi_core::{Applicability, Fix, ProgramError, ProgramErrorSeverity};
 
 use crate::completion;
 use crate::document::Document;
 use crate::edits::Edits;
+use crate::navigation::Tree;
 use crate::semantic::{self, Names};
 use crate::uri_to_path;
 use crate::worker::{Analysed, Job};
@@ -36,17 +38,6 @@ const DEBOUNCE: Duration = Duration::from_millis(250);
 /// The kind of the action that applies every safe fix in a file, which an
 /// editor can run on save (`source.fixAll`).
 pub const FIX_ALL: &str = "source.fixAll.usagi";
-
-/// A document's last tree, its problems, and the edits made to the document
-/// since, to move their spans to the text as it is now.
-struct Tree {
-    /// Not used yet: it's for hover and navigation while the text is
-    /// broken.
-    #[allow(dead_code)]
-    result: ProgramResult,
-    problems: Vec<ProgramError>,
-    edits: Edits,
-}
 
 /// The problems last reported for a document, and the version they're for.
 struct Reported {
@@ -180,6 +171,50 @@ impl Server {
                     None => Response::new_ok(id, ()),
                 }
             }
+            HoverRequest::METHOD => match params::<HoverParams>(request) {
+                Ok(params) => {
+                    let hover = self.at(&params.text_document_position_params).and_then(
+                        |(document, tree, offset)| {
+                            let (markdown, name) = tree.hover(offset)?;
+                            Some(Hover {
+                                contents: HoverContents::Markup(MarkupContent {
+                                    kind: MarkupKind::Markdown,
+                                    value: markdown,
+                                }),
+                                range: Some(document.range(name)),
+                            })
+                        },
+                    );
+                    Response::new_ok(id, hover)
+                }
+                Err(response) => response,
+            },
+            GotoDefinition::METHOD => match params::<GotoDefinitionParams>(request) {
+                Ok(params) => {
+                    let position = &params.text_document_position_params;
+                    let found = self.at(position).and_then(|(document, tree, offset)| {
+                        let span = tree.definition(offset)?;
+                        let uri = position.text_document.uri.clone();
+                        Some(Location::new(uri, document.range(span)))
+                    });
+                    Response::new_ok(id, found)
+                }
+                Err(response) => response,
+            },
+            References::METHOD => match params::<ReferenceParams>(request) {
+                Ok(params) => {
+                    let position = &params.text_document_position;
+                    let declaration = params.context.include_declaration;
+                    let found = self.at(position).map(|(document, tree, offset)| {
+                        let uri = &position.text_document.uri;
+                        (tree.references(offset, declaration).into_iter())
+                            .map(|span| Location::new(uri.clone(), document.range(span)))
+                            .collect::<Vec<_>>()
+                    });
+                    Response::new_ok(id, found)
+                }
+                Err(response) => response,
+            },
             SemanticTokensFullRequest::METHOD => match params::<SemanticTokensParams>(request) {
                 Ok(params) => {
                     let uri = &params.text_document.uri;
@@ -198,6 +233,15 @@ impl Server {
             ),
         };
         self.respond(response);
+    }
+
+    /// The document at `position`, its last tree, and the position's
+    /// offset in it as it is now.
+    fn at(&self, position: &TextDocumentPositionParams) -> Option<(&Document, &Tree, usize)> {
+        let uri = &position.text_document.uri;
+        let document = self.documents.get(uri)?;
+        let tree = self.trees.get(uri)?;
+        Some((document, tree, document.offset(position.position)))
     }
 
     fn respond(&self, response: Response) {
@@ -319,6 +363,7 @@ impl Server {
                 uri.clone(),
                 Tree {
                     result: tree,
+                    text: document.text.clone(),
                     problems: problems.clone(),
                     edits: Edits::default(),
                 },

@@ -310,8 +310,19 @@ runs against, so it should say which packages it checked.
      These problems offer no fixes until the text parses again, since
      their edits were found in the old text;
    - chunked reparsing;
-   - hover and go-to-definition, within the file (`SymbolTable`), then
-     across the project (`Project`), and for object literals.
+   - hover, go-to-definition and references within the file (built), in
+     `navigation.rs`, from the last tree's `SymbolTable`: the name at the
+     cursor (or just before it) is a reference (`reference_at`) or a
+     declaration (`symbol_at`).
+     - **Hover** shows the line the symbol is declared on, what kind of
+       symbol it is, and the comments just above the declaration.
+     - **References** are the declaration and `references_to`.
+     - **While the file is broken,** the cursor's offset is moved back
+       through the edits since the tree (`Edits::backward`) and the spans
+       found are moved forward. A name an edit has touched gives nothing.
+     - **Not yet:** inherited and other classes' names, which the file's
+       table can't resolve;
+   - the same across the project (`Project`), and for object literals.
 5. **The lints that need the project.** Index the workspace
    (`Project::build`, as `usagi lint` does), run them on save, and index a
    file again when it changes.

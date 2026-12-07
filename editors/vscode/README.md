@@ -20,6 +20,9 @@ What it gives:
   inserted, since UCC finds the object without it, unless two objects have
   the same name. The game is the one the file is in (the folder with
   `System/Default.ini`).
+- **Hover, Go to Definition (F12) and Find All References (Shift+F12)**
+  for names declared in the same file. While the file doesn't parse, they
+  use the last version that did.
 - **Highlighting.** All of it comes from the server: keywords, comments,
   strings and numbers as soon as it starts, and names (properties,
   functions, parameters, locals, ...) once the file has parsed.

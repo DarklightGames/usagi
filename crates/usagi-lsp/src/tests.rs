@@ -367,7 +367,7 @@ fn reads_the_configuration_and_follows_its_changes() {
 fn answers_unknown_and_malformed_requests() {
     let mut client = Client::start(None);
     assert_eq!(
-        client.request("textDocument/hover", serde_json::json!({})),
+        client.request("textDocument/rename", serde_json::json!({})),
         Err(lsp_server::ErrorCode::MethodNotFound as i32)
     );
     assert_eq!(
@@ -655,5 +655,75 @@ fn problems_stay_where_their_text_is_while_the_text_doesnt_parse() {
     let published = client.diagnostics();
     let found: Vec<_> = published.diagnostics.iter().map(code).collect();
     assert!(!found.contains(&None), "{:?}", published.diagnostics);
+    client.shutdown();
+}
+
+#[test]
+fn hover_definition_and_references_from_the_last_tree() {
+    use lsp_types::request::{GotoDefinition, HoverRequest, References};
+    use lsp_types::{
+        GotoDefinitionParams, HoverParams, ReferenceContext, ReferenceParams,
+        TextDocumentPositionParams,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let foo = uri(&dir.path().join("Foo.uc"));
+    let mut client = Client::start(None);
+    // Nothing before the document is open.
+    let here = |line, column| {
+        TextDocumentPositionParams::new(
+            TextDocumentIdentifier::new(foo.clone()),
+            Position::new(line, column),
+        )
+    };
+    let definition = |client: &mut Client, line, column| {
+        let params = GotoDefinitionParams {
+            text_document_position_params: here(line, column),
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        };
+        let found = client.request(GotoDefinition::METHOD, params).unwrap();
+        serde_json::from_value::<Option<lsp_types::Location>>(found)
+            .unwrap()
+            .map(|l| l.range)
+    };
+    assert_eq!(definition(&mut client, 0, 0), None);
+
+    client.open(
+        &foo,
+        "class Foo extends Actor;\n// Hurt.\nvar int Pain;\n\nfunction F()\n{\n    Pain = 1;\n}\n",
+    );
+    client.diagnostics();
+    assert_eq!(definition(&mut client, 6, 5), Some(range((2, 8), (2, 12))));
+
+    let params = HoverParams {
+        text_document_position_params: here(6, 5),
+        work_done_progress_params: Default::default(),
+    };
+    let hover = client.request(HoverRequest::METHOD, params).unwrap();
+    let hover: lsp_types::Hover = serde_json::from_value(hover).unwrap();
+    let lsp_types::HoverContents::Markup(markup) = hover.contents else {
+        panic!("{hover:?}");
+    };
+    assert!(markup.value.contains("var int Pain;") && markup.value.contains("Hurt."));
+    assert_eq!(hover.range, Some(range((6, 4), (6, 8))));
+
+    let params = ReferenceParams {
+        text_document_position: here(2, 9),
+        work_done_progress_params: Default::default(),
+        partial_result_params: Default::default(),
+        context: ReferenceContext {
+            include_declaration: true,
+        },
+    };
+    let found = client.request(References::METHOD, params).unwrap();
+    let found: Vec<lsp_types::Location> = serde_json::from_value(found).unwrap();
+    let ranges: Vec<_> = found.iter().map(|l| l.range).collect();
+    assert_eq!(ranges, vec![range((2, 8), (2, 12)), range((6, 4), (6, 8))]);
+
+    // Broken by a line inserted above: the last tree still answers, moved.
+    client.change(&foo, 2, range((1, 0), (1, 0)), "var int\n");
+    client.diagnostics();
+    assert_eq!(definition(&mut client, 7, 5), Some(range((3, 8), (3, 12))));
     client.shutdown();
 }

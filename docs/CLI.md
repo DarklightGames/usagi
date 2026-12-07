@@ -526,6 +526,9 @@ extension in `editors/vscode` starts it for VS Code.
   object below the path has the same name. The game is found from the
   file's folder, as `usagi build` finds it. Its packages are read again when
   they change.
+- **Hover, go to definition and references** for names declared in the
+  same file (not yet those inherited or in other classes). Hover shows the
+  declaration's line and the comments above it.
 - **Highlighting.** It gives each file's tokens (`semanticTokens/full`),
   with names coloured by what the file declares them as.
 

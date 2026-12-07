@@ -4,8 +4,9 @@
 //! A tree is kept while the text doesn't parse (see `docs/LANGUAGE_SERVER.md`),
 //! but its spans are offsets in the text it was parsed from. Every change
 //! moves the text after it, so a span found in the tree has to be moved by
-//! each edit since, in order. What an edit replaced is gone: a span in it
-//! has no place in the text as it is now.
+//! each edit since, in order, and an offset in the text as it is now moved
+//! back before it's looked up in the tree. What an edit replaced is gone:
+//! an offset in it has no place in the other text.
 
 use std::ops::Range;
 
@@ -45,6 +46,20 @@ impl Edits {
                 Some(offset)
             } else if offset >= edit.old_end {
                 Some(offset - (edit.old_end - edit.start) + edit.new_len)
+            } else {
+                None
+            }
+        })
+    }
+
+    /// Where the character at `offset`, in the text as it is now, was
+    /// before the edits: `None` if an edit inserted it.
+    pub fn backward(&self, offset: usize) -> Option<usize> {
+        self.edits.iter().rev().try_fold(offset, |offset, edit| {
+            if offset < edit.start {
+                Some(offset)
+            } else if offset >= edit.start + edit.new_len {
+                Some(offset - edit.new_len + (edit.old_end - edit.start))
             } else {
                 None
             }
@@ -92,11 +107,16 @@ mod tests {
         // `a`, `b`, `e`, `f`.
         for (old, new) in [(0, 1), (1, 2), (4, 6), (5, 7), (6, 8)] {
             assert_eq!(edits.forward(old), Some(new), "{old}");
+            assert_eq!(edits.backward(new), Some(old), "{new}");
             assert_eq!(then[old..].chars().next(), now[new..].chars().next());
         }
         // `c` and `d` were replaced.
         assert_eq!(edits.forward(2), None);
         assert_eq!(edits.forward(3), None);
+        // `Z`, ` `, `X` and `Y` were inserted.
+        for new in [0, 3, 4, 5] {
+            assert_eq!(edits.backward(new), None, "{new}");
+        }
     }
 
     #[test]

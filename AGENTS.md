@@ -257,6 +257,7 @@ designs the server and marks what's built.
 | `worker.rs` | The worker thread, with the parser's large stack: parsing and formatting, and each configuration it has loaded. |
 | `analysis.rs` | A document's problems, as `usagi lint` would report them, and where a syntax error is shown. |
 | `document.rs` | A document's text, its changes, and byte offsets as LSP positions (UTF-16). |
+| `navigation.rs` | A document's last tree (`Tree`), and hover, go-to-definition and references within it, through the edits since. |
 | `edits.rs` | The edits made to a document since its last tree, to move the tree's spans to the text as it is now. |
 | `completion.rs` | Where completion applies (the object reference the cursor is in, found with the lexer), and the thread that answers it. |
 | `library.rs` | The games' packages for completion: each game's `Packages`, made again when its packages change, the groups and objects under a path, and which classes extend which. |
