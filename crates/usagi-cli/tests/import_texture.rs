@@ -214,7 +214,9 @@ fn a_tga_is_added_in_place_with_the_transparency_its_alpha_has() {
         .code(0)
         .stdout(format!(
             "Texture'MyPkg.Walls.Brick' added to {} (4×4 RGBA8, 3 mipmaps)\n",
-            Path::new("Textures").join("MyPkg.utx").display()
+            // The path as the command was given it, not rebuilt with this
+            // platform's separator.
+            "Textures/MyPkg.utx"
         ))
         .stderr("");
     let tags = tags(dir.path(), Path::new("Textures/MyPkg.utx"), 1);
@@ -358,7 +360,7 @@ fn a_new_package_has_the_file_format_of_the_games_engine_and_takes_a_texture() {
         .code(0)
         .stdout(format!(
             "Created {} (version {}/{})\n",
-            Path::new("Textures").join("Fresh.utx").display(),
+            "Textures/Fresh.utx",
             engine.version(),
             engine.licensee_version()
         ))
