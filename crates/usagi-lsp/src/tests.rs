@@ -571,12 +571,50 @@ fn completion_starts_over_when_reading_a_package_fails() {
     // It starts over, and reads the package as it is now: `Texture` is gone,
     // so its objects match only their own class.
     let list = complete(&mut client, "X = Texture'MyTex.", 5);
+    let labels: Vec<_> = list
+        .items
+        .iter()
+        .map(|i| {
+            (
+                i.label.as_str(),
+                i.kind,
+                i.label_details
+                    .as_ref()
+                    .and_then(|d| d.description.as_deref()),
+            )
+        })
+        .collect();
     assert_eq!(
-        kinds(&list),
+        labels,
         vec![
-            Some(CompletionItemKind::FOLDER),
-            Some(CompletionItemKind::VALUE)
+            ("Old", Some(CompletionItemKind::FOLDER), None),
+            ("Walls", Some(CompletionItemKind::FOLDER), None),
+            ("Brick", Some(CompletionItemKind::VALUE), Some("Old")),
+            ("Brick", Some(CompletionItemKind::VALUE), Some("Walls")),
+            (
+                "Crack",
+                Some(CompletionItemKind::VALUE),
+                Some("Walls.Cracked")
+            ),
+            ("Sky", Some(CompletionItemKind::VALUE), None),
+            ("Stone", Some(CompletionItemKind::VALUE), Some("Walls")),
         ]
     );
+    // A name two objects have inserts its group, and sorts by it.
+    let inserted: Vec<_> = (list.items.iter())
+        .map(|i| match &i.text_edit {
+            Some(lsp_types::CompletionTextEdit::Edit(edit)) => edit.new_text.as_str(),
+            _ => panic!("{i:?}"),
+        })
+        .collect();
+    assert_eq!(inserted[2..5], ["Old.Brick", "Walls.Brick", "Crack"]);
+    let sorted: Vec<_> = list
+        .items
+        .iter()
+        .map(|i| i.sort_text.clone().unwrap())
+        .collect();
+    let mut resorted = sorted.clone();
+    resorted.sort();
+    assert_eq!(sorted, resorted);
     client.shutdown();
 }

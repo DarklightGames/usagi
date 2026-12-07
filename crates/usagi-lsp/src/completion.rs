@@ -9,8 +9,8 @@ use std::path::PathBuf;
 use crossbeam_channel::{Receiver, Sender};
 use lsp_server::{Message, RequestId, Response};
 use lsp_types::{
-    CompletionItem, CompletionItemKind, CompletionList, CompletionTextEdit, Range as LspRange,
-    TextEdit,
+    CompletionItem, CompletionItemKind, CompletionItemLabelDetails, CompletionList,
+    CompletionTextEdit, Range as LspRange, TextEdit,
 };
 use usagi_core::lexer::{TokenKind, lex};
 
@@ -139,14 +139,20 @@ fn completion_list(job: &Job, found: Result<Found, String>) -> CompletionList {
             // A package or group goes on: `.` accepts it and lists what's
             // in it.
             let goes_on = item.kind != ItemKind::Object;
+            // Groups first, then objects by name, then by group.
+            let sort = format!("{order}{}\u{0}{}", item.name, item.group).to_lowercase();
             CompletionItem {
                 kind: Some(kind),
                 detail: Some(item.detail),
-                sort_text: Some(format!("{order}{}", item.name.to_lowercase())),
+                label_details: (!item.group.is_empty()).then(|| CompletionItemLabelDetails {
+                    detail: None,
+                    description: Some(item.group.clone()),
+                }),
+                sort_text: Some(sort),
                 filter_text: Some(item.name.clone()),
                 text_edit: Some(CompletionTextEdit::Edit(TextEdit::new(
                     job.range,
-                    item.name.clone(),
+                    item.insert,
                 ))),
                 commit_characters: goes_on.then(|| vec![".".to_string()]),
                 label: item.name,

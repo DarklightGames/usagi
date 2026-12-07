@@ -15,8 +15,10 @@ What it gives:
 - **A "Fix all safe usagi problems" action** (`source.fixAll.usagi`).
 - **Format Document**, in the house style (`usagi format`).
 - **Completion of object references.** Type `Texture'` to list the
-  game's packages, then `.` for the groups and objects in one, of that
-  class or a subclass. The game is the one the file is in (the folder with
+  game's packages, then `.` for a package's groups and then every texture
+  in it (or a subclass's objects), whatever group it's in. The group isn't
+  inserted, since UCC finds the object without it, unless two objects have
+  the same name. The game is the one the file is in (the folder with
   `System/Default.ini`).
 - **Highlighting.** All of it comes from the server: keywords, comments,
   strings and numbers as soon as it starts, and names (properties,

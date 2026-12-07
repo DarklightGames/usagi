@@ -40,8 +40,8 @@ pub(crate) fn game() -> TempDir {
     dir
 }
 
-/// Writes `MyTex.utx`: `Walls.Brick`, `Walls.Stone`, `Sky` (textures),
-/// `Boom` (a sound), `Rock` (a static mesh, a class the engine declares in
+/// Writes `MyTex.utx`: textures `Walls.Brick`, `Walls.Stone`,
+/// `Walls.Cracked.Crack`, `Old.Brick` and `Sky`, `Boom` (a sound), `Rock` (a static mesh, a class the engine declares in
 /// C++ alone), `Knot` (a `Loop`), and `more` textures at the top.
 fn textures(root: &Path, more: &[&str]) {
     let mut b = Builder::new();
@@ -52,6 +52,10 @@ fn textures(root: &Path, more: &[&str]) {
     let walls = b.export(group, 0, "Walls");
     b.export(texture, walls, "Brick");
     b.export(texture, walls, "Stone");
+    let cracked = b.export(group, walls, "Cracked");
+    b.export(texture, cracked, "Crack");
+    let old = b.export(group, 0, "Old");
+    b.export(texture, old, "Brick");
     b.export(texture, 0, "Sky");
     b.export(sound, 0, "Boom");
     let static_mesh = b.import("Core", "Class", engine, "StaticMesh");
@@ -116,43 +120,71 @@ fn packages_on_the_games_paths() {
     assert_eq!(found.items.len(), 2);
 }
 
+/// Each item's name, kind, groups and what it inserts.
+fn listed(found: &Found) -> Vec<(&str, ItemKind, &str, &str)> {
+    (found.items.iter())
+        .map(|i| (i.name.as_str(), i.kind, i.group.as_str(), i.insert.as_str()))
+        .collect()
+}
+
 #[test]
-fn groups_and_the_objects_of_the_class_and_its_subclasses() {
+fn groups_and_the_objects_of_the_class_and_its_subclasses_below_the_path() {
+    use ItemKind::{Group, Object};
     let game = game();
     let mut library = Library::default();
+    // The package's own groups, then every texture in it, at any depth, by
+    // name. Only a name two of them have needs its group.
     let found = complete(&mut library, &game, "Texture", &["MyTex"], "");
     assert_eq!(
-        names(&found),
+        listed(&found),
         vec![
-            ("Walls", ItemKind::Group, "Package"),
-            ("Sky", ItemKind::Object, "Texture")
+            ("Old", Group, "", "Old"),
+            ("Walls", Group, "", "Walls"),
+            ("Brick", Object, "Old", "Old.Brick"),
+            ("Brick", Object, "Walls", "Walls.Brick"),
+            ("Crack", Object, "Walls.Cracked", "Crack"),
+            ("Sky", Object, "", "Sky"),
+            ("Stone", Object, "Walls", "Stone"),
+        ]
+    );
+    // The same in a group: there, `Brick` is the only one.
+    let found = complete(&mut library, &game, "Texture", &["MyTex", "Walls"], "");
+    assert_eq!(
+        listed(&found),
+        vec![
+            ("Cracked", Group, "", "Cracked"),
+            ("Brick", Object, "", "Brick"),
+            ("Crack", Object, "Cracked", "Crack"),
+            ("Stone", Object, "", "Stone"),
         ]
     );
     let found = complete(&mut library, &game, "material", &["mytex", "WALLS"], "st");
-    assert_eq!(names(&found), vec![("Stone", ItemKind::Object, "Texture")]);
+    assert_eq!(names(&found), vec![("Stone", Object, "Texture")]);
     let found = complete(&mut library, &game, "Object", &["MyTex"], "");
     let objects: Vec<_> = found.items.iter().map(|i| i.name.as_str()).collect();
-    assert_eq!(objects, vec!["Walls", "Sky", "Boom", "Rock"]);
+    assert_eq!(
+        objects,
+        vec![
+            "Old", "Walls", "Boom", "Brick", "Brick", "Crack", "Rock", "Sky", "Stone"
+        ]
+    );
     // Through the classes the engine declares in C++ alone, and a class
     // that extends itself.
     let found = complete(&mut library, &game, "Primitive", &["MyTex"], "");
-    assert_eq!(
-        names(&found)[1..],
-        [("Rock", ItemKind::Object, "StaticMesh")]
-    );
+    assert_eq!(names(&found)[2..], [("Rock", Object, "StaticMesh")]);
     let found = complete(&mut library, &game, "Loop", &["MyTex"], "");
-    assert_eq!(names(&found)[1..], [("Knot", ItemKind::Object, "Loop")]);
+    assert_eq!(names(&found)[2..], [("Knot", Object, "Loop")]);
     let found = complete(&mut library, &game, "Sound", &["MyTex", "Walls"], "");
-    assert!(found.items.is_empty());
+    assert_eq!(names(&found), vec![("Cracked", Group, "Package")]);
     // A class's own objects are classes.
     let found = complete(&mut library, &game, "class", &["Engine"], "");
     assert_eq!(
         names(&found),
         vec![
-            ("Material", ItemKind::Object, "Class"),
-            ("Texture", ItemKind::Object, "Class"),
-            ("Sound", ItemKind::Object, "Class"),
-            ("Loop", ItemKind::Object, "Class"),
+            ("Loop", Object, "Class"),
+            ("Material", Object, "Class"),
+            ("Sound", Object, "Class"),
+            ("Texture", Object, "Class"),
         ]
     );
     // An object of a class that can't be found matches only that class.
@@ -199,12 +231,12 @@ fn long_lists_are_incomplete() {
 fn packages_are_read_again_when_they_change() {
     let game = game();
     let mut library = Library::default();
-    assert_eq!(
-        complete(&mut library, &game, "Texture", &["MyTex"], "")
+    let in_my_tex = |library: &mut Library, game: &TempDir| {
+        complete(library, game, "Texture", &["MyTex"], "")
             .items
-            .len(),
-        2
-    );
+            .len()
+    };
+    assert_eq!(in_my_tex(&mut library, &game), 7);
     assert_eq!(
         complete(&mut library, &game, "Texture", &[], "")
             .items
@@ -220,12 +252,7 @@ fn packages_are_read_again_when_they_change() {
         .open(game.path().join("Textures").join("MyTex.utx"))
         .unwrap();
     file.set_modified(later).unwrap();
-    assert_eq!(
-        complete(&mut library, &game, "Texture", &["MyTex"], "")
-            .items
-            .len(),
-        3
-    );
+    assert_eq!(in_my_tex(&mut library, &game), 8);
 
     // A new package changes its folder.
     let mut b = Builder::new();

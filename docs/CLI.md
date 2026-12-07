@@ -520,8 +520,10 @@ extension in `editors/vscode` starts it for VS Code.
   document formats it as `usagi format` would.
 - **Completion of objects' paths.** In an object reference
   (`Texture'Pkg.Group.Name'`), it offers the packages on the game's paths,
-  then the groups and objects under the path typed so far, of the
-  reference's class or a class that extends it. The game is found from the
+  then the groups under the path typed so far and every object below it, of
+  the reference's class or a class that extends it. An object in a group
+  inserts just its name, which UCC finds in any group, unless another
+  object below the path has the same name. The game is found from the
   file's folder, as `usagi build` finds it. Its packages are read again when
   they change.
 - **Highlighting.** It gives each file's tokens (`semanticTokens/full`),

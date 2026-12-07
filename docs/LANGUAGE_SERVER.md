@@ -115,11 +115,9 @@ Given the class and the path typed so far:
 
 - **Before the first `.`** (the package): the names of the packages on the
   game's paths (`Packages::available`), with no reads of package contents.
-- **After the package and a `.`**: the groups and objects directly under the
-  typed path. These are the exports of the package whose `full_path` has this
-  prefix and one more segment (`Package::full_path`, `Package::class_name`).
-  Groups appear as segments and objects as items. Only the next segment is
-  offered, not the whole package, so lists stay short.
+- **After the package and a `.`**: the groups directly under the typed path,
+  then every object of the class below it, in its groups too, since groups
+  needn't be typed (see [Milestones](#milestones)).
 - **The class**: an object reference's class is a class and accepts its
   subclasses, so `Material'...'` accepts any object whose class extends
   `Material`. Use `usagi_runtime::ClassIndex` for this. Names match ignoring
@@ -267,8 +265,16 @@ runs against, so it should say which packages it checked.
      never holds a completion up.
      - Before the first `.`, it offers every package on the game's paths:
        for `class'...'`, only script packages (`.u`).
-     - After it, the groups and objects directly under the path. An object
-       is offered if its class is the reference's class or extends it.
+     - After it, the groups directly under the path, then every object
+       below it, in its groups too, sorted by name. An object shows the
+       groups it's in, and inserts just its name. UCC finds an object
+       literal in any package (`StaticFindObject(Type, ANY_PACKAGE, ...)`,
+       `Editor/Src/UnScrCom.cpp`), and there `Pkg.Name` also finds
+       `Pkg.Group.Name` (`StaticFindObjectFast`, `Core/Src/UnObj.cpp`). A
+       name that two objects below the path have inserts its groups too, so
+       the reference can't find the other one. It works the same in a
+       group. An object is offered if its class is the reference's class or
+       extends it.
        That's found by walking the class's superclasses with
        `Packages::class_scope` and `superclass`, one class at a time, and
        remembered. For a class the engine declares in C++ alone

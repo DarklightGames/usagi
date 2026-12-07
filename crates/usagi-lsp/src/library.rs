@@ -36,6 +36,13 @@ pub struct Item {
     pub kind: ItemKind,
     /// The package's file name, or the object's class.
     pub detail: String,
+    /// The groups an object is in below the path typed, as stored, joined
+    /// with `.` (`Walls.Old`); empty for one directly in it.
+    pub group: String,
+    /// What to type for it after the path: its name, or with the groups
+    /// it's in when another object of the class below the path has the same
+    /// name.
+    pub insert: String,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -228,8 +235,11 @@ impl Library {
                 if class == "class" && !script {
                     continue;
                 }
+                let name = usagi_pkg::package_name(file);
                 offer(Item {
-                    name: usagi_pkg::package_name(file),
+                    insert: name.clone(),
+                    name,
+                    group: String::new(),
                     kind: ItemKind::Package,
                     detail: file
                         .file_name()
@@ -252,18 +262,45 @@ impl Library {
                 dirs.join(", ")
             )
         })?;
+        // Below the path, at any depth: its own groups, and every object of
+        // the class. UCC finds an object literal in any package
+        // (`StaticFindObject(Type, ANY_PACKAGE, ...)`,
+        // `Editor/Src/UnScrCom.cpp`), where `Pkg.Name` is also any object
+        // named `Name` in a group of `Pkg` (`StaticFindObjectFast`,
+        // `Core/Src/UnObj.cpp`), so its groups needn't be typed.
         let parent = context.path[1..].join(".").to_lowercase();
+        let below = |key: &str| {
+            parent.is_empty()
+                || key == parent
+                || key
+                    .strip_prefix(&parent)
+                    .is_some_and(|r| r.starts_with('.'))
+        };
         let children = entry.children(&package);
-        for &i in children.get(&parent).into_iter().flatten() {
-            let export = &package.exports()[i];
-            let name = package
-                .object_name(ObjectRef::Export(i))
-                .unwrap_or_default()
-                .to_string();
-            let class_name = package.class_name(export).to_string();
-            let kind = if class_name.eq_ignore_ascii_case("Package") {
-                ItemKind::Group
-            } else {
+        let mut keys: Vec<&String> = children.keys().filter(|k| below(k)).collect();
+        keys.sort();
+        let mut groups = Vec::new();
+        let mut objects = Vec::new();
+        for key in keys {
+            for &i in &children[key] {
+                let export = &package.exports()[i];
+                let name = package
+                    .object_name(ObjectRef::Export(i))
+                    .unwrap_or_default()
+                    .to_string();
+                let class_name = package.class_name(export).to_string();
+                if class_name.eq_ignore_ascii_case("Package") {
+                    if *key == parent {
+                        groups.push(Item {
+                            insert: name.clone(),
+                            name,
+                            kind: ItemKind::Group,
+                            detail: class_name,
+                            group: String::new(),
+                        });
+                    }
+                    continue;
+                }
                 // `class'...'` is any class; any other, that class and
                 // those that extend it.
                 let matches = match package.full_path(export.class) {
@@ -273,13 +310,36 @@ impl Library {
                 if !matches {
                     continue;
                 }
-                ItemKind::Object
-            };
-            offer(Item {
-                name,
-                kind,
-                detail: class_name,
-            });
+                // The groups it's in below the path, as stored.
+                let outer = package.path(export.outer).unwrap_or_default();
+                let skip = if parent.is_empty() {
+                    0
+                } else {
+                    (parent.len() + 1).min(outer.len())
+                };
+                objects.push(Item {
+                    insert: name.clone(),
+                    name,
+                    kind: ItemKind::Object,
+                    detail: class_name,
+                    group: outer[skip..].to_string(),
+                });
+            }
+        }
+        // A name that two objects below the path have needs its groups.
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        for object in &objects {
+            *counts.entry(object.name.to_lowercase()).or_default() += 1;
+        }
+        for object in &mut objects {
+            if counts[&object.name.to_lowercase()] > 1 && !object.group.is_empty() {
+                object.insert = format!("{}.{}", object.group, object.name);
+            }
+        }
+        groups.sort_by_key(|g| g.name.to_lowercase());
+        objects.sort_by_key(|o| (o.name.to_lowercase(), o.group.to_lowercase()));
+        for item in groups.into_iter().chain(objects) {
+            offer(item);
         }
         Ok(Found {
             items,
