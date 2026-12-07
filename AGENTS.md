@@ -74,6 +74,16 @@ if it doesn't parse, fix the parser, not the code. Source files may be
 single-byte (Latin-1, as UCC reads them) or UTF-16, not UTF-8; see
 `crates/usagi-core/src/source.rs`.
 
+## Paths and separators
+
+Tests and code must not depend on `/` or `\` being the platform's separator
+(CI runs on Windows too). Build paths with `Path::join`/`PathBuf` rather than
+by formatting strings, and when a command echoes a path it was given, expect
+it exactly as given (don't rebuild it with `join` in an assertion, which
+yields backslashes on Windows). Where a path must be compared or printed in a
+fixed form, normalise it explicitly (e.g. `Path::components`, or replacing
+`\\` with `/`) instead of assuming one separator.
+
 ## Permissive parsing
 
 UE2 accepts code that a strict reading of UnrealScript rejects, and legacy code
