@@ -3,11 +3,9 @@
 mod build;
 mod check;
 mod cli;
-mod config;
 mod discover;
 mod format;
 mod graph;
-mod lsp;
 mod output;
 mod pkg;
 mod project;
@@ -18,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Parser;
+use usagi_config as config;
 use usagi_core::{Applicability, Lint, Precedences, ProgramErrorSeverity};
 
 use check::{CheckOptions, FileReport};
@@ -181,7 +180,7 @@ fn run(cli: Cli) -> Result<bool, String> {
                         .any(|p| matches!(p.kind, check::Kind::Lint(_)))
             }))
         }
-        Command::Lsp(_) => lsp::run_stdio().map(|()| true),
+        Command::Lsp(_) => usagi_lsp::run_stdio().map(|()| true),
         Command::Graph(args) => {
             let paths = paths_or_cwd(&args.paths);
             let (files, errors) = discover::all(&paths);

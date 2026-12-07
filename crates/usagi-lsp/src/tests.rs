@@ -21,7 +21,7 @@ use lsp_types::{
 };
 use serde_json::Value;
 
-use super::uri_to_path;
+use crate::uri_to_path;
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 

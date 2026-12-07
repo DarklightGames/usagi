@@ -2109,13 +2109,10 @@ dependencies = [
  "clap",
  "console",
  "crc32fast",
- "crossbeam-channel",
  "flate2",
  "globset",
  "indicatif",
  "libc",
- "lsp-server",
- "lsp-types",
  "pest",
  "png",
  "predicates",
@@ -2126,8 +2123,10 @@ dependencies = [
  "tempfile",
  "toml",
  "usagi-compiler",
+ "usagi-config",
  "usagi-core",
  "usagi-io",
+ "usagi-lsp",
  "usagi-pkg",
  "usagi-runtime",
  "walkdir",
@@ -2138,6 +2137,19 @@ name = "usagi-compiler"
 version = "0.6.0"
 dependencies = [
  "rayon",
+ "usagi-core",
+ "usagi-pkg",
+ "usagi-runtime",
+]
+
+[[package]]
+name = "usagi-config"
+version = "0.6.0"
+dependencies = [
+ "clap",
+ "globset",
+ "serde",
+ "toml",
  "usagi-core",
  "usagi-pkg",
  "usagi-runtime",
@@ -2168,6 +2180,21 @@ dependencies = [
  "tempfile",
  "usagi-pkg",
  "usagi-runtime",
+]
+
+[[package]]
+name = "usagi-lsp"
+version = "0.6.0"
+dependencies = [
+ "crossbeam-channel",
+ "lsp-server",
+ "lsp-types",
+ "pest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "usagi-config",
+ "usagi-core",
 ]
 
 [[package]]

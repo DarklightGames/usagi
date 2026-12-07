@@ -19,6 +19,9 @@
     "Formatters"
   ],
   "main": "./extension.js",
+  "activationEvents": [
+    "onLanguage:unrealscript"
+  ],
   "contributes": {
     "languages": [
       {

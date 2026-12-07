@@ -20,8 +20,9 @@ pub use lint::{Category, FixAvailability, Lint, LintSelection};
 pub use operators::Precedences;
 pub use parser::{
     ParseMode, ParseOptions, ParsingError, ProgramError, ProgramErrorSeverity, ProgramResult, Rule,
-    SourceResult, check_file_name, parse_bytes, parse_bytes_with_precedences, parse_expression,
-    parse_program, parse_program_with, parse_program_with_precedences, parse_with_rule,
+    STACK_SIZE, SourceResult, check_file_name, parse_bytes, parse_bytes_with_precedences,
+    parse_expression, parse_program, parse_program_with, parse_program_with_precedences,
+    parse_with_rule,
 };
 pub use project::{ClassId, Declaration, Lookup, Origin, Parent, Problem, Project};
 pub use source::{Decoded, LineIndex, SourceEncoding, decode, decode_source, encode};

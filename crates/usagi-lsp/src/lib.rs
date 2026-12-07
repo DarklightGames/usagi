@@ -1,5 +1,5 @@
-//! `usagi lsp`: a language server, over standard input and output (see
-//! `docs/LANGUAGE_SERVER.md`).
+//! A language server for UnrealScript, which `usagi lsp` runs over standard
+//! input and output (see `docs/LANGUAGE_SERVER.md`).
 //!
 //! The main loop ([`server`]) keeps the documents and answers the editor; a
 //! worker thread ([`worker`]) parses and formats them, since the parser needs

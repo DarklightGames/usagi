@@ -12,7 +12,7 @@ use usagi_core::{
     check_file_name, parse_program_with_precedences,
 };
 
-use crate::config::Settings;
+use usagi_config::Settings;
 
 /// What a parse of a document found.
 pub struct Analysis {
@@ -143,8 +143,8 @@ mod tests {
 
     fn settings() -> Settings {
         let dir = std::env::temp_dir();
-        let config = crate::config::load(None, true, &dir).unwrap();
-        Settings::new(&config, crate::config::Overrides::default(), &dir).unwrap()
+        let config = usagi_config::load(None, true, &dir).unwrap();
+        Settings::new(&config, usagi_config::Overrides::default(), &dir).unwrap()
     }
 
     fn span_text(text: &str, position: usize) -> &str {

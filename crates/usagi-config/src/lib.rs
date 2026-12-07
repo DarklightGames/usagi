@@ -1,4 +1,6 @@
-//! Configuration files, and merging them with command-line flags.
+//! Configuration files (`usagi.toml`), and merging them with command-line
+//! flags: what `usagi` and its language server read, as `docs/CLI.md`
+//! describes.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -7,7 +9,7 @@ use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use serde::Deserialize;
 use usagi_core::{LintSelection, Precedences};
 
-use crate::build::find_ci;
+use usagi_runtime::game::find_ci;
 
 /// The names a configuration file may have, in order of preference.
 pub const FILE_NAMES: [&str; 2] = ["usagi.toml", ".usagi.toml"];
@@ -121,7 +123,19 @@ pub struct BuildConfig {
     #[serde(default)]
     pub locked: Vec<String>,
     /// When to show live progress bars. Default: auto, on a terminal.
-    pub progress: Option<crate::cli::ProgressChoice>,
+    pub progress: Option<ProgressChoice>,
+}
+
+/// When `usagi build` shows live progress bars.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[cfg_attr(feature = "clap", derive(clap::ValueEnum))]
+#[serde(rename_all = "lowercase")]
+pub enum ProgressChoice {
+    /// When standard output is a terminal.
+    #[default]
+    Auto,
+    Always,
+    Never,
 }
 
 /// Loads a mod's own configuration file, `usagi.toml` or `.usagi.toml` in

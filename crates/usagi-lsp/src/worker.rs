@@ -12,9 +12,9 @@ use lsp_types::notification::{Notification as _, ShowMessage};
 use lsp_types::{MessageType, ShowMessageParams, TextEdit, Uri};
 use usagi_core::format::{FormatError, FormatOptions, format_text};
 
-use super::analysis::{Analysis, analyse};
-use super::document::Document;
-use crate::config::{self, ConfigError, Overrides, Settings};
+use crate::analysis::{Analysis, analyse};
+use crate::document::Document;
+use usagi_config::{self as config, ConfigError, Overrides, Settings};
 
 pub enum Job {
     Analyse {
@@ -48,7 +48,7 @@ pub fn spawn(
 ) -> std::thread::JoinHandle<()> {
     std::thread::Builder::new()
         .name("usagi-lsp-worker".to_string())
-        .stack_size(crate::check::STACK_SIZE)
+        .stack_size(usagi_core::STACK_SIZE)
         .spawn(move || {
             let mut worker = Worker {
                 client,

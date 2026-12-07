@@ -179,10 +179,9 @@ runs against, so it should say which packages it checked.
 
 ## The server as built
 
-- **`usagi lsp`.** The server is a command of the CLI (`crates/usagi-cli/src/lsp/`),
-  so an editor needs only the `usagi` binary. It isn't a crate of its own
-  because it reads the CLI's configuration (`config.rs`) as `usagi lint` and
-  `usagi format` do.
+- **`usagi-lsp`.** The server is a crate of its own (`crates/usagi-lsp`),
+  and `usagi lsp` runs it, so an editor needs only the `usagi` binary. It
+  reads the configuration through `usagi-config`, as the CLI does.
 - **`lsp-server` and `lsp-types`**, rust-analyzer's synchronous library,
   with no async runtime.
   - **Threads.** The main loop (`server.rs`) waits on the connection, on the
@@ -215,8 +214,8 @@ runs against, so it should say which packages it checked.
   problems found in the last good tree aren't shown, since their spans would
   drift with the edits (see [above](#whats-most-disruptive-while-typing-options-1-to-3)).
 - **The VS Code extension** is in `editors/vscode`. It's plain JavaScript
-  using `vscode-languageclient`, and its README says how to run it from the
-  repository.
+  using `vscode-languageclient`. A workflow (`.github/workflows/vscode.yml`)
+  packages it as a `.vsix`, and its README says how to install it.
 
 ## Milestones
 

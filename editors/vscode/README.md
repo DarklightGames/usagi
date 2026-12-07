@@ -2,7 +2,7 @@
 
 An extension that runs usagi's language server (`usagi lsp`) for UnrealScript
 (`.uc`) files. It's used to try out the server as it's built (see
-[`docs/LANGUAGE_SERVER.md`](../../docs/LANGUAGE_SERVER.md)), and isn't
+[`docs/LANGUAGE_SERVER.md`](https://github.com/DarklightGames/usagi/blob/main/docs/LANGUAGE_SERVER.md)), and isn't
 published.
 
 What it gives:
@@ -18,25 +18,35 @@ What it gives:
 Files are read as Latin-1 (`files.encoding: iso88591`), as UCC reads them,
 unless they start with a UTF-16 byte order mark.
 
-## Running it from the repository
+## Installing it
 
-1. Install Node.js and run `npm install` in this folder.
-2. Open this folder (`editors/vscode`) in VS Code and press F5 (*Run
-   Extension*).
-   - This builds `usagi` with Cargo.
-   - It then opens a second window with the extension loaded, which runs
-     `target/debug/usagi lsp`.
-3. In that window, open a game's or mod's source folder and a `.uc` file.
+1. Get `usagi` onto the machine VS Code runs on. Either run
+   `cargo install --path crates/usagi-cli` from the repository, or take a
+   release's binary.
+2. Get the extension. Each push that changes this folder runs the *VS Code
+   extension* workflow (`.github/workflows/vscode.yml`), which packages it.
+   Download the `vscode-extension` artifact from the run's page on GitHub and
+   unzip it to get `usagi-<version>.vsix`. A release also has the `.vsix`
+   attached.
+3. In VS Code, run *Extensions: Install from VSIX...* and choose the file.
+
+The extension runs `usagi` from the `PATH`. To use another executable, such
+as `target/debug/usagi` in the repository, set `usagi.server.path`.
 
 The server's log is in the Output panel, under *usagi*. To see every message,
 set `usagi.trace.server` to `verbose`. *usagi: Restart Language Server*
-restarts it, for example after rebuilding.
+restarts it, for example after rebuilding `usagi`.
 
-## Installing it
+## Working on it
 
-To install it, run `npm run package` and install the `.vsix` it makes
-(*Extensions: Install from VSIX...*). It runs `usagi` from the `PATH`. To use
-another executable, set `usagi.server.path`.
+The extension is plain JavaScript, so it has no build step, but it needs
+Node.js for its dependency (`vscode-languageclient`).
+
+1. Run `npm install` in this folder.
+2. Open this folder in VS Code and press F5 (*Run Extension*).
+   - This builds `usagi` with Cargo.
+   - It then opens a second window with the extension loaded, which runs
+     `target/debug/usagi lsp`.
 
 ## Settings
 

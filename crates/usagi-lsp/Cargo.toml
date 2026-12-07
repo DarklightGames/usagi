@@ -1,0 +1,27 @@
+[package]
+name = "usagi-lsp"
+description = "Language server for Unreal Engine 2 UnrealScript, run by `usagi lsp`"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["unrealscript", "unreal", "lsp", "language-server"]
+categories = ["development-tools"]
+repository.workspace = true
+
+[lib]
+name = "usagi_lsp"
+
+[dependencies]
+usagi-core = { path = "../usagi-core", version = "0.6.0" }
+usagi-config = { path = "../usagi-config", version = "0.6.0" }
+crossbeam-channel = "0.5.17"
+lsp-server = "0.10.0"
+lsp-types = "0.97.0"
+pest = "2.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"

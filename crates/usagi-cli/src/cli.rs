@@ -864,16 +864,7 @@ pub enum Compiler {
     Usagi,
 }
 
-/// When `usagi build` shows live progress bars.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ProgressChoice {
-    /// When standard output is a terminal.
-    #[default]
-    Auto,
-    Always,
-    Never,
-}
+pub use usagi_config::ProgressChoice;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum ColorChoice {

@@ -18,9 +18,9 @@ use lsp_types::{
 };
 use usagi_core::{Applicability, Fix, ProgramError, ProgramErrorSeverity, ProgramResult};
 
-use super::document::Document;
-use super::uri_to_path;
-use super::worker::{Analysed, Job};
+use crate::document::Document;
+use crate::uri_to_path;
+use crate::worker::{Analysed, Job};
 
 /// How long to wait after a change before parsing, so that typing doesn't
 /// parse on every key.
