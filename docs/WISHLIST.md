@@ -157,6 +157,23 @@ across the hierarchy. Things to settle first:
   read many. The same runtime could serve an interactive mode, a TUI, and a
   language server.
 
+## Language server
+
+* Say more about packages and objects in completion's tooltips
+  (`completionItem/resolve`, so the list itself stays quick).
+  * A package: its file and size, its folder on the game's paths, and how
+    many objects it has, by class.
+  * An object: its full reference (`Texture'Pkg.Group.Name'`) and its class
+    chain.
+  * What the object is: a texture's size, format and mipmaps; a sound's
+    length and rate; a static mesh's triangles and materials.
+* Preview textures in the tooltip. A tooltip is Markdown, which can show an
+  image from a `data:` URI. Decode the texture with `usagi-io` (`Image`,
+  from a `Texture` and its `Palette`), scale it down, and write it as a PNG
+  (`PngWriter`). Check that VS Code shows `data:` images in completion
+  tooltips. If it doesn't, write the PNG to a cache folder and link it as a
+  `file:` URI. The same preview would suit hover on an object reference.
+
 ## Build
 
 * Clean up after an interrupted build: on Ctrl-C, stop UCC and remove the
