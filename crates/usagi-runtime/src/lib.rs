@@ -27,7 +27,7 @@ mod value;
 pub use class::{
     CLASS_ABSTRACT, CLASS_COLLAPSE_CATEGORIES, CLASS_CONFIG, CLASS_EDIT_INLINE_NEW,
     CLASS_LOCALIZED, CLASS_PER_OBJECT_CONFIG, CLASS_PLACEABLE, CLASS_TRANSIENT, ClassIndex,
-    ClassInfo, IndexedClass,
+    ClassInfo, IndexedClass, class_names,
 };
 pub use compiled::CompiledClasses;
 pub use defaults::{ClassLibrary, ClassSource, Defaults, MAX_CHAIN, NoLibrary};

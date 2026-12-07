@@ -2104,3 +2104,62 @@ fn names_declared_elsewhere_or_known_to_the_compiler() {
     let plain = "class Plain extends Object;\nfunction F() { X = 1; }\n";
     assert_eq!(undeclared_names(&[OBJECT, plain]), ["X"]);
 }
+
+#[test]
+fn calls_are_checked_with_the_compiled_classes() {
+    let pawn = "class Pawn extends Actor;\n\
+        delegate OnHit();\n\
+        function F(int N)\n\
+        {\n\
+        \x20   F(1);\n\
+        \x20   OnHit();\n\
+        \x20   Viewport(N);\n\
+        \x20   Missing(N);\n\
+        }\n";
+    let p = project(&[OBJECT, ACTOR, pawn]);
+    let class = p.classes().last().unwrap();
+    let names = |context: &project_lint::Context| -> Vec<String> {
+        project_lint::lint_in(context, class, pawn)
+            .into_iter()
+            .filter(|e| e.lint == Some(Lint::UndeclaredName))
+            .map(|e| pawn[e.span.start..e.span.end].to_string())
+            .collect()
+    };
+    // Without them, a call may be a cast to a class only they declare.
+    let library = usagi_runtime::NoLibrary;
+    assert_eq!(
+        names(&project_lint::Context::new(&p, &library)),
+        Vec::<String>::new()
+    );
+    let compiled = |name: &str| name.eq_ignore_ascii_case("Viewport");
+    let context = project_lint::Context::new(&p, &library).with_compiled(&compiled);
+    assert_eq!(names(&context), ["Missing"]);
+}
+
+#[test]
+fn only_the_selected_lints_run() {
+    let pawn = "class Pawn extends Actor;\nfunction F() { A = 1; }\n";
+    let p = project(&[OBJECT, ACTOR, pawn]);
+    let class = p.classes().last().unwrap();
+    let library = usagi_runtime::NoLibrary;
+    let context = project_lint::Context::new(&p, &library);
+    let run = |enabled: &dyn Fn(Lint) -> bool| {
+        project_lint::lint_selected(&context, class, pawn, enabled)
+            .into_iter()
+            .map(|e| e.lint)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        run(&|_| true),
+        [
+            Some(Lint::UndeclaredName),
+            Some(Lint::CouldBeStatic),
+            Some(Lint::UnusedFunction)
+        ]
+    );
+    assert_eq!(
+        run(&|lint| lint == Lint::UnusedFunction),
+        [Some(Lint::UnusedFunction)]
+    );
+    assert_eq!(run(&|_| false), []);
+}

@@ -33,6 +33,9 @@ use usagi_runtime::{CPF_CONFIG, Defaults, NoLibrary, Type, Value, Values, identi
 
 /// What the project lints share between classes: the project, and what's
 /// worked out from it once, such as classes' defaults.
+/// Whether the game's compiled packages declare a class named so.
+pub type CompiledClass<'a> = dyn Fn(&str) -> bool + Sync + 'a;
+
 pub struct Context<'p> {
     project: &'p Project,
     defaults: Defaults<SourceClasses<'p>>,
@@ -42,9 +45,23 @@ pub struct Context<'p> {
     /// The uses of variables in the project, worked out when R021 or R022
     /// first needs them.
     variable_uses: OnceLock<VariableUses>,
+    /// Whether the game's compiled packages declare a class of a name,
+    /// when they were given: C022 checks calls only then, since a call may
+    /// be a cast to such a class.
+    compiled: Option<&'p CompiledClass<'p>>,
 }
 
 impl<'p> Context<'p> {
+    /// The context, told whether the game's compiled packages declare a
+    /// class of a name, which a name in code may be (a cast to a class no
+    /// source declares).
+    pub fn with_compiled(self, compiled: &'p CompiledClass<'p>) -> Context<'p> {
+        Context {
+            compiled: Some(compiled),
+            ..self
+        }
+    }
+
     /// A context for `project`, whose classes extend `library`'s where they
     /// extend a class it doesn't have.
     pub fn new(project: &'p Project, library: &'p Library<'p>) -> Context<'p> {
@@ -53,6 +70,7 @@ impl<'p> Context<'p> {
             defaults: Defaults::new(SourceClasses::new(project, library)),
             function_uses: OnceLock::new(),
             variable_uses: OnceLock::new(),
+            compiled: None,
         }
     }
 
@@ -89,7 +107,18 @@ pub fn lint(project: &Project, class: ClassId, source: &str) -> Vec<ProgramError
 
 /// [`lint`], sharing what's worked out between classes in `context`.
 pub fn lint_in(context: &Context, class: ClassId, source: &str) -> Vec<ProgramError> {
-    let mut errors = checks(context, class, Some(source));
+    lint_selected(context, class, source, &|_| true)
+}
+
+/// [`lint_in`], running only the lints `enabled` says: the others' work,
+/// some of which looks at the whole project, is skipped.
+pub fn lint_selected(
+    context: &Context,
+    class: ClassId,
+    source: &str,
+    enabled: &dyn Fn(Lint) -> bool,
+) -> Vec<ProgramError> {
+    let mut errors = checks(context, class, Some(source), enabled);
     if errors.is_empty() {
         return errors;
     }
@@ -110,25 +139,54 @@ pub fn check(project: &Project, class: ClassId) -> Vec<ProgramError> {
 
 /// [`check`], sharing what's worked out between classes in `context`.
 pub fn check_in(context: &Context, class: ClassId) -> Vec<ProgramError> {
-    checks(context, class, None)
+    checks(context, class, None, &|_| true)
 }
 
 /// The project lints' problems in `class`, with fixes where they need the
 /// text of the class's file, `source`, and it's given.
-fn checks(context: &Context, class: ClassId, source: Option<&str>) -> Vec<ProgramError> {
+fn checks(
+    context: &Context,
+    class: ClassId,
+    source: Option<&str>,
+    enabled: &dyn Fn(Lint) -> bool,
+) -> Vec<ProgramError> {
     let project = context.project;
     let mut errors = Vec::new();
-    undeclared_default_properties(project, class, &mut errors);
-    undeclared_names(project, class, &mut errors);
-    non_exhaustive_switches(project, class, &mut errors);
-    could_be_static(project, class, &mut errors);
-    actor_references_in_objects(project, class, &mut errors);
-    unassigned_object_locals(project, class, &mut errors);
-    unused_out_arguments(project, class, &mut errors);
-    default_out_arguments(project, class, &mut errors);
-    redundant_default_properties(context, class, source, &mut errors);
-    unused_functions(context, class, source, &mut errors);
-    unused_variables(context, class, &mut errors);
+    let any = |lints: &[Lint]| lints.iter().any(|&lint| enabled(lint));
+    if any(&[Lint::UndeclaredDefaultProperty]) {
+        undeclared_default_properties(project, class, &mut errors);
+    }
+    if any(&[Lint::UndeclaredName]) {
+        undeclared_names(context, class, &mut errors);
+    }
+    if any(&[Lint::NonExhaustiveSwitch]) {
+        non_exhaustive_switches(project, class, &mut errors);
+    }
+    if any(&[Lint::CouldBeStatic]) {
+        could_be_static(project, class, &mut errors);
+    }
+    if any(&[Lint::ActorReferenceInObject]) {
+        actor_references_in_objects(project, class, &mut errors);
+    }
+    if any(&[Lint::UnassignedObjectLocal, Lint::UnassignedBoolCondition]) {
+        unassigned_object_locals(project, class, &mut errors);
+    }
+    if any(&[Lint::UnassignedOutArgument]) {
+        unused_out_arguments(project, class, &mut errors);
+    }
+    if any(&[Lint::DefaultAsOutArgument]) {
+        default_out_arguments(project, class, &mut errors);
+    }
+    if any(&[Lint::RedundantDefaultProperty]) {
+        redundant_default_properties(context, class, source, &mut errors);
+    }
+    if any(&[Lint::UnusedFunction]) {
+        unused_functions(context, class, source, &mut errors);
+    }
+    if any(&[Lint::UnusedVariable, Lint::VariableSetButNeverRead]) {
+        unused_variables(context, class, &mut errors);
+    }
+    errors.retain(|error| error.lint.is_none_or(enabled));
     errors
 }
 
@@ -278,8 +336,9 @@ fn redundant_default_properties(
 /// anywhere (UCC finds another class's enum values through the type
 /// expected, `Hint->Enum` in `FScriptCompiler::GetToken`, and enums in any
 /// package, `Editor/Src/UnScrCom.cpp`), or a `const` a function of the
-/// class's chain declares. Calls aren't checked: one may be a cast to a
-/// class that only compiled packages declare.
+/// class's chain declares, or a class the game's compiled packages declare.
+/// Calls are checked only when the context has those packages
+/// ([`Context::with_compiled`]): one may be a cast to such a class.
 /// Names the compiler itself knows in code, which nothing declares: its
 /// own types, as casts (`FScriptCompiler::GetVarType`), and the words
 /// `CompileExpr` and `CompileStatement` match (`Editor/Src/UnScrCom.cpp`:
@@ -350,14 +409,17 @@ fn chain_const(project: &Project, class: ClassId, name: &str) -> bool {
     })
 }
 
-fn undeclared_names(project: &Project, class: ClassId, errors: &mut Vec<ProgramError>) {
+fn undeclared_names(context: &Context, class: ClassId, errors: &mut Vec<ProgramError>) {
+    let project = context.project;
     let lint = Lint::UndeclaredName;
     for unresolved in project.table(class).unresolved_uses() {
-        // A call may be a cast to a class only compiled packages declare.
-        if unresolved.kind == ReferenceKind::Call {
-            continue;
-        }
         let name = unresolved.name.as_str();
+        // A call may be a cast to a class only compiled packages declare.
+        let compiled = match (unresolved.kind, context.compiled) {
+            (ReferenceKind::Call, None) => continue,
+            (_, Some(compiled)) => compiled(name),
+            (_, None) => false,
+        };
         let found = |lookup: Lookup| lookup != Lookup::NotFound;
         if found(inherited_lookup(project, class, unresolved.scope, &unresolved.namespaces, name))
             || found(in_within(project, class, &unresolved.namespaces, name))
@@ -367,6 +429,7 @@ fn undeclared_names(project: &Project, class: ClassId, errors: &mut Vec<ProgramE
             || found(project.resolve_type(class, name))
             || project.is_global_name(name)
             || chain_const(project, class, name)
+            || compiled
         {
             continue;
         }

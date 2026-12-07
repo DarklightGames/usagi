@@ -440,7 +440,16 @@ fn lint_files(
     let others = check::index_all(&others, settings.jobs, &settings.precedences)?;
     let project = project::build(&mut reports, others, &args.files.paths);
     if project_lints {
-        project::add_lints(&mut reports, &project, &enabled_in(settings), fix);
+        let names = project::compiled_classes(settings);
+        let compiled = |name: &str| {
+            names
+                .as_ref()
+                .is_some_and(|n| n.contains(&name.to_lowercase()))
+        };
+        let compiled = names
+            .is_some()
+            .then_some(&compiled as &usagi_core::project_lint::CompiledClass);
+        project::add_lints(&mut reports, &project, &enabled_in(settings), fix, compiled);
     }
     Ok((reports, Some(project)))
 }

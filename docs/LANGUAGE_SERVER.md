@@ -410,11 +410,11 @@ runs against, so it should say which packages it checked.
    - **Show it in the editor.** The lookups thread's project holds only
      the classes it has loaded, so it can't tell an undeclared name from
      another class's enum value; C022 needs the full index.
-   - **Check calls.** C022 skips them, since `Viewport(Player)` may be a
-     cast to a class only compiled packages declare. Give the project
-     lints the game's compiled classes (a `ClassLibrary`, in place of
-     `NoLibrary` in `usagi-cli/src/project.rs` and the server's index), and
-     report a call when no function, class or type has the name.
+   - **Check calls (built in `usagi lint`).** C022 checks them when the
+     game's packages give it their classes' names
+     (`usagi_runtime::class_names`, `Context::with_compiled`), since
+     `Viewport(Player)` may be a cast to a class only they declare. The
+     server's index should give them too.
    Inlay hints come with the index (see the [wishlist](WISHLIST.md#language-server)):
    arguments' names at calls first, from the function's declaration, found
    as go-to-definition finds it; then enum values' numbers, constants'

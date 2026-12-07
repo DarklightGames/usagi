@@ -142,9 +142,11 @@ macro_rules! lints {
             /// Whether the lint is opt-in: only a selector that names it, by
             /// its code or its name, selects it. `ALL`, a prefix of its code
             /// and its category don't. Every lint that needs the project is,
-            /// and so are lints too noisy to run by default.
+            /// but C022 (a name nothing declares, which UCC fails on), and so
+            /// are lints too noisy to run by default.
             pub fn is_opt_in(self) -> bool {
-                self.needs_project() || matches!(self, Lint::UncheckedSpawn)
+                (self.needs_project() && self != Lint::UndeclaredName)
+                    || matches!(self, Lint::UncheckedSpawn)
             }
 
             /// Looks a lint up by its code or name (case-insensitive).
@@ -200,7 +202,7 @@ lints! {
     KnownNoneAccess = ("C021", "known-none-access", Correctness, Error, Never,
         "A local or argument used where it's known to be `None`: an Accessed None."),
     UndeclaredName = ("C022", "undeclared-name", Correctness, Error, Never,
-        "A name used in code that nothing in scope declares: UCC fails with `Bad or missing expression`. Opt-in."),
+        "A name used in code that nothing in scope declares: UCC fails with `Bad or missing expression`."),
 
     // Suspicious
     EmptyBody = ("S001", "empty-body", Suspicious, Warning, Never,
@@ -438,6 +440,9 @@ mod tests {
             assert!(!LintSelection::new([selector], []).is_enabled(opt_in));
         }
         assert!(!LintSelection::default().is_enabled(opt_in));
+        // But C022, a name nothing declares.
+        assert!(Lint::UndeclaredName.needs_project());
+        assert!(LintSelection::default().is_enabled(Lint::UndeclaredName));
         let switch = Lint::NonExhaustiveSwitch;
         assert!(switch.needs_project());
         assert!(!LintSelection::new(["S", "suspicious", "ALL"], []).is_enabled(switch));

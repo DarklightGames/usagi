@@ -463,6 +463,10 @@ pub struct Settings {
     /// compiled `Object` of the game that the configuration's directory is
     /// in, or the stock table if it's in none.
     pub precedences: Precedences,
+    /// The folder of the game the configuration is for, or of the mod it
+    /// builds by default (`build.mod`): where the game's compiled packages
+    /// are found from (`usagi_runtime::Game::find`).
+    pub game_dir: PathBuf,
 }
 
 /// Flags that override the configuration.
@@ -555,6 +559,10 @@ impl Settings {
             selection,
             per_path,
             precedences: game_precedences(&game_root(config)),
+            game_dir: match &config.file.build.mod_name {
+                Some(name) => game_root(config).join(name),
+                None => game_root(config),
+            },
         })
     }
 

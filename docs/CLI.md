@@ -98,7 +98,9 @@ The index is also built when a lint that looks at other classes is selected
 `S018 non-exhaustive-switch`, `S019 could-be-static`,
 `S020 unassigned-out-argument`, `S023 default-as-out-argument`, `R019 redundant-default-property`,
 `R020 unused-function`, `R021 unused-variable`,
-`R022 variable-set-but-never-read`). Those lints are **opt-in**, as is
+`R022 variable-set-but-never-read`, and `C022 undeclared-name`, which is
+selected by default, so the index is built by default). Those lints but C022
+are **opt-in**, as is
 `S022 unchecked-spawn`, which needs no project: only a
 selector that names one, by its code or its name, selects it, so `ALL`, `C` and
 `correctness` don't. Select one with `--select C017` or `--extend-select C017`,
@@ -112,6 +114,11 @@ doesn't find the classes its files extend in another: give both
 
 `--no-project` skips the index (and its summary) and the lints that need it;
 it takes memory for the symbol tables of every file, and time to build.
+
+C022 checks calls only when it can read the game's compiled packages: a
+call may be a cast to a class only they declare (`Viewport(Player)`). The
+game is the one the configuration is for (`build.root`), with the mod it
+builds by default (`build.mod`); only the packages' tables are read.
 
 A lint selector is `ALL`, a code (`S003`), a code prefix (`S`, `S00`), a
 lint name (`self-assignment`) or a category name (`suspicious`), all
