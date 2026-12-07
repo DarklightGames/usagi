@@ -823,6 +823,14 @@ fn hover_and_definition_through_the_projects_source() {
     // A struct named with its class.
     let found = definition(&mut client, 8, 10).unwrap();
     assert_eq!(found.range, range((3, 7), (3, 11)));
+    // Class literals, closed or not, with a package or not; not another
+    // object's path. They need no tree.
+    client.change(&foo, 2, range((9, 0), (9, 0)), "var class C = class'Engine.Pawn'; var Object O = Texture'Pawn';\nvar class D = Class 'Pawn\n");
+    let found = definition(&mut client, 9, 28).unwrap();
+    assert_eq!(found.range, range((0, 6), (0, 10)));
+    let found = hover(&mut client, 10, 22).unwrap();
+    assert_eq!(found.range, Some(range((10, 21), (10, 25))));
+    assert_eq!(definition(&mut client, 9, 58), None);
     // A name found nowhere, a keyword, and no word.
     assert_eq!(definition(&mut client, 6, 5), None);
     assert_eq!(definition(&mut client, 2, 2), None);

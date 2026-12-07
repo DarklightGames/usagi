@@ -1,0 +1,40 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "UnrealScript",
+  "scopeName": "source.unrealscript",
+  "comment": "Only what tells brackets in comments, strings and names apart from code, for bracket pair colourisation. The language server colours everything (semantic tokens).",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.block.unrealscript",
+          "begin": "/\\*",
+          "end": "\\*/"
+        },
+        {
+          "name": "comment.line.double-slash.unrealscript",
+          "match": "//.*$"
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.unrealscript",
+          "begin": "\"",
+          "end": "\"|$",
+          "patterns": [{ "match": "\\\\." }]
+        },
+        {
+          "name": "string.quoted.single.unrealscript",
+          "begin": "'",
+          "end": "'|$"
+        }
+      ]
+    }
+  }
+}

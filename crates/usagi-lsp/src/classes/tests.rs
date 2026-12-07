@@ -43,6 +43,7 @@ function F(Pawn Other)
     Super.Tick(1.0);
     Super(Actor).Die();
     class'Gun'.default.Ammo = 3;
+    Gun(Other).Ammo = 4;
     Nope = 4;
     Cut.Depth = 5;
     Cut.Mood = MOOD_Angry;
@@ -130,6 +131,10 @@ fn inherited_names_and_members_of_other_classes() {
     assert_eq!(file, "Pawn.uc");
     assert!(markdown.contains("function in Pawn"), "{markdown}");
     assert!(resolve(&mut classes, root, target("Nope")).is_none());
+    // A name that isn't a variable or function may be a class: a cast.
+    let (markdown, file, _) = resolve(&mut classes, root, target("Gun")).unwrap();
+    assert_eq!(file, "Gun.uc");
+    assert!(markdown.contains("*class*"), "{markdown}");
     // `class'Gun'.static.Die()` and `class'Gun'.default.Ammo`.
     let (_, file, _) = resolve(&mut classes, root, member("Die", 0)).unwrap();
     assert_eq!(file, "Actor.uc");
@@ -201,7 +206,7 @@ fn values_of_other_classes_enums() {
         "class Radio extends Actor;\nenum EAnswer { ANSWER_Yes, ANSWER_No };\nstruct Reply { var EAnswer A; };\n",
     )
     .unwrap();
-    let text = "class Caller extends Actor;\nfunction F(Radio.Reply R) { if (R.A == ANSWER_No) { Gone = 1; } }\n";
+    let text = "class Caller extends Actor;\nfunction F(Radio.Reply R) { if (R.A == ANSWER_No) { Gone = 1; Radio(R).X = 2; } }\n";
     let tree = usagi_core::parse_program(text).unwrap();
     let current = Current {
         path: root.join("Mine").join("Classes").join("Caller.uc"),
@@ -235,10 +240,15 @@ fn values_of_other_classes_enums() {
     // found.
     let uses = tree.symbols.unresolved_uses();
     let classified = classes.classify(&roots, &Precedences::default(), &current, uses);
-    let at = text.find("ANSWER_No").unwrap();
+    // A class's name (a cast) is a class.
+    use crate::semantic::Kind;
+    let at = |name: &str| text.find(name).unwrap();
     assert_eq!(
         classified,
-        vec![(at, (crate::semantic::Kind::EnumMember, 0))]
+        vec![
+            (at("ANSWER_No"), (Kind::EnumMember, 0)),
+            (at("Radio("), (Kind::Class, 0))
+        ]
     );
 }
 

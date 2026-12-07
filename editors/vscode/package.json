@@ -35,6 +35,13 @@
         "configuration": "./language-configuration.json"
       }
     ],
+    "grammars": [
+      {
+        "language": "unrealscript",
+        "scopeName": "source.unrealscript",
+        "path": "./syntaxes/unrealscript.tmLanguage.json"
+      }
+    ],
     "configuration": {
       "title": "usagi",
       "properties": {

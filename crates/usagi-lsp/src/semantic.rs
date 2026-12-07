@@ -17,7 +17,7 @@
 use std::collections::HashMap;
 
 use lsp_types::{SemanticToken, SemanticTokenModifier, SemanticTokenType, SemanticTokensLegend};
-use usagi_core::ast::VarModifier;
+use usagi_core::ast::{FunctionModifierType, VarModifier};
 use usagi_core::lexer::{Token, TokenKind, lex};
 use usagi_core::{ProgramResult, ReferenceKind, SymbolKind};
 
@@ -32,7 +32,7 @@ pub enum Kind {
     String,
     Number,
     Macro,
-    Type,
+    Class,
     Struct,
     Enum,
     EnumMember,
@@ -40,17 +40,22 @@ pub enum Kind {
     Property,
     Variable,
     Parameter,
-    Label,
     Namespace,
 }
 
-const TYPES: [SemanticTokenType; 15] = [
+/// As the UnrealScript language service colours them
+/// (`server/src/UC/documentSemanticsBuilder.ts` in
+/// EliotVU/UnrealScript-Language-Service): symbols by their kind, a const
+/// as a read-only property, a state as a namespace, a label and a name as a
+/// string, and the compiler's own types as keywords (its grammar's
+/// `storage.type.primitive`).
+const TYPES: [SemanticTokenType; 14] = [
     SemanticTokenType::KEYWORD,
     SemanticTokenType::COMMENT,
     SemanticTokenType::STRING,
     SemanticTokenType::NUMBER,
     SemanticTokenType::MACRO,
-    SemanticTokenType::TYPE,
+    SemanticTokenType::CLASS,
     SemanticTokenType::STRUCT,
     SemanticTokenType::ENUM,
     SemanticTokenType::ENUM_MEMBER,
@@ -58,14 +63,13 @@ const TYPES: [SemanticTokenType; 15] = [
     SemanticTokenType::PROPERTY,
     SemanticTokenType::VARIABLE,
     SemanticTokenType::PARAMETER,
-    SemanticTokenType::new("label"),
     SemanticTokenType::NAMESPACE,
 ];
 
 /// Modifiers, as bits in the order of the legend's.
 const DECLARATION: u32 = 1 << 0;
 const READONLY: u32 = 1 << 1;
-const DEFAULT_LIBRARY: u32 = 1 << 2;
+const STATIC: u32 = 1 << 2;
 
 pub fn legend() -> SemanticTokensLegend {
     SemanticTokensLegend {
@@ -73,7 +77,7 @@ pub fn legend() -> SemanticTokensLegend {
         token_modifiers: vec![
             SemanticTokenModifier::DECLARATION,
             SemanticTokenModifier::READONLY,
-            SemanticTokenModifier::DEFAULT_LIBRARY,
+            SemanticTokenModifier::STATIC,
         ],
     }
 }
@@ -146,6 +150,14 @@ impl Names {
         self.by_offset.extend(classes.iter().copied());
     }
 
+    /// What the tree declares a type's name as, if it's a struct or an enum.
+    fn type_kind(&self, text: &str) -> Option<Kind> {
+        match self.by_name.get(&text.to_lowercase()).copied().flatten() {
+            Some((kind @ (Kind::Struct | Kind::Enum), _)) => Some(kind),
+            _ => None,
+        }
+    }
+
     fn class(&self, current: bool, start: usize, text: &str) -> Option<Class> {
         if current {
             self.by_offset.get(&start).copied()
@@ -159,7 +171,7 @@ impl Names {
 /// are read-only, which themes colour as constants, as enum values are.
 pub(crate) fn symbol_class(kind: &SymbolKind) -> Class {
     match kind {
-        SymbolKind::Const { .. } => (Kind::Variable, READONLY),
+        SymbolKind::Const { .. } => (Kind::Property, READONLY),
         SymbolKind::Variable { modifiers, .. } if modifiers.contains(&VarModifier::Const) => {
             (Kind::Property, READONLY)
         }
@@ -169,9 +181,12 @@ pub(crate) fn symbol_class(kind: &SymbolKind) -> Class {
         SymbolKind::Enum => (Kind::Enum, 0),
         SymbolKind::EnumValue { .. } => (Kind::EnumMember, 0),
         SymbolKind::Struct => (Kind::Struct, 0),
-        SymbolKind::Function { .. } => (Kind::Function, 0),
+        SymbolKind::Function { modifiers, .. } => {
+            let is_static = modifiers.contains(&FunctionModifierType::Static);
+            (Kind::Function, if is_static { STATIC } else { 0 })
+        }
         SymbolKind::State { .. } => (Kind::Namespace, 0),
-        SymbolKind::Label => (Kind::Label, 0),
+        SymbolKind::Label => (Kind::String, READONLY),
     }
 }
 
@@ -240,8 +255,8 @@ fn significant(tokens: &[Token], i: usize, back: bool) -> Option<usize> {
 
 /// Whether the identifier at `i` names a type, by where it is: before the
 /// name it declares (`var Actor A`, `local Pawn P`, `function Actor F(Pawn
-/// Other)`), after `class`, `extends`, `expands` or `within`, or in `class<...>` or
-/// `array<...>`. Two names in a row are a type and what it declares, in
+/// Other)`), after `class`, `extends`, `expands` or `within`, in
+/// `class<...>` or `array<...>`, or in `super(...)` or `dependson(...)`. Two names in a row are a type and what it declares, in
 /// every declaration UnrealScript has. A struct or enum may be named with
 /// its class (`DarkestHourGame.ArtilleryResponse R`).
 fn is_type_position(text: &str, tokens: &[Token], i: usize) -> bool {
@@ -260,6 +275,19 @@ fn is_type_position(text: &str, tokens: &[Token], i: usize) -> bool {
             }
         }
         _ => {}
+    }
+    // In `super(...)` or `dependson(...)`, which name classes.
+    let mut j = i;
+    while let Some(k) = significant(tokens, j, true) {
+        match word(k) {
+            "," => j = k,
+            "(" => {
+                return significant(tokens, k, true)
+                    .is_some_and(|k| one_of(k, &["super", "dependson"]));
+            }
+            _ if tokens[k].kind == TokenKind::Identifier => j = k,
+            _ => break,
+        }
     }
     match significant(tokens, i, true) {
         Some(j) if tokens[j].kind == TokenKind::Keyword => {
@@ -286,25 +314,28 @@ fn classify(
     let class = match token.kind {
         TokenKind::Keyword => (Kind::Keyword, 0),
         TokenKind::LineComment | TokenKind::BlockComment => (Kind::Comment, 0),
-        TokenKind::String | TokenKind::Name | TokenKind::ObjectPath => (Kind::String, 0),
+        TokenKind::String | TokenKind::ObjectPath => (Kind::String, 0),
+        TokenKind::Name => (Kind::String, STATIC),
         TokenKind::Number => (Kind::Number, 0),
         TokenKind::Directive => (Kind::Macro, 0),
         TokenKind::Identifier => {
             if word.eq_ignore_ascii_case("self") {
+                (Kind::Keyword, 0)
+            } else if declarations && BUILT_IN_TYPES.iter().any(|t| t.eq_ignore_ascii_case(word)) {
+                // The compiler's own types, as keywords.
                 (Kind::Keyword, 0)
             } else if tokens
                 .get(i + 1)
                 .is_some_and(|next| next.kind == TokenKind::ObjectPath)
                 || (declarations && is_type_position(text, tokens, i))
             {
-                // `Texture'...'` (the object's class), or a type's name.
-                let built_in = BUILT_IN_TYPES.iter().any(|t| t.eq_ignore_ascii_case(word));
-                (Kind::Type, if built_in { DEFAULT_LIBRARY } else { 0 })
+                // `Texture'...'` (the object's class), or a type's name: a
+                // struct or enum the file declares, or else a class.
+                let kind = names.and_then(|n| n.type_kind(word));
+                (kind.unwrap_or(Kind::Class), 0)
             } else if let Some(class) = names.and_then(|n| n.class(current, token.span.start, word))
             {
                 class
-            } else if declarations && BUILT_IN_TYPES.iter().any(|t| t.eq_ignore_ascii_case(word)) {
-                (Kind::Type, DEFAULT_LIBRARY)
             } else {
                 return None;
             }
@@ -351,13 +382,13 @@ mod tests {
             .collect()
     }
 
-    const KINDS: [Kind; 15] = [
+    const KINDS: [Kind; 14] = [
         Kind::Keyword,
         Kind::Comment,
         Kind::String,
         Kind::Number,
         Kind::Macro,
-        Kind::Type,
+        Kind::Class,
         Kind::Struct,
         Kind::Enum,
         Kind::EnumMember,
@@ -365,7 +396,6 @@ mod tests {
         Kind::Property,
         Kind::Variable,
         Kind::Parameter,
-        Kind::Label,
         Kind::Namespace,
     ];
 
@@ -383,20 +413,20 @@ mod tests {
         let got = decoded(text, None, 1);
         let expected = [
             (0, 0, "class", Kind::Keyword, 0),
-            (0, 6, "Foo", Kind::Type, 0),
+            (0, 6, "Foo", Kind::Class, 0),
             (0, 10, "extends", Kind::Keyword, 0),
-            (0, 18, "Actor", Kind::Type, 0),
+            (0, 18, "Actor", Kind::Class, 0),
             (0, 25, "// é", Kind::Comment, 0),
             (1, 0, "#exec X", Kind::Macro, 0),
             (2, 0, "var", Kind::Keyword, 0),
-            (2, 4, "int", Kind::Type, DEFAULT_LIBRARY),
+            (2, 4, "int", Kind::Keyword, 0),
             (2, 11, "/* a", Kind::Comment, 0),
             (3, 0, " b */", Kind::Comment, 0),
             (3, 6, "var", Kind::Keyword, 0),
-            (3, 10, "string", Kind::Type, DEFAULT_LIBRARY),
-            (4, 4, "Texture", Kind::Type, 0),
+            (3, 10, "string", Kind::Keyword, 0),
+            (4, 4, "Texture", Kind::Class, 0),
             (4, 11, "'P.T'", Kind::String, 0),
-            (4, 22, "'N'", Kind::String, 0),
+            (4, 22, "'N'", Kind::String, STATIC),
             (4, 31, "1.5", Kind::Number, 0),
             (4, 37, "Self", Kind::Keyword, 0),
         ];
@@ -415,7 +445,7 @@ mod tests {
 
     fn named(got: &[(u32, u32, String, Kind, u32)]) -> Vec<(&str, Kind, u32)> {
         (got.iter())
-            .filter(|(_, _, _, k, _)| !matches!(k, Kind::Keyword | Kind::Type | Kind::Number))
+            .filter(|(_, _, _, k, _)| !matches!(k, Kind::Keyword | Kind::Class | Kind::Number))
             .map(|(_, _, s, k, m)| (s.as_str(), *k, *m))
             .collect()
     }
@@ -476,16 +506,16 @@ mod tests {
         assert_eq!(
             found,
             vec![
-                ("B", Kind::Variable),
+                ("B", Kind::Property),
                 ("F", Kind::Function),
-                ("B", Kind::Variable)
+                ("B", Kind::Property)
             ]
         );
     }
 
     #[test]
     fn every_kind_of_declaration() {
-        let source = "class Foo extends Actor;\nenum E { V };\nstruct S { var int M; };\n/* a\n\n b */\nstate T extends Missing\n{\nBegin:\n    goto 'Begin';\n}\n";
+        let source = "class Foo extends Actor;\nenum E { V };\nstruct S { var int M; };\nvar S X;\nvar E Y;\nstatic function G();\n/* a\n\n b */\nstate T extends Missing\n{\nBegin:\n    goto 'Begin';\n}\n";
         let names = Names::new(1, &usagi_core::parse_program(source).unwrap());
         let got = decoded(source, Some(&names), 1);
         let found: Vec<_> = named(&got).into_iter().map(|(s, k, _)| (s, k)).collect();
@@ -496,10 +526,17 @@ mod tests {
                 ("V", Kind::EnumMember),
                 ("S", Kind::Struct),
                 ("M", Kind::Property),
+                // A type the file declares as a struct or an enum.
+                ("S", Kind::Struct),
+                ("X", Kind::Property),
+                ("E", Kind::Enum),
+                ("Y", Kind::Property),
+                ("G", Kind::Function),
                 ("/* a", Kind::Comment),
                 (" b */", Kind::Comment),
                 ("T", Kind::Namespace),
-                ("Begin", Kind::Label),
+                // Labels and names, as strings.
+                ("Begin", Kind::String),
                 ("'Begin'", Kind::String),
             ]
         );
@@ -508,7 +545,7 @@ mod tests {
     #[test]
     fn type_names_by_where_they_are() {
         let text = "Pawn
-class Foo extends Actor within Controller;
+class Foo extends Actor within Controller dependson(Alpha, Beta);
 var() config Pawn P, Q;
 var class<Weapon> W;
 var array< /* x */ Gun> Guns;
@@ -518,6 +555,8 @@ function Actor F(Pawn Other, int N)
     local Game.Result R;
     Spawn(class'Gun');
     N = int(string(N));
+    Super(Base).F();
+    G(Gamma);
 }
 defaultproperties
 {
@@ -527,24 +566,24 @@ defaultproperties
 ";
         let types: Vec<_> = decoded(text, None, 1)
             .into_iter()
-            .filter(|(_, _, _, k, _)| *k == Kind::Type)
+            .filter(|(_, _, _, k, _)| *k == Kind::Class)
             .map(|(_, _, s, _, m)| (s, m))
             .collect();
         let expected = [
             ("Foo", 0),
             ("Actor", 0),
             ("Controller", 0),
+            ("Alpha", 0),
+            ("Beta", 0),
             ("Pawn", 0),
             ("Weapon", 0),
             ("Gun", 0),
             ("Actor", 0),
             ("Pawn", 0),
-            ("int", DEFAULT_LIBRARY),
             ("Inventory", 0),
             ("Game", 0),
             ("Result", 0),
-            ("int", DEFAULT_LIBRARY),
-            ("string", DEFAULT_LIBRARY),
+            ("Base", 0),
         ];
         let expected: Vec<_> = expected.iter().map(|(s, m)| (s.to_string(), *m)).collect();
         assert_eq!(types, expected);
@@ -583,5 +622,18 @@ defaultproperties
                 ("Y".to_string(), Kind::EnumMember)
             ]
         );
+    }
+
+    #[test]
+    fn static_functions_are_static() {
+        let kinds = |text: &str| {
+            let tree = usagi_core::parse_program(text).unwrap();
+            symbol_class(&tree.symbols.symbols()[0].kind)
+        };
+        assert_eq!(
+            kinds("class A;\nstatic function F();\n"),
+            (Kind::Function, STATIC)
+        );
+        assert_eq!(kinds("class A;\nfunction F();\n"), (Kind::Function, 0));
     }
 }

@@ -34,7 +34,7 @@ use lsp_types::{Hover, HoverContents, Location, MarkupContent, MarkupKind, Uri};
 
 use crate::document::Document;
 use crate::navigation::describe;
-use crate::semantic::{Class, symbol_class};
+use crate::semantic::{Class, Kind, symbol_class};
 use crate::worker::{Classified, Done, Resolve, Want};
 
 /// What the lookups thread is asked, with the game's source roots (the
@@ -318,10 +318,19 @@ impl Classes {
         let mut session = self.session(roots, precedences, current);
         let mut classes = Vec::new();
         for used in uses {
-            if let Some(found) = session.use_declaration(used) {
-                let class = symbol_class(&session.project.symbol(found).kind);
-                classes.push((used.span.start, class));
-            }
+            let class = match session.use_declaration(used) {
+                Some(found) => symbol_class(&session.project.symbol(found).kind),
+                // A class (`super(TeamGame)`, a cast), if the project has one.
+                None if session
+                    .index
+                    .by_name
+                    .contains_key(&used.name.to_lowercase()) =>
+                {
+                    (Kind::Class, 0)
+                }
+                None => continue,
+            };
+            classes.push((used.span.start, class));
         }
         classes
     }
@@ -512,7 +521,11 @@ impl Session<'_> {
                 let class = self.class(class)?;
                 self.project.lookup(class, Namespace::Type, name).found()?
             }
-            Target::Use(used) => self.use_declaration(used)?,
+            // Or else a class: `super(TeamGame)`, a cast (`Pawn(Other)`).
+            Target::Use(used) => match self.use_declaration(used) {
+                Some(found) => found,
+                None => return self.class_found(&used.name),
+            },
             Target::Member(member) => {
                 let namespace = match (&member.of, member.kind) {
                     (MemberOf::Default(_), _) => Namespace::Value,

@@ -23,13 +23,16 @@ What it gives:
   (`[build] mod`), if it names one.
 - **Hover and Go to Definition (F12)** for names declared in the file,
   inherited from its parents, or members of other classes (`Level.TimeSeconds`),
-  and for classes' names, from the game's and mod's source. **Find All
+  and for classes' names (casts, `super(TeamGame)`, `class'Pawn'`), from
+  the game's and mod's source. **Find All
   References (Shift+F12)** works within the file. While the file doesn't
   parse, they use the last version that did.
-- **Highlighting.** All of it comes from the server: keywords, comments,
-  strings, numbers and types (`int`, `Actor`, `class<Weapon>`) as soon as
-  it starts, and names (properties, functions, parameters, locals, ...)
-  once the file has parsed.
+- **Highlighting.** It comes from the server, coloured as the
+  UnrealScript language service colours it: keywords, comments, strings,
+  numbers and types (`int`, `Actor`, `class<Weapon>`) as soon as it
+  starts, and names (properties, functions, parameters, locals, ...) once
+  the file has parsed. A small grammar marks comments and strings, so
+  brackets in them aren't paired.
 
 Files are read as Latin-1 (`files.encoding: iso88591`), as UCC reads them,
 unless they start with a UTF-16 byte order mark.

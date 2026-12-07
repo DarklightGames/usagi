@@ -237,19 +237,26 @@ runs against, so it should say which packages it checked.
      and its comments are the ones `comment_ranges` finds. It passes on
      UT2004's source (2,503 files) and Red Orchestra's with Darkest Hour
      (7,547).
-   - **Highlighting** comes from `semanticTokens/full` alone: the extension
-     has no TextMate grammar (`semantic.rs`). Keywords, comments, strings,
-     numbers, directives and the compiler's own types come from the lexer.
+   - **Highlighting** comes from `semanticTokens/full` (`semantic.rs`).
+     Keywords, comments, strings, numbers, directives and the compiler's
+     own types (as keywords) come from the lexer. The extension's TextMate
+     grammar (`syntaxes/`) only marks comments and strings, so that the
+     editor's bracket pair colouring skips the brackets in them.
+   - **Colours follow** EliotVU's UnrealScript language service
+     (`server/src/UC/documentSemanticsBuilder.ts`): classes are `class`,
+     structs `struct`, enums `enum`, a `const` a `readOnly` property, a
+     static function `static`, a state a `namespace`, and labels and names
+     (`'Begin'`) strings (a label `readOnly`, a name `static`).
    - **Types' names** are found by where they are, from the lexer alone, so
-     they're coloured in broken code too. All of them are `type`, the
-     compiler's own with `defaultLibrary`:
+     they're coloured in broken code too. Each is a `struct` or `enum` if
+     the file declares one by that name, and otherwise a `class`:
      - a name followed by another name (a type and what it declares:
        `var Actor A`, `local Pawn P`, `function Actor F(Pawn Other)`), and
        both halves of a struct or enum named with its class
        (`local DarkestHourGame.ArtilleryResponse R`);
      - the class's own name, after `class`;
-     - a name after `extends`, `expands` or `within`, or in `class<...>` or
-       `array<...>`;
+     - a name after `extends`, `expands` or `within`, in `class<...>` or
+       `array<...>`, or in `dependson(...)` or `super(...)`;
      - the class before an object literal (`Texture'...'`).
 
      Past `defaultproperties`, nothing is declared, so none of these apply,
@@ -258,11 +265,11 @@ runs against, so it should say which packages it checked.
      functions, parameters, locals, constants, enums and their values,
      structs, states and labels. A `const` and a `var const` are
      `readOnly`, which themes colour as constants, as they do enum values.
-   - **Names declared in other classes** are coloured as functions when
-     called and as variables otherwise, until the lookups thread has found
+   - **Names declared in other classes** aren't coloured until the lookups thread has found
      what they are (`Classes::classify`). After each parse, the worker
      sends it the tree's table, and it looks up each name the file uses but
-     doesn't declare, as hover does. The main loop adds what it finds to
+     doesn't declare, as hover does; a name it finds no declaration for but
+     a class (a cast, `Pawn(Other)`) is a class. The main loop adds what it finds to
      that version's names and asks the editor to fetch the tokens again.
      The classification comes on the same queue as the tree, after it; if
      the document has parsed again since, it's dropped. On Darkest Hour
@@ -275,8 +282,7 @@ runs against, so it should say which packages it checked.
        while you type, since the editor asks for tokens before the parse.
    - **After each parse** the server asks the editor to fetch the tokens
      again (`workspace/semanticTokens/refresh`), if the editor can.
-   - **Not yet:** tokens for a range, deltas, and types named where no
-     declaration is (casts such as `Pawn(Other)`, which read as calls).
+   - **Not yet:** tokens for a range, and deltas.
 3. **Object literal completion (built)**, as [designed above](#object-reference-completion).
    - **Where.** `completion.rs` finds the object reference the cursor is in
      with the lexer alone: an `ObjectPath` token, after its opening quote and
@@ -386,6 +392,11 @@ runs against, so it should say which packages it checked.
        of the classes the document declares things with (its variables',
        locals', arguments' and return types, and the class in
        `Class.Struct`).
+     - **Classes' names.** A name with no other declaration is a class's,
+       if the project has one by that name: a cast (`Pawn(Other)`) or
+       `super(TeamGame)`. In a class literal (`class'Engine.Pawn'`), the
+       last segment of the path names the class; other objects' paths
+       aren't looked up.
      - **Not yet:**
        - classes that only compiled packages have;
        - members of a struct a struct extends;

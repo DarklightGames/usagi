@@ -110,15 +110,34 @@ impl Tree {
 }
 
 /// The identifier at `offset` in `text`, or just before it, as a class it
-/// may name, or after `Class.`, a struct or enum declared in the class; with
-/// its span.
+/// may name, or after `Class.`, a struct or enum declared in the class; or
+/// the class a class literal names (`class'Pkg.Name'`); with its span.
 pub fn word_at(text: &str, offset: usize) -> Option<(Target, Range<usize>)> {
     use usagi_core::lexer::TokenKind;
     let tokens = usagi_core::lexer::lex(text);
     let i = tokens.iter().position(|t| {
-        t.kind == TokenKind::Identifier && t.span.start <= offset && offset <= t.span.end
+        matches!(t.kind, TokenKind::Identifier | TokenKind::ObjectPath)
+            && t.span.start <= offset
+            && offset <= t.span.end
     })?;
     let token = &tokens[i];
+    if token.kind == TokenKind::ObjectPath {
+        // `class'Pkg.Name'`: the class `Name`, by the last segment of its
+        // path. Other objects' paths aren't classes.
+        let before = tokens[..i]
+            .iter()
+            .rev()
+            .find(|t| t.kind != TokenKind::Whitespace)?;
+        if !text[before.span.clone()].eq_ignore_ascii_case("class") {
+            return None;
+        }
+        let quoted = &text[token.span.clone()];
+        let closed = quoted.len() > 1 && quoted.ends_with('\'');
+        let path = token.span.start + 1..token.span.end - usize::from(closed);
+        let start = path.start + text[path.clone()].rfind('.').map_or(0, |dot| dot + 1);
+        let name = start..path.end;
+        return Some((Target::Class(text[name.clone()].to_string()), name));
+    }
     let qualified = i >= 2
         && tokens[i - 2].kind == TokenKind::Identifier
         && &text[tokens[i - 1].span.clone()] == ".";
