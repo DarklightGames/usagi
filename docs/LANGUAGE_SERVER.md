@@ -301,7 +301,14 @@ runs against, so it should say which packages it checked.
      [Limits](#limits)), and hover and go-to-definition on a reference.
 4. **Stale trees, chunked reparsing and navigation.** This covers:
    - moving the last good tree's spans with each edit, and showing its
-     problems while the text doesn't parse;
+     problems while the text doesn't parse (built). The server keeps each
+     document's last tree with its problems, and records each change's
+     bytes in `edits.rs` (`Edits`). When a parse fails, it publishes the
+     syntax error and the tree's problems, each moved by the edits since.
+     A problem whose text an edit changed, or inserted text into, is
+     dropped. Text inserted at either end of its span doesn't change it.
+     These problems offer no fixes until the text parses again, since
+     their edits were found in the old text;
    - chunked reparsing;
    - hover and go-to-definition, within the file (`SymbolTable`), then
      across the project (`Project`), and for object literals.

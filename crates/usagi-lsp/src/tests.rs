@@ -618,3 +618,42 @@ fn completion_starts_over_when_reading_a_package_fails() {
     assert_eq!(sorted, resorted);
     client.shutdown();
 }
+
+#[test]
+fn problems_stay_where_their_text_is_while_the_text_doesnt_parse() {
+    let dir = tempfile::tempdir().unwrap();
+    let foo = uri(&dir.path().join("Foo.uc"));
+    let mut client = Client::start(None);
+    client.open(&foo, REDUNDANT_SELF);
+    let published = client.diagnostics();
+    assert_eq!(code(&published.diagnostics[0]), Some("R012"));
+    assert_eq!(published.diagnostics[0].range.start.line, 4);
+
+    // Two lines before it, one of them broken: the syntax error, and the
+    // lint two lines down, with no fix until the text parses again.
+    client.change(&foo, 2, range((1, 0), (1, 0)), "var int\nX\n");
+    let published = client.diagnostics();
+    let found: Vec<_> = (published.diagnostics.iter())
+        .map(|d| (code(d), d.range.start.line))
+        .collect();
+    assert_eq!(found, vec![(None, 2), (Some("R012"), 6)]);
+    let actions = client.code_actions(&foo, published.diagnostics[1].range, None);
+    assert!(actions.is_empty(), "{actions:?}");
+
+    // An edit to its text drops it.
+    client.change(&foo, 3, range((6, 4), (6, 8)), "Me");
+    let published = client.diagnostics();
+    assert_eq!(
+        published.diagnostics.len(),
+        1,
+        "{:?}",
+        published.diagnostics
+    );
+
+    // Once it parses, the problems are the new tree's.
+    client.change(&foo, 4, range((1, 0), (3, 0)), "");
+    let published = client.diagnostics();
+    let found: Vec<_> = published.diagnostics.iter().map(code).collect();
+    assert!(!found.contains(&None), "{:?}", published.diagnostics);
+    client.shutdown();
+}

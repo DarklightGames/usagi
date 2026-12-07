@@ -7,6 +7,8 @@
 
 use lsp_types::{Position, Range, TextDocumentContentChangeEvent};
 
+use crate::edits::Edits;
+
 pub struct Document {
     pub text: String,
     pub version: i32,
@@ -25,16 +27,24 @@ impl Document {
     }
 
     /// Applies the editor's changes, in order, and takes its new version.
-    pub fn apply(&mut self, changes: Vec<TextDocumentContentChangeEvent>, version: i32) {
+    /// Records each in `edits`: the bytes it replaced, in the text as it was
+    /// then, and how long the new text is.
+    pub fn apply(
+        &mut self,
+        changes: Vec<TextDocumentContentChangeEvent>,
+        version: i32,
+        edits: &mut Edits,
+    ) {
         for change in changes {
-            match change.range {
+            let replaced = match change.range {
                 Some(range) => {
                     let start = self.offset(range.start);
-                    let end = self.offset(range.end).max(start);
-                    self.text.replace_range(start..end, &change.text);
+                    start..self.offset(range.end).max(start)
                 }
-                None => self.text = change.text,
-            }
+                None => 0..self.text.len(),
+            };
+            edits.push(replaced.clone(), change.text.len());
+            self.text.replace_range(replaced, &change.text);
             self.lines = line_starts(&self.text);
         }
         self.version = version;
@@ -108,6 +118,22 @@ fn line_starts(text: &str) -> Vec<usize> {
 mod tests {
     use super::*;
 
+    impl Document {
+        /// Applies `changes`, checking the edits it records against the
+        /// text before and after.
+        fn apply_all(&mut self, changes: Vec<TextDocumentContentChangeEvent>, version: i32) {
+            let before = self.text.clone();
+            let mut edits = Edits::default();
+            self.apply(changes, version, &mut edits);
+            // What's left of the text before is where the edits say.
+            for (i, c) in before.char_indices() {
+                if let Some(now) = edits.forward(i) {
+                    assert_eq!(self.text[now..].chars().next(), Some(c));
+                }
+            }
+        }
+    }
+
     fn change(
         range: Option<((u32, u32), (u32, u32))>,
         text: &str,
@@ -165,7 +191,7 @@ mod tests {
     #[test]
     fn changes_apply_in_order() {
         let mut doc = Document::new("class A;\n".to_string(), 1);
-        doc.apply(
+        doc.apply_all(
             vec![
                 change(Some(((0, 6), (0, 7))), "Bé"),
                 change(Some(((1, 0), (1, 0))), "var int X;\n"),
@@ -181,7 +207,7 @@ mod tests {
     #[test]
     fn a_change_without_a_range_replaces_the_text() {
         let mut doc = Document::new("old".to_string(), 1);
-        doc.apply(vec![change(None, "new\ntext")], 3);
+        doc.apply_all(vec![change(None, "new\ntext")], 3);
         assert_eq!(doc.text, "new\ntext");
         assert_eq!(doc.position(8), Position::new(1, 4));
     }
@@ -189,7 +215,7 @@ mod tests {
     #[test]
     fn a_reversed_range_deletes_nothing() {
         let mut doc = Document::new("abc".to_string(), 1);
-        doc.apply(vec![change(Some(((0, 2), (0, 1))), "X")], 2);
+        doc.apply_all(vec![change(Some(((0, 2), (0, 1))), "X")], 2);
         assert_eq!(doc.text, "abXc");
     }
 }

@@ -9,6 +9,7 @@
 mod analysis;
 mod completion;
 mod document;
+mod edits;
 mod library;
 mod semantic;
 mod server;

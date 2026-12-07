@@ -24,6 +24,7 @@ use usagi_core::{Applicability, Fix, ProgramError, ProgramErrorSeverity, Program
 
 use crate::completion;
 use crate::document::Document;
+use crate::edits::Edits;
 use crate::semantic::{self, Names};
 use crate::uri_to_path;
 use crate::worker::{Analysed, Job};
@@ -35,6 +36,17 @@ const DEBOUNCE: Duration = Duration::from_millis(250);
 /// The kind of the action that applies every safe fix in a file, which an
 /// editor can run on save (`source.fixAll`).
 pub const FIX_ALL: &str = "source.fixAll.usagi";
+
+/// A document's last tree, its problems, and the edits made to the document
+/// since, to move their spans to the text as it is now.
+struct Tree {
+    /// Not used yet: it's for hover and navigation while the text is
+    /// broken.
+    #[allow(dead_code)]
+    result: ProgramResult,
+    problems: Vec<ProgramError>,
+    edits: Edits,
+}
 
 /// The problems last reported for a document, and the version they're for.
 struct Reported {
@@ -52,10 +64,8 @@ pub struct Server {
     /// When each document with changes waiting should be parsed.
     due: HashMap<Uri, Instant>,
     reported: HashMap<Uri, Reported>,
-    /// Each document's last tree, from the last time it parsed. Not used yet:
-    /// it's for hover, completion and navigation while the text is broken.
-    #[allow(dead_code)]
-    trees: HashMap<Uri, ProgramResult>,
+    /// Each document's last tree, from the last time it parsed.
+    trees: HashMap<Uri, Tree>,
     /// What the names in each document are, from its last tree, for
     /// highlighting.
     names: HashMap<Uri, Names>,
@@ -215,7 +225,12 @@ impl Server {
                 };
                 let uri = params.text_document.uri;
                 if let Some(document) = self.documents.get_mut(&uri) {
-                    document.apply(params.content_changes, params.text_document.version);
+                    let mut ignored = Edits::default();
+                    let edits = match self.trees.get_mut(&uri) {
+                        Some(tree) => &mut tree.edits,
+                        None => &mut ignored,
+                    };
+                    document.apply(params.content_changes, params.text_document.version, edits);
                     self.due.insert(uri, Instant::now() + DEBOUNCE);
                 }
             }
@@ -279,22 +294,35 @@ impl Server {
         if document.version != version {
             return;
         }
-        let diagnostics = analysis
+        let mut diagnostics: Vec<Diagnostic> = analysis
             .problems
             .iter()
             .map(|problem| diagnostic(document, problem))
             .collect();
+        // While the text doesn't parse, the problems the last tree had stay,
+        // where their text is now, unless it was edited.
+        if let (None, Some(tree)) = (&analysis.tree, self.trees.get(&uri)) {
+            diagnostics.extend(tree.problems.iter().filter_map(|problem| {
+                let span = problem.span.start..problem.span.end.max(problem.span.start);
+                let span = tree.edits.forward_span(span)?;
+                let mut moved = problem.clone();
+                moved.span.start = span.start;
+                moved.span.end = span.end;
+                Some(diagnostic(document, &moved))
+            }));
+        }
         self.publish(uri.clone(), diagnostics, Some(version));
-        self.reported.insert(
-            uri.clone(),
-            Reported {
-                version,
-                problems: analysis.problems,
-            },
-        );
+        let problems = analysis.problems;
         if let Some(tree) = analysis.tree {
             self.names.insert(uri.clone(), Names::new(version, &tree));
-            self.trees.insert(uri, tree);
+            self.trees.insert(
+                uri.clone(),
+                Tree {
+                    result: tree,
+                    problems: problems.clone(),
+                    edits: Edits::default(),
+                },
+            );
             // The names can now be coloured by what they refer to.
             if self.refresh {
                 self.last_request += 1;
@@ -306,6 +334,8 @@ impl Server {
                 let _ = self.client.send(request.into());
             }
         }
+        // Only the problems of this version have fixes that fit the text.
+        self.reported.insert(uri, Reported { version, problems });
     }
 
     fn publish(&self, uri: Uri, diagnostics: Vec<Diagnostic>, version: Option<i32>) {
