@@ -124,6 +124,7 @@ macro_rules! lints {
                 matches!(
                     self,
                     Lint::UndeclaredDefaultProperty
+                        | Lint::UndeclaredName
                         | Lint::NonExhaustiveSwitch
                         | Lint::CouldBeStatic
                         | Lint::ActorReferenceInObject
@@ -198,6 +199,8 @@ lints! {
         "A `bool` local tested where nothing can have assigned it, so it's always `False`. Opt-in."),
     KnownNoneAccess = ("C021", "known-none-access", Correctness, Error, Never,
         "A local or argument used where it's known to be `None`: an Accessed None."),
+    UndeclaredName = ("C022", "undeclared-name", Correctness, Error, Never,
+        "A name used in code that nothing in scope declares: UCC fails with `Bad or missing expression`. Opt-in."),
 
     // Suspicious
     EmptyBody = ("S001", "empty-body", Suspicious, Warning, Never,

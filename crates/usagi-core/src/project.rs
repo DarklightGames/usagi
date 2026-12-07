@@ -172,6 +172,8 @@ pub struct Project {
     classes: Vec<Class>,
     /// The classes of each name, in the order of their origins.
     by_name: HashMap<Name, Vec<ClassId>>,
+    /// The names of every enum, and enum value, any class declares.
+    global_names: HashSet<Name>,
     problems: Vec<Problem>,
 }
 
@@ -244,11 +246,19 @@ impl Project {
             }
         }
         mark_complete(&mut classes);
+        let global_names = (classes.iter())
+            .flat_map(|class| class.table.iter())
+            .filter(|(_, symbol)| {
+                matches!(symbol.kind, SymbolKind::Enum | SymbolKind::EnumValue { .. })
+            })
+            .filter_map(|(_, symbol)| names.get(symbol.name.as_str()))
+            .collect();
 
         Project {
             names,
             classes,
             by_name,
+            global_names,
             problems,
         }
     }
@@ -404,6 +414,14 @@ impl Project {
                 None => Lookup::Unknown,
             },
         }
+    }
+
+    /// Whether some class in the project declares an enum or an enum value
+    /// `name`.
+    pub fn is_global_name(&self, name: &str) -> bool {
+        self.names
+            .get(name)
+            .is_some_and(|n| self.global_names.contains(&n))
     }
 
     /// The values of an enum, in order.

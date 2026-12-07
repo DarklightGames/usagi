@@ -372,6 +372,8 @@ pub struct ClassInfo {
     /// The span of the class's name.
     pub span: AstSpan,
     pub parent: Option<Identifier>,
+    /// The class it's `within`, if it says.
+    pub within: Option<Identifier>,
     /// Whether the class is `native` or `intrinsic`, so that native code may
     /// use its members.
     pub is_native: bool,
@@ -985,6 +987,7 @@ impl SymbolTable {
                         name: c.name.data.clone(),
                         span: c.name.span,
                         parent: c.parent_class.as_ref().map(|p| p.data.clone()),
+                        within: c.within.as_ref().map(|w| w.data.clone()),
                         is_native,
                     });
                 }

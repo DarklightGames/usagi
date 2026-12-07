@@ -2038,3 +2038,69 @@ fn variables_of_incomplete_and_native_classes_are_kept() {
     assert_eq!(errors.len(), 1);
     assert!(errors[0].message.contains("`Y`"));
 }
+
+/// The names C022 reports in the last source, with the others in the
+/// project.
+fn undeclared_names(sources: &[&str]) -> Vec<String> {
+    let p = project(sources);
+    let last = sources.last().unwrap();
+    let class = p.classes().last().unwrap();
+    project_lint::lint(&p, class, last)
+        .into_iter()
+        .filter(|e| e.lint == Some(Lint::UndeclaredName))
+        .map(|e| {
+            assert!(e.fix.is_none());
+            last[e.span.start..e.span.end].to_string()
+        })
+        .collect()
+}
+
+#[test]
+fn names_nothing_declares() {
+    let pawn = "class Pawn extends Actor;\n\
+        var int Own;\n\
+        function F(int Arg)\n\
+        {\n\
+        \x20   local int L;\n\
+        \x20   A = B;\n\
+        \x20   Own = Health + Flags + Arg + L + LIMIT;\n\
+        }\n";
+    assert_eq!(undeclared_names(&[OBJECT, ACTOR, pawn]), ["A", "B"]);
+    // Not while part of the chain isn't in the project.
+    assert_eq!(undeclared_names(&[ACTOR, pawn]), Vec::<String>::new());
+}
+
+#[test]
+fn names_declared_elsewhere_or_known_to_the_compiler() {
+    let gun = "class Gun extends Object;\n\
+        enum EMode { MODE_Fire };\n\
+        struct Shot { var int Damage; };\n";
+    let owner = "class Owner extends Object;\nvar int Ammo;\n";
+    let helper = "class Helper extends Object within Owner;\n";
+    let pawn = "class Pawn extends Helper;\n\
+        var EMode Mode;\n\
+        function F()\n\
+        {\n\
+        \x20   const LOCAL_LIMIT = 2;\n\
+        }\n\
+        function G(int N)\n\
+        {\n\
+        \x20   // Another class's enum value, an enum, a class, a compiler word,\n\
+        \x20   // a const another function declares, and the `within` class's.\n\
+        \x20   Mode = MODE_Fire;\n\
+        \x20   N = EMode.EnumCount + Gun.Default.X + ArrayCount(Self.Ammo) + LOCAL_LIMIT;\n\
+        \x20   Ammo = N;\n\
+        \x20   // A call may be a cast to a class no source declares.\n\
+        \x20   Viewport(N);\n\
+        }\n";
+    assert_eq!(
+        undeclared_names(&[OBJECT, gun, owner, helper, pawn]),
+        Vec::<String>::new()
+    );
+    // A `within` class that isn't in the project may have anything.
+    let lost = "class Lost extends Object within Gone;\nfunction F() { X = 1; }\n";
+    assert_eq!(undeclared_names(&[OBJECT, lost]), Vec::<String>::new());
+    // With no `within`, the name is reported.
+    let plain = "class Plain extends Object;\nfunction F() { X = 1; }\n";
+    assert_eq!(undeclared_names(&[OBJECT, plain]), ["X"]);
+}

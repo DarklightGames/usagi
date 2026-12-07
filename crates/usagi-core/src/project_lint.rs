@@ -119,6 +119,7 @@ fn checks(context: &Context, class: ClassId, source: Option<&str>) -> Vec<Progra
     let project = context.project;
     let mut errors = Vec::new();
     undeclared_default_properties(project, class, &mut errors);
+    undeclared_names(project, class, &mut errors);
     non_exhaustive_switches(project, class, &mut errors);
     could_be_static(project, class, &mut errors);
     actor_references_in_objects(project, class, &mut errors);
@@ -267,6 +268,117 @@ fn redundant_default_properties(
             severity: lint.severity(),
             lint: Some(lint),
             fix: deletion.map(|range| Fix::safe("Remove the line", vec![Edit::delete(range)])),
+        });
+    }
+}
+
+/// Names used in code that neither the class's file nor any class it
+/// extends declares, in any namespace the use could find, and that aren't
+/// a class's name (`super(Class)`), an enum's or one of its values
+/// anywhere (UCC finds another class's enum values through the type
+/// expected, `Hint->Enum` in `FScriptCompiler::GetToken`, and enums in any
+/// package, `Editor/Src/UnScrCom.cpp`), or a `const` a function of the
+/// class's chain declares. Calls aren't checked: one may be a cast to a
+/// class that only compiled packages declare.
+/// Names the compiler itself knows in code, which nothing declares: its
+/// own types, as casts (`FScriptCompiler::GetVarType`), and the words
+/// `CompileExpr` and `CompileStatement` match (`Editor/Src/UnScrCom.cpp`:
+/// `NAME_Self`, `NAME_Super`, `NAME_Default`, `NAME_Static`, `NAME_Global`,
+/// `NAME_New`, `NAME_ArrayCount`, `NAME_Vect`, `NAME_Rot`, `NAME_Goto`,
+/// `NAME_Assert`, `NAME_Stop`).
+const COMPILER_NAMES: &[&str] = &[
+    "bool",
+    "byte",
+    "float",
+    "int",
+    "name",
+    "string",
+    "pointer",
+    "self",
+    "super",
+    "default",
+    "static",
+    "global",
+    "new",
+    "arraycount",
+    "vect",
+    "rot",
+    "goto",
+    "assert",
+    "stop",
+];
+
+/// A name looked up in the class a class is `within` (its own or its
+/// parents'), and the classes that extends, as UCC does when the class's
+/// own chain doesn't have it (`bUseOuter` in `FScriptCompiler::CompileExpr`).
+fn in_within(project: &Project, class: ClassId, namespaces: &[Namespace], name: &str) -> Lookup {
+    let mut within = None;
+    for c in project.chain(class) {
+        if let Some(w) = project
+            .table(c)
+            .class()
+            .and_then(|info| info.within.as_ref())
+        {
+            within = Some((c, w));
+            break;
+        }
+    }
+    let Some((from, within)) = within else {
+        // Only asked once the chain is known to be complete.
+        return Lookup::NotFound;
+    };
+    let Some(within) = project.class_from(from, within.as_str()) else {
+        return Lookup::Unknown;
+    };
+    for &namespace in namespaces {
+        let lookup = project.lookup(within, namespace, name);
+        if lookup != Lookup::NotFound {
+            return lookup;
+        }
+    }
+    Lookup::NotFound
+}
+
+/// Whether a function in `class` or a class it extends declares a `const`
+/// `name`: UCC finds it from the class's other functions too.
+fn chain_const(project: &Project, class: ClassId, name: &str) -> bool {
+    project.chain(class).any(|c| {
+        (project.table(c).symbols().iter()).any(|symbol| {
+            matches!(symbol.kind, SymbolKind::Const { .. })
+                && symbol.name.as_str().eq_ignore_ascii_case(name)
+        })
+    })
+}
+
+fn undeclared_names(project: &Project, class: ClassId, errors: &mut Vec<ProgramError>) {
+    let lint = Lint::UndeclaredName;
+    for unresolved in project.table(class).unresolved_uses() {
+        // A call may be a cast to a class only compiled packages declare.
+        if unresolved.kind == ReferenceKind::Call {
+            continue;
+        }
+        let name = unresolved.name.as_str();
+        let found = |lookup: Lookup| lookup != Lookup::NotFound;
+        if found(inherited_lookup(project, class, unresolved.scope, &unresolved.namespaces, name))
+            || found(in_within(project, class, &unresolved.namespaces, name))
+            || COMPILER_NAMES.iter().any(|n| n.eq_ignore_ascii_case(name))
+            || project.class_from(class, name).is_some()
+            // A cast to a struct or an enum (`vector(R)`, `ERenderStyle(B)`).
+            || found(project.resolve_type(class, name))
+            || project.is_global_name(name)
+            || chain_const(project, class, name)
+        {
+            continue;
+        }
+        errors.push(ProgramError {
+            message: format!(
+                "`{name}` isn't declared in `{}` or any class it extends",
+                project.name(class)
+            ),
+            span: unresolved.span,
+            severity: lint.severity(),
+            lint: Some(lint),
+            fix: None,
         });
     }
 }
@@ -1014,6 +1126,23 @@ fn inherited(
     namespaces: &[Namespace],
     name: &Identifier,
 ) -> Used {
+    used(inherited_lookup(
+        project,
+        class,
+        scope,
+        namespaces,
+        name.as_str(),
+    ))
+}
+
+/// [`inherited`]'s lookup: `NotFound` only if no namespace may have it.
+fn inherited_lookup(
+    project: &Project,
+    class: ClassId,
+    scope: ScopeId,
+    namespaces: &[Namespace],
+    name: &str,
+) -> Lookup {
     let table = project.table(class);
     let state = match table.scope(table.object_scope(scope)).kind {
         ScopeKind::State(state) => Some(table.symbol(state).name.as_str()),
@@ -1027,10 +1156,10 @@ fn inherited(
             _ => project.lookup(class, namespace, name),
         };
         if lookup != Lookup::NotFound {
-            return used(lookup);
+            return lookup;
         }
     }
-    Used::Unknown
+    Lookup::NotFound
 }
 
 /// What a member of another object or class is: looked up in the class of
