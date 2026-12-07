@@ -12,12 +12,13 @@ use lsp_types::notification::{
 };
 use lsp_types::request::{CodeActionRequest, Formatting, Initialize, Request as _, Shutdown};
 use lsp_types::{
-    CodeActionContext, CodeActionKind, CodeActionOrCommand, CodeActionParams, Diagnostic,
-    DidChangeTextDocumentParams, DidChangeWatchedFilesParams, DidCloseTextDocumentParams,
-    DidOpenTextDocumentParams, DocumentFormattingParams, FileChangeType, FileEvent,
-    FormattingOptions, InitializeParams, NumberOrString, Position, PublishDiagnosticsParams, Range,
-    ShowMessageParams, TextDocumentContentChangeEvent, TextDocumentIdentifier, TextDocumentItem,
-    TextEdit, Uri, VersionedTextDocumentIdentifier, WorkspaceFolder,
+    ClientCapabilities, CodeActionContext, CodeActionKind, CodeActionOrCommand, CodeActionParams,
+    Diagnostic, DidChangeTextDocumentParams, DidChangeWatchedFilesParams,
+    DidCloseTextDocumentParams, DidOpenTextDocumentParams, DocumentFormattingParams,
+    FileChangeType, FileEvent, FormattingOptions, InitializeParams, NumberOrString, Position,
+    PublishDiagnosticsParams, Range, ShowMessageParams, TextDocumentContentChangeEvent,
+    TextDocumentIdentifier, TextDocumentItem, TextEdit, Uri, VersionedTextDocumentIdentifier,
+    WorkspaceFolder,
 };
 use serde_json::Value;
 
@@ -29,12 +30,17 @@ struct Client {
     connection: Connection,
     server: Option<JoinHandle<Result<(), String>>>,
     next_id: i32,
-    /// Notifications received while waiting for a response.
+    /// Notifications received while waiting for a response, and the
+    /// server's requests, as notifications.
     notifications: VecDeque<Notification>,
 }
 
 impl Client {
     fn start(folder: Option<&Path>) -> Client {
+        Client::start_with(folder, ClientCapabilities::default())
+    }
+
+    fn start_with(folder: Option<&Path>, capabilities: ClientCapabilities) -> Client {
         let (server, connection) = Connection::memory();
         let server = std::thread::spawn(move || super::run(server));
         let mut client = Client {
@@ -44,6 +50,7 @@ impl Client {
             notifications: VecDeque::new(),
         };
         let params = InitializeParams {
+            capabilities,
             workspace_folders: folder.map(|path| {
                 vec![WorkspaceFolder {
                     uri: uri(path),
@@ -70,6 +77,7 @@ impl Client {
                     response_result,
                 }) if got == id => return response_result.map_err(|e| e.code),
                 Message::Notification(notification) => self.notifications.push_back(notification),
+                Message::Request(request) => self.notifications.push_back(as_notification(request)),
                 other => panic!("unexpected message: {other:?}"),
             }
         }
@@ -94,6 +102,7 @@ impl Client {
                 Some(notification) => notification,
                 None => match self.receive() {
                     Message::Notification(notification) => notification,
+                    Message::Request(request) => as_notification(request),
                     other => panic!("unexpected message: {other:?}"),
                 },
             };
@@ -167,6 +176,10 @@ impl Client {
         let server = self.server.take().unwrap();
         assert_eq!(server.join().unwrap(), Ok(()));
     }
+}
+
+fn as_notification(request: Request) -> Notification {
+    Notification::new(request.method, request.params)
 }
 
 /// A `file:` URI for `path`, as an editor writes one.
@@ -385,4 +398,51 @@ fn file_uris_are_paths() {
     } else {
         assert_eq!(drive, Path::new("/C:/Game/A.uc"));
     }
+}
+
+#[test]
+fn highlights_documents_and_asks_for_more_once_parsed() {
+    use lsp_types::request::SemanticTokensFullRequest;
+    use lsp_types::{
+        SemanticTokens, SemanticTokensParams, SemanticTokensWorkspaceClientCapabilities,
+        WorkspaceClientCapabilities,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let foo = uri(&dir.path().join("Foo.uc"));
+    let capabilities = ClientCapabilities {
+        workspace: Some(WorkspaceClientCapabilities {
+            semantic_tokens: Some(SemanticTokensWorkspaceClientCapabilities {
+                refresh_support: Some(true),
+            }),
+            ..WorkspaceClientCapabilities::default()
+        }),
+        ..ClientCapabilities::default()
+    };
+    let mut client = Client::start_with(None, capabilities);
+    let highlight = |client: &mut Client, uri: &Uri| -> Option<SemanticTokens> {
+        let params = SemanticTokensParams {
+            text_document: TextDocumentIdentifier::new(uri.clone()),
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        };
+        serde_json::from_value(
+            client
+                .request(SemanticTokensFullRequest::METHOD, params)
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    client.open(&foo, REDUNDANT_SELF);
+    client.next("workspace/semanticTokens/refresh");
+    // Once parsed, `F` is coloured as a function and `Health` as a property
+    // (see `semantic::legend`).
+    let types: Vec<u32> = (highlight(&mut client, &foo).unwrap().data.iter())
+        .map(|t| t.token_type)
+        .collect();
+    assert!(types.contains(&10) && types.contains(&11), "{types:?}");
+    // A document that isn't open has none.
+    let other = uri(&dir.path().join("Bar.uc"));
+    assert_eq!(highlight(&mut client, &other), None);
+    client.shutdown();
 }

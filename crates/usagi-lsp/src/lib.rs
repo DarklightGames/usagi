@@ -8,6 +8,7 @@
 
 mod analysis;
 mod document;
+mod semantic;
 mod server;
 mod worker;
 
@@ -16,7 +17,8 @@ use std::path::PathBuf;
 use lsp_server::Connection;
 use lsp_types::{
     CodeActionKind, CodeActionOptions, CodeActionProviderCapability, InitializeParams, OneOf,
-    ServerCapabilities, ServerInfo, TextDocumentSyncCapability, TextDocumentSyncKind, Uri,
+    SemanticTokensFullOptions, SemanticTokensOptions, ServerCapabilities, ServerInfo,
+    TextDocumentSyncCapability, TextDocumentSyncKind, Uri,
 };
 
 /// Runs the server on standard input and output until the editor shuts it
@@ -51,8 +53,12 @@ pub fn run(connection: Connection) -> Result<(), String> {
         connection.sender.clone(),
         roots(&params),
     );
-    let outcome =
-        server::Server::new(connection.sender.clone(), jobs, result_receiver).run(&connection);
+    let refresh = (params.capabilities.workspace.as_ref())
+        .and_then(|w| w.semantic_tokens.as_ref())
+        .and_then(|s| s.refresh_support)
+        .unwrap_or(false);
+    let outcome = server::Server::new(connection.sender.clone(), jobs, result_receiver, refresh)
+        .run(&connection);
     // The server has dropped the job queue, so the worker finishes.
     let _ = worker.join();
     outcome
@@ -71,6 +77,14 @@ fn capabilities() -> ServerCapabilities {
             ]),
             ..CodeActionOptions::default()
         })),
+        semantic_tokens_provider: Some(
+            SemanticTokensOptions {
+                legend: semantic::legend(),
+                full: Some(SemanticTokensFullOptions::Bool(true)),
+                ..SemanticTokensOptions::default()
+            }
+            .into(),
+        ),
         ..ServerCapabilities::default()
     }
 }

@@ -14,6 +14,9 @@ What it gives:
   preferred one.
 - **A "Fix all safe usagi problems" action** (`source.fixAll.usagi`).
 - **Format Document**, in the house style (`usagi format`).
+- **Highlighting.** All of it comes from the server: keywords, comments,
+  strings and numbers as soon as it starts, and names (properties,
+  functions, parameters, locals, ...) once the file has parsed.
 
 Files are read as Latin-1 (`files.encoding: iso88591`), as UCC reads them,
 unless they start with a UTF-16 byte order mark.

@@ -10,15 +10,18 @@ use lsp_types::notification::{
     DidChangeTextDocument, DidChangeWatchedFiles, DidCloseTextDocument, DidOpenTextDocument,
     Notification as _, PublishDiagnostics,
 };
-use lsp_types::request::{CodeActionRequest, Formatting, Request as _};
+use lsp_types::request::{
+    CodeActionRequest, Formatting, Request as _, SemanticTokensFullRequest, SemanticTokensRefresh,
+};
 use lsp_types::{
     CodeAction, CodeActionKind, CodeActionOrCommand, CodeActionParams, Diagnostic,
     DiagnosticSeverity, DocumentFormattingParams, NumberOrString, PublishDiagnosticsParams, Range,
-    TextEdit, Uri, WorkspaceEdit,
+    SemanticTokens, SemanticTokensParams, TextEdit, Uri, WorkspaceEdit,
 };
 use usagi_core::{Applicability, Fix, ProgramError, ProgramErrorSeverity, ProgramResult};
 
 use crate::document::Document;
+use crate::semantic::{self, Names};
 use crate::uri_to_path;
 use crate::worker::{Analysed, Job};
 
@@ -48,10 +51,23 @@ pub struct Server {
     /// it's for hover, completion and navigation while the text is broken.
     #[allow(dead_code)]
     trees: HashMap<Uri, ProgramResult>,
+    /// What the names in each document are, from its last tree, for
+    /// highlighting.
+    names: HashMap<Uri, Names>,
+    /// Whether the editor can be asked to fetch highlighting again
+    /// (`workspace/semanticTokens/refresh`), when a parse finds out more.
+    refresh: bool,
+    /// The id of the last request sent to the editor.
+    last_request: i32,
 }
 
 impl Server {
-    pub fn new(client: Sender<Message>, jobs: Sender<Job>, results: Receiver<Analysed>) -> Self {
+    pub fn new(
+        client: Sender<Message>,
+        jobs: Sender<Job>,
+        results: Receiver<Analysed>,
+        refresh: bool,
+    ) -> Self {
         Server {
             client,
             jobs,
@@ -60,6 +76,9 @@ impl Server {
             due: HashMap::new(),
             reported: HashMap::new(),
             trees: HashMap::new(),
+            names: HashMap::new(),
+            refresh,
+            last_request: 0,
         }
     }
 
@@ -116,6 +135,17 @@ impl Server {
                 Ok(params) => Response::new_ok(id, self.code_actions(&params)),
                 Err(response) => response,
             },
+            SemanticTokensFullRequest::METHOD => match params::<SemanticTokensParams>(request) {
+                Ok(params) => {
+                    let uri = &params.text_document.uri;
+                    let tokens = self.documents.get(uri).map(|document| SemanticTokens {
+                        result_id: None,
+                        data: semantic::tokens(document, self.names.get(uri)),
+                    });
+                    Response::new_ok(id, tokens)
+                }
+                Err(response) => response,
+            },
             _ => Response::new_err(
                 id,
                 ErrorCode::MethodNotFound as i32,
@@ -165,6 +195,7 @@ impl Server {
                 self.due.remove(&uri);
                 self.reported.remove(&uri);
                 self.trees.remove(&uri);
+                self.names.remove(&uri);
                 self.publish(uri, Vec::new(), None);
             }
             DidChangeWatchedFiles::METHOD => {
@@ -227,7 +258,18 @@ impl Server {
             },
         );
         if let Some(tree) = analysis.tree {
+            self.names.insert(uri.clone(), Names::new(version, &tree));
             self.trees.insert(uri, tree);
+            // The names can now be coloured by what they refer to.
+            if self.refresh {
+                self.last_request += 1;
+                let request = Request::new(
+                    self.last_request.into(),
+                    SemanticTokensRefresh::METHOD.to_string(),
+                    (),
+                );
+                let _ = self.client.send(request.into());
+            }
         }
     }
 

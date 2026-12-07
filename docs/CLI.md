@@ -518,6 +518,8 @@ extension in `editors/vscode` starts it for VS Code.
 - **Fixes and formatting.** Each problem with a fix offers it as a quick fix.
   `source.fixAll.usagi` applies every safe fix in the file. Formatting a
   document formats it as `usagi format` would.
+- **Highlighting.** It gives each file's tokens (`semanticTokens/full`),
+  with names coloured by what the file declares them as.
 
 `--stdio` is accepted and changes nothing, since language clients pass it.
 `--config` and `--no-config` don't apply. It exits with 0 after a shutdown,

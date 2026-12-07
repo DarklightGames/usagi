@@ -3,6 +3,7 @@ pub mod defaults;
 pub mod fix;
 pub mod flow;
 pub mod format;
+pub mod lexer;
 pub mod lint;
 pub mod operators;
 pub mod parser;

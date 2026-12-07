@@ -228,12 +228,34 @@ runs against, so it should say which packages it checked.
      safe fix;
    - document formatting;
    - the VS Code extension.
-2. **A lexer and semantic tokens.** A lexer that never fails, in `usagi-core`
-   (`lexer.rs`), building on `source::comment_ranges`. On the corpus, every
-   file lexes, and the tokens tile the text. Highlighting comes from
-   `semanticTokens` alone: the extension has no TextMate grammar. When the
-   last good tree is current, its symbols tell classes, functions, locals,
-   parameters and properties apart.
+2. **A lexer and semantic tokens (built).**
+   - **The lexer** (`usagi_core::lexer`) never fails. It reads comments,
+     strings and names as `source::comment_ranges` does. Its keywords are the
+     words the grammar matches in any case, and a test keeps the two lists
+     the same. A quote right after an identifier or `class` starts an
+     object's path (`Texture'Pkg.Tex'`); after anything else, a name.
+   - **The corpus check** (`tests/lexer.rs`, ignored, with
+     `USAGI_LEXER_CORPUS`): every file lexes, the tokens cover it exactly,
+     and its comments are the ones `comment_ranges` finds. It passes on
+     UT2004's source (2,503 files) and Red Orchestra's with Darkest Hour
+     (7,547).
+   - **Highlighting** comes from `semanticTokens/full` alone: the extension
+     has no TextMate grammar (`semantic.rs`). Keywords, comments, strings,
+     numbers, directives and the compiler's own types come from the lexer.
+   - **Names** come from the last tree's symbol table: properties,
+     functions, parameters, locals, constants, enums and their values,
+     structs, states and labels. Names declared in other classes are
+     coloured as functions when called and as variables otherwise.
+     - When the tree is of the current text, each name is coloured by what
+       it declares or refers to, by position.
+     - When the text has changed since, each name is coloured by what the
+       tree declares it as, by name. This means names keep their colours
+       while you type, since the editor asks for tokens before the parse.
+   - **After each parse** the server asks the editor to fetch the tokens
+     again (`workspace/semanticTokens/refresh`), if the editor can.
+   - **Not yet:** tokens for a range, deltas, and class names other than an
+     object's (`extends Actor`, a variable's type), which need the classes
+     of the project or the game.
 3. **Object literal completion**, as [designed above](#object-reference-completion).
    Some of `usagi-pkg`'s behaviour gets in the way:
    - `Packages` never lists a folder again, and keeps every lookup, failed

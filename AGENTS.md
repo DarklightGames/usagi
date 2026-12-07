@@ -34,8 +34,9 @@ Paths below are relative to `crates/usagi-core`.
 | `src/defaults.rs` | Classes' defaults from source: `SourceClasses`, the project as a `usagi_runtime::ClassSource`, with a `ClassLibrary` for the classes it extends but doesn't have. |
 | `src/project_lint.rs` | The lints that look at other classes, run on the project once it's indexed (`lint_in` with a `Context` they share). |
 | `src/suppression.rs` | Suppression comments (`// usagi: ignore[S008]`, `// usagi: ignore-file[...]`), applied in `parse_program_with`. |
+| `src/lexer.rs` | A lexer that never fails (`lex`, `is_keyword`), for highlighting text the parser may reject. |
 | `src/format/` | The formatter (see [`docs/FORMATTING.md`](docs/FORMATTING.md)). `printer.rs` prints a program in the house style, breaking lines that are too long and placing comments by their positions; `normalize.rs` undoes the changes formatting may make, so `format::equivalent` can check that a formatted file is the same program. |
-| `tests/` | Integration tests. `tests/lints.rs` covers the lints, `tests/symbols.rs` the symbol table, and `tests/formatter.rs` and `tests/format.rs` the formatter's output and its safety check. |
+| `tests/` | Integration tests. `tests/lints.rs` covers the lints, `tests/symbols.rs` the symbol table, and `tests/formatter.rs` and `tests/format.rs` the formatter's output and its safety check. `tests/lexer.rs`, ignored, checks the lexer on a corpus (`USAGI_LEXER_CORPUS`). |
 
 The engine's source (UT2004 build 3369) is checked out next to this
 repository, at `../UT2k4_v3369` (`Core/`, `Engine/`, `Editor/`, ...). The
@@ -256,6 +257,7 @@ designs the server and marks what's built.
 | `worker.rs` | The worker thread, with the parser's large stack: parsing and formatting, and each configuration it has loaded. |
 | `analysis.rs` | A document's problems, as `usagi lint` would report them, and where a syntax error is shown. |
 | `document.rs` | A document's text, its changes, and byte offsets as LSP positions (UTF-16). |
+| `semantic.rs` | Highlighting: the lexer's tokens, with names coloured from the last tree's symbol table (`Names`). |
 | `tests.rs` | The server driven over an in-memory connection, as an editor drives it. |
 
 The extension in `editors/vscode` is plain JavaScript, with no build step.
