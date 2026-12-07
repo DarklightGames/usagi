@@ -304,7 +304,8 @@ pub fn run(options: &Options) -> Result<bool, String> {
             .version
             .as_deref()
             .ok_or("build.version-class is set, but build.version isn't")?;
-        version::write_class(&root, &root.join(class_path), version)?;
+        let builder = version::Builder::new(options.compiler, &sys_dir);
+        version::write_class(&root, &root.join(class_path), version, &builder)?;
     }
 
     let mut target = match &options.mod_name {
