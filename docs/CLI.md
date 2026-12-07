@@ -528,9 +528,11 @@ extension in `editors/vscode` starts it for VS Code.
   folder, with the mod the configuration builds by default (`[build] mod`).
   Its packages are read again when
   they change.
-- **Hover, go to definition and references** for names declared in the
-  same file (not yet those inherited or in other classes). Hover shows the
-  declaration's line and the comments above it.
+- **Hover and go to definition** for names declared in the file, inherited,
+  or members of other classes, and for classes' names, from the project's
+  source (each package's `Classes` folder, the mod's first). Only the
+  classes a lookup needs are read. Hover shows the declaration's line and
+  the comments above it. **References** are found within the file only.
 - **Highlighting.** It gives each file's tokens (`semanticTokens/full`),
   with names coloured by what the file declares them as.
 

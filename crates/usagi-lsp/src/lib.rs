@@ -7,6 +7,7 @@
 //! shouldn't wait on it.
 
 mod analysis;
+mod classes;
 mod completion;
 mod document;
 mod edits;
@@ -16,7 +17,7 @@ mod semantic;
 mod server;
 mod worker;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use lsp_server::Connection;
 use lsp_types::{
@@ -133,6 +134,26 @@ pub fn uri_to_path(uri: &Uri) -> Option<PathBuf> {
         _ => &path,
     };
     Some(PathBuf::from(path))
+}
+
+/// The `file:` URI of an absolute path.
+pub fn path_to_uri(path: &Path) -> Option<Uri> {
+    let text = path.to_string_lossy().replace('\\', "/");
+    // `C:/x` is `file:///C:/x`.
+    let text = if text.starts_with('/') {
+        text
+    } else {
+        format!("/{text}")
+    };
+    let mut uri = String::from("file://");
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || b"/-._~:".contains(&byte) {
+            uri.push(byte as char);
+        } else {
+            uri.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    uri.parse().ok()
 }
 
 fn percent_decode(text: &str) -> Option<String> {

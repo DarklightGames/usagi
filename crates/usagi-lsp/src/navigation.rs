@@ -8,18 +8,20 @@
 //! have changed.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use usagi_core::ProgramResult;
 use usagi_core::ast::AstSpan;
 use usagi_core::symbols::{SymbolId, SymbolKind};
 
+use crate::classes::Target;
 use crate::edits::Edits;
 
 /// A document's last tree, the text it was parsed from, its problems, and
 /// the edits made to the document since.
 pub struct Tree {
-    pub result: ProgramResult,
-    pub text: String,
+    pub result: Arc<ProgramResult>,
+    pub text: Arc<str>,
     pub problems: Vec<usagi_core::ProgramError>,
     pub edits: Edits,
 }
@@ -76,50 +78,120 @@ impl Tree {
     pub fn hover(&self, offset: usize) -> Option<(String, Range<usize>)> {
         let (id, name) = self.symbol_at(offset)?;
         let symbol = self.result.symbols.symbol(id);
-        let text = &self.text;
-        let start = text[..symbol.span.start].rfind('\n').map_or(0, |i| i + 1);
-        let end = text[symbol.span.start..]
-            .find('\n')
-            .map_or(text.len(), |i| symbol.span.start + i);
-        let line = text[start..end].trim().trim_end_matches('{').trim_end();
-        let mut markdown = format!("```unrealscript\n{line}\n```\n*{}*", kind(&symbol.kind));
-        let comment = self.comment_above(start);
-        if !comment.is_empty() {
-            markdown.push_str("\n\n---\n\n");
-            markdown.push_str(&comment);
-        }
+        let markdown = describe(
+            &self.text,
+            &self.result.comments,
+            symbol.span.start,
+            &symbol.kind,
+            None,
+        );
         Some((markdown, self.edits.forward_span(name)?))
     }
 
-    /// The text of the comments just above the line starting at `start`,
-    /// with only whitespace between them and it.
-    fn comment_above(&self, start: usize) -> String {
-        let mut end = start;
-        let mut found: Vec<&str> = Vec::new();
-        for comment in self.result.comments.iter().rev() {
-            if comment.end > end || !self.text[comment.end..end].trim().is_empty() {
-                if comment.end <= end {
-                    break;
-                }
-                continue;
+    /// What the name at `offset` may be that the file's table doesn't
+    /// resolve (an inherited name, or another object's member), and the
+    /// name's span in the text as it is now.
+    pub fn target_at(&self, offset: usize) -> Option<(Target, Range<usize>)> {
+        let symbols = &self.result.symbols;
+        let contains = |s: &AstSpan, offset: usize| s.start <= offset && offset < s.end;
+        let at = |offset: usize| {
+            let offset = self.edits.backward(offset)?;
+            if let Some(used) =
+                (symbols.unresolved_uses().iter()).find(|u| contains(&u.span, offset))
+            {
+                return Some((Target::Use(used.clone()), span(&used.span)));
             }
-            found.push(&self.text[comment.clone()]);
-            end = comment.start;
-        }
-        found.reverse();
-        let lines = found.iter().flat_map(|comment| {
-            let body = comment
-                .strip_prefix("/*")
-                .and_then(|c| c.strip_suffix("*/"))
-                .unwrap_or(comment);
-            body.lines().map(|line| {
-                let line = line.trim();
-                line.trim_start_matches('/').trim_start_matches('*').trim()
-            })
-        });
-        let lines: Vec<&str> = lines.collect();
-        lines.join("\n").trim().to_string()
+            let member = (symbols.member_uses().iter()).find(|m| contains(&m.span, offset))?;
+            Some((Target::Member(member.clone()), span(&member.span)))
+        };
+        let (target, name) = at(offset).or_else(|| at(offset.checked_sub(1)?))?;
+        Some((target, self.edits.forward_span(name)?))
     }
+}
+
+/// The identifier at `offset` in `text`, or just before it, as a class it
+/// may name, with its span.
+pub fn word_at(text: &str, offset: usize) -> Option<(Target, Range<usize>)> {
+    let tokens = usagi_core::lexer::lex(text);
+    let token = tokens.iter().find(|t| {
+        t.kind == usagi_core::lexer::TokenKind::Identifier
+            && t.span.start <= offset
+            && offset <= t.span.end
+    })?;
+    Some((
+        Target::Class(text[token.span.clone()].to_string()),
+        token.span.clone(),
+    ))
+}
+
+/// The line in `text` a declaration starting at `start` is on, as Markdown,
+/// with what it is (`kind`) and the comments just above it.
+pub fn describe_line(text: &str, comments: &[Range<usize>], start: usize, kind: &str) -> String {
+    let line_start = text[..start].rfind('\n').map_or(0, |i| i + 1);
+    let end = text[start..].find('\n').map_or(text.len(), |i| start + i);
+    let line = text[line_start..end]
+        .trim()
+        .trim_end_matches('{')
+        .trim_end();
+    let mut markdown = format!("```unrealscript\n{line}\n```\n*{kind}*");
+    let comment = comment_above(text, comments, line_start);
+    if !comment.is_empty() {
+        markdown.push_str("\n\n---\n\n");
+        markdown.push_str(&comment);
+    }
+    markdown
+}
+
+/// What a symbol declared at `start` is, as Markdown (see [`describe_line`]):
+/// in `owner`, if it's another class's.
+pub fn describe(
+    text: &str,
+    comments: &[Range<usize>],
+    start: usize,
+    symbol: &SymbolKind,
+    owner: Option<&str>,
+) -> String {
+    let what = match owner {
+        Some(owner) => format!("{} in {owner}", kind(symbol)),
+        None => kind(symbol).to_string(),
+    };
+    describe_line(text, comments, start, &what)
+}
+
+/// The text of the comments just above the line starting at `start`,
+/// with only whitespace between them and it.
+fn comment_above(text: &str, comments: &[Range<usize>], start: usize) -> String {
+    let mut end = start;
+    let mut found: Vec<&str> = Vec::new();
+    for comment in comments.iter().rev() {
+        if comment.end > end {
+            continue;
+        }
+        // Only whitespace between it and what's below it, and it starts its
+        // own line: not the comment at the end of the line above.
+        let line_start = text[..comment.start].rfind('\n').map_or(0, |i| i + 1);
+        let own_line = text[line_start..comment.start].trim().is_empty();
+        if !text[comment.end..end].trim().is_empty() || !own_line {
+            break;
+        }
+        found.push(&text[comment.clone()]);
+        end = comment.start;
+    }
+    found.reverse();
+    let lines = found.iter().flat_map(|comment| {
+        let body = comment
+            .strip_prefix("/*")
+            .and_then(|c| c.strip_suffix("*/"))
+            .unwrap_or(comment);
+        body.lines().map(|line| {
+            let line = line.trim();
+            line.trim_start_matches('/').trim_start_matches('*').trim()
+        })
+    });
+    // Not the rules some comments are boxed in (`-----`, `=====`).
+    let rule = |line: &&str| !line.is_empty() && line.chars().all(|c| "-=*/#~_ ".contains(c));
+    let lines: Vec<&str> = lines.filter(|line| !rule(line)).collect();
+    lines.join("\n").trim().to_string()
 }
 
 fn kind(kind: &SymbolKind) -> &'static str {
@@ -144,7 +216,10 @@ mod tests {
 
     const SOURCE: &str = "class Foo extends Actor;
 
+var int Calm; // Not about the next one.
+//=====
 // How hurt it is.
+//-----
 var int Pain;
 
 /** Hurts it. */
@@ -158,8 +233,8 @@ function Hurt(int Amount)
 
     fn tree() -> Tree {
         Tree {
-            result: usagi_core::parse_program(SOURCE).unwrap(),
-            text: SOURCE.to_string(),
+            result: Arc::new(usagi_core::parse_program(SOURCE).unwrap()),
+            text: SOURCE.into(),
             problems: Vec::new(),
             edits: Edits::default(),
         }

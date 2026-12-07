@@ -727,3 +727,98 @@ fn hover_definition_and_references_from_the_last_tree() {
     assert_eq!(definition(&mut client, 7, 5), Some(range((3, 8), (3, 12))));
     client.shutdown();
 }
+
+#[test]
+fn paths_as_uris() {
+    let uri = crate::path_to_uri(Path::new("/game/My Mod/Classes/Foo.uc")).unwrap();
+    assert_eq!(uri.as_str(), "file:///game/My%20Mod/Classes/Foo.uc");
+    assert_eq!(
+        crate::uri_to_path(&uri).unwrap(),
+        Path::new("/game/My Mod/Classes/Foo.uc")
+    );
+    // A Windows path, with its drive.
+    let uri = crate::path_to_uri(Path::new("C:\\Game\\Foo.uc")).unwrap();
+    assert_eq!(uri.as_str(), "file:///C:/Game/Foo.uc");
+}
+
+#[test]
+fn hover_and_definition_through_the_projects_source() {
+    use lsp_types::request::{GotoDefinition, HoverRequest};
+    use lsp_types::{GotoDefinitionParams, HoverParams, TextDocumentPositionParams};
+
+    let game = tempfile::tempdir().unwrap();
+    let root = game.path();
+    std::fs::create_dir_all(root.join("System")).unwrap();
+    std::fs::write(root.join("System").join("Default.ini"), "[Core.System]\r\n").unwrap();
+    let classes = root.join("Engine").join("Classes");
+    std::fs::create_dir_all(&classes).unwrap();
+    std::fs::write(
+        classes.join("Pawn.uc"),
+        "class Pawn extends Object;\n// How well.\nvar int Health;\n",
+    )
+    .unwrap();
+    let foo = uri(&root.join("Mine").join("Classes").join("Foo.uc"));
+    let mut client = Client::start(None);
+    let here = |line, column| {
+        TextDocumentPositionParams::new(
+            TextDocumentIdentifier::new(foo.clone()),
+            Position::new(line, column),
+        )
+    };
+    let definition = |client: &mut Client, line, column| {
+        let params = GotoDefinitionParams {
+            text_document_position_params: here(line, column),
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        };
+        let found = client.request(GotoDefinition::METHOD, params).unwrap();
+        serde_json::from_value::<Option<lsp_types::Location>>(found).unwrap()
+    };
+    let hover = |client: &mut Client, line, column| {
+        let params = HoverParams {
+            text_document_position_params: here(line, column),
+            work_done_progress_params: Default::default(),
+        };
+        let found = client.request(HoverRequest::METHOD, params).unwrap();
+        serde_json::from_value::<Option<lsp_types::Hover>>(found).unwrap()
+    };
+    // Before it's open, nothing.
+    assert_eq!(hover(&mut client, 0, 0), None);
+
+    client.open(
+        &foo,
+        "class Foo extends Pawn;\nvar int Own;\nfunction F(Foo Other)\n{\n    Health = 1;\n    Other.Own = 2;\n    Nope = 3;\n}\n",
+    );
+    client.diagnostics();
+    let pawn = uri(&classes.join("Pawn.uc"));
+    // An inherited name.
+    let found = definition(&mut client, 4, 6).unwrap();
+    assert_eq!(
+        (found.uri, found.range),
+        (pawn.clone(), range((2, 8), (2, 14)))
+    );
+    let found = hover(&mut client, 4, 6).unwrap();
+    let lsp_types::HoverContents::Markup(markup) = found.contents else {
+        panic!("{found:?}");
+    };
+    assert!(
+        markup.value.contains("*variable in Pawn*"),
+        "{}",
+        markup.value
+    );
+    assert_eq!(found.range, Some(range((4, 4), (4, 10))));
+    // A class's name.
+    let found = definition(&mut client, 0, 20).unwrap();
+    assert_eq!((found.uri, found.range), (pawn, range((0, 6), (0, 10))));
+    // Another object's member, declared in this file.
+    let found = definition(&mut client, 5, 11).unwrap();
+    assert_eq!(
+        (found.uri, found.range),
+        (foo.clone(), range((1, 8), (1, 11)))
+    );
+    // A name found nowhere, a keyword, and no word.
+    assert_eq!(definition(&mut client, 6, 5), None);
+    assert_eq!(definition(&mut client, 2, 2), None);
+    assert_eq!(hover(&mut client, 3, 0), None);
+    client.shutdown();
+}

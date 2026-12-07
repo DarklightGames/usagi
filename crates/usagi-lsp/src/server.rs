@@ -2,10 +2,11 @@
 //! messages from the editor and the worker.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, select};
-use lsp_server::{Connection, ErrorCode, Message, Notification, Request, Response};
+use lsp_server::{Connection, ErrorCode, Message, Notification, Request, RequestId, Response};
 use lsp_types::notification::{
     DidChangeTextDocument, DidChangeWatchedFiles, DidCloseTextDocument, DidOpenTextDocument,
     Notification as _, PublishDiagnostics,
@@ -26,10 +27,10 @@ use usagi_core::{Applicability, Fix, ProgramError, ProgramErrorSeverity};
 use crate::completion;
 use crate::document::Document;
 use crate::edits::Edits;
-use crate::navigation::Tree;
+use crate::navigation::{self, Tree};
 use crate::semantic::{self, Names};
 use crate::uri_to_path;
-use crate::worker::{Analysed, Job};
+use crate::worker::{Analysed, Job, Resolve, Want};
 
 /// How long to wait after a change before parsing, so that typing doesn't
 /// parse on every key.
@@ -173,18 +174,20 @@ impl Server {
             }
             HoverRequest::METHOD => match params::<HoverParams>(request) {
                 Ok(params) => {
-                    let hover = self.at(&params.text_document_position_params).and_then(
-                        |(document, tree, offset)| {
-                            let (markdown, name) = tree.hover(offset)?;
-                            Some(Hover {
-                                contents: HoverContents::Markup(MarkupContent {
-                                    kind: MarkupKind::Markdown,
-                                    value: markdown,
-                                }),
-                                range: Some(document.range(name)),
-                            })
-                        },
-                    );
+                    let position = &params.text_document_position_params;
+                    let hover = self.at(position).and_then(|(document, tree, offset)| {
+                        let (markdown, name) = tree.hover(offset)?;
+                        Some(Hover {
+                            contents: HoverContents::Markup(MarkupContent {
+                                kind: MarkupKind::Markdown,
+                                value: markdown,
+                            }),
+                            range: Some(document.range(name)),
+                        })
+                    });
+                    if hover.is_none() && self.resolve(id.clone(), Want::Hover, position) {
+                        return;
+                    }
                     Response::new_ok(id, hover)
                 }
                 Err(response) => response,
@@ -197,6 +200,9 @@ impl Server {
                         let uri = position.text_document.uri.clone();
                         Some(Location::new(uri, document.range(span)))
                     });
+                    if found.is_none() && self.resolve(id.clone(), Want::Definition, position) {
+                        return;
+                    }
                     Response::new_ok(id, found)
                 }
                 Err(response) => response,
@@ -242,6 +248,37 @@ impl Server {
         let document = self.documents.get(uri)?;
         let tree = self.trees.get(uri)?;
         Some((document, tree, document.offset(position.position)))
+    }
+
+    /// Hands a name the document's own table can't resolve to the worker,
+    /// to look for in the project's source: an inherited name or another
+    /// object's member, from the last tree, or else a word that may name a
+    /// class. Whether there was one; the worker answers.
+    fn resolve(&self, id: RequestId, want: Want, position: &TextDocumentPositionParams) -> bool {
+        let uri = &position.text_document.uri;
+        let Some(document) = self.documents.get(uri) else {
+            return false;
+        };
+        let offset = document.offset(position.position);
+        let tree = self.trees.get(uri);
+        let Some((target, name)) = (tree.and_then(|tree| tree.target_at(offset)))
+            .or_else(|| navigation::word_at(&document.text, offset))
+        else {
+            return false;
+        };
+        let job = Resolve {
+            id,
+            want,
+            uri: uri.clone(),
+            path: uri_to_path(uri),
+            tree: tree.map(|tree| (tree.result.clone(), tree.text.clone())),
+            edits: tree.map(|tree| tree.edits.clone()).unwrap_or_default(),
+            text: document.text.clone(),
+            target,
+            name,
+        };
+        let _ = self.jobs.send(Job::Resolve(Box::new(job)));
+        true
     }
 
     fn respond(&self, response: Response) {
@@ -362,8 +399,8 @@ impl Server {
             self.trees.insert(
                 uri.clone(),
                 Tree {
-                    result: tree,
-                    text: document.text.clone(),
+                    result: Arc::new(tree),
+                    text: document.text.as_str().into(),
                     problems: problems.clone(),
                     edits: Edits::default(),
                 },

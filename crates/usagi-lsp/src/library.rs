@@ -191,7 +191,7 @@ fn search_path(root: &Path, dir: &Path, extension: &str) -> String {
 /// The game the folder `dir` is in. Outside a mod's folder, that's the mod
 /// the configuration builds by default (`[build] mod`), as `usagi build`
 /// takes it, if it has one: a mod's source packages are in the game's folder.
-fn find_game(dir: &Path) -> Option<Game> {
+pub(crate) fn find_game(dir: &Path) -> Option<Game> {
     let game = Game::find(dir)?;
     if game.mod_root.is_some() {
         return Some(game);

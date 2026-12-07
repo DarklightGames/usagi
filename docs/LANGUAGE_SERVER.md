@@ -323,9 +323,40 @@ runs against, so it should say which packages it checked.
      - **While the file is broken,** the cursor's offset is moved back
        through the edits since the tree (`Edits::backward`) and the spans
        found are moved forward. A name an edit has touched gives nothing.
-     - **Not yet:** inherited and other classes' names, which the file's
-       table can't resolve;
-   - the same across the project (`Project`), and for object literals.
+   - hover and go-to-definition across the project (built), in
+     `classes.rs`, for what the file's table can't resolve: an inherited
+     name (`unresolved_uses`), another object's member (`member_uses`:
+     `Other.X`, `class'C'.static.F`, `default.X`, `Super.F`,
+     `Super(C).F`), or a word that names a class. The project's source
+     is read lazily, only the classes a lookup walks into:
+     - **The index** of class names is a folder listing of each source
+       root's `<Package>/Classes/*.uc` (the mod's root first, then the
+       game's), with nothing parsed. It's listed again when a root or a
+       `Classes` folder changes.
+     - **A lookup** builds a `Project` of the document's last tree and the
+       classes loaded so far, and uses its rules (`Project::lookup`,
+       `lookup_function_in_state`, `typing::type_of`). Where a chain of
+       parents it needs is missing a class, it loads that class from the
+       index and builds the project again.
+     - **Parsed classes** are kept until their file's modification time
+       changes. The document's own class is always its tree, not the file
+       on disk.
+     - **Threads.** Lookups run on a thread of their own, with the parser's
+       stack, so parsing a class never holds diagnostics up. When a
+       document parses, the worker asks that thread to read its parent and
+       the parent's chain, once per class. On Darkest Hour, reading
+       `DHPawn`'s chain takes about 1.2 s (release build); afterwards a
+       lookup takes 10 to 20 ms.
+     - **Hover** shows the declaration's line, its kind and the class
+       that declares it, and the comments above it. A comment counts only
+       if it starts its own line, and rules (`-----`, `=====`) are left
+       out.
+     - **Not yet:**
+       - classes that only compiled packages have;
+       - struct members (`Loc.X`);
+       - references across the project, which needs every class (a
+         background index, as `usagi lint` builds);
+       - object literals.
 5. **The lints that need the project.** Index the workspace
    (`Project::build`, as `usagi lint` does), run them on save, and index a
    file again when it changes.

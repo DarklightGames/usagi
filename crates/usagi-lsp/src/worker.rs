@@ -2,7 +2,8 @@
 //! the parser's large stack, and it keeps each configuration it loads, since
 //! loading one reads the game's `Object` for its operators.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -10,10 +11,13 @@ use crossbeam_channel::{Receiver, Sender};
 use lsp_server::{Message, Notification, RequestId, Response};
 use lsp_types::notification::{Notification as _, ShowMessage};
 use lsp_types::{MessageType, ShowMessageParams, TextEdit, Uri};
+use usagi_core::ProgramResult;
 use usagi_core::format::{FormatError, FormatOptions, format_text};
 
 use crate::analysis::{Analysis, analyse};
+use crate::classes::{Ask, Target};
 use crate::document::Document;
+use crate::edits::Edits;
 use usagi_config::{self as config, ConfigError, Overrides, Settings};
 
 pub enum Job {
@@ -30,6 +34,31 @@ pub enum Job {
     },
     /// A configuration file changed: load them again when next needed.
     Reload,
+    /// Hover or go-to-definition on a name the document's own table can't
+    /// resolve, found in the project's source.
+    Resolve(Box<Resolve>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Want {
+    Hover,
+    Definition,
+}
+
+pub struct Resolve {
+    pub id: RequestId,
+    pub want: Want,
+    pub uri: Uri,
+    pub path: Option<PathBuf>,
+    /// The document's last tree and the text it was parsed from, and the
+    /// edits since.
+    pub tree: Option<(Arc<ProgramResult>, Arc<str>)>,
+    pub edits: Edits,
+    /// The document's text as it is now.
+    pub text: String,
+    pub target: Target,
+    /// The name's span in `text`.
+    pub name: Range<usize>,
 }
 
 /// A finished analysis, for the main loop.
@@ -50,10 +79,14 @@ pub fn spawn(
         .name("usagi-lsp-worker".to_string())
         .stack_size(usagi_core::STACK_SIZE)
         .spawn(move || {
+            let (lookups, asked) = crossbeam_channel::unbounded();
+            let classes = crate::classes::spawn(asked, client.clone());
             let mut worker = Worker {
                 client,
                 roots,
                 configs: HashMap::new(),
+                lookups,
+                warmed: HashSet::new(),
             };
             while let Ok(job) = jobs.recv() {
                 // Of the analyses waiting, only each document's latest counts.
@@ -72,6 +105,9 @@ pub fn spawn(
                     worker.run(job, &results);
                 }
             }
+            // Closing its queue finishes the lookups thread.
+            drop(worker);
+            let _ = classes.join();
         })
         .expect("the worker thread starts")
 }
@@ -89,6 +125,10 @@ struct Worker {
     /// By the configuration file's path, or the folder of a file that has
     /// none.
     configs: HashMap<PathBuf, Arc<Config>>,
+    /// The thread that looks names up in the project's classes.
+    lookups: Sender<Ask>,
+    /// The classes whose parents have been read, by the source roots.
+    warmed: HashSet<(Vec<PathBuf>, String)>,
 }
 
 impl Worker {
@@ -102,6 +142,19 @@ impl Worker {
             } => {
                 let config = self.config(path.as_deref());
                 let analysis = analyse(&text, path.as_deref(), &config.settings);
+                // Read the class's parents now, for the first lookup.
+                let parent =
+                    (analysis.tree.as_ref()).and_then(|tree| tree.symbols.class()?.parent.clone());
+                if let Some(parent) = parent {
+                    let roots = self.source_roots(path.as_deref());
+                    if self.warmed.insert((roots.clone(), parent.to_lowercase())) {
+                        let _ = self.lookups.send(Ask::Warm {
+                            roots,
+                            precedences: config.settings.precedences.clone(),
+                            class: parent.to_string(),
+                        });
+                    }
+                }
                 let _ = results.send(Analysed {
                     uri,
                     version,
@@ -120,7 +173,27 @@ impl Worker {
                 let _ = self.client.send(Response::new_ok(id, edits).into());
             }
             Job::Reload => self.configs.clear(),
+            Job::Resolve(job) => {
+                let config = self.config(job.path.as_deref());
+                let _ = self.lookups.send(Ask::Resolve {
+                    roots: self.source_roots(job.path.as_deref()),
+                    precedences: config.settings.precedences.clone(),
+                    job,
+                });
+            }
         }
+    }
+
+    /// The source roots of the game the file at `path` is in, the mod's
+    /// first.
+    fn source_roots(&self, path: Option<&Path>) -> Vec<PathBuf> {
+        let dir = path
+            .and_then(Path::parent)
+            .map(Path::to_path_buf)
+            .or_else(|| self.roots.first().cloned());
+        let game = dir.and_then(|dir| crate::library::find_game(&dir));
+        game.map(|g| g.mod_root.into_iter().chain([g.root]).collect())
+            .unwrap_or_default()
     }
 
     fn format(&self, text: &str, options: &FormatOptions) -> Option<Vec<TextEdit>> {

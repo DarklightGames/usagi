@@ -21,9 +21,11 @@ What it gives:
   the same name. The game is the one the file is in (the folder with
   `System/Default.ini`), with the mod `usagi.toml` builds by default
   (`[build] mod`), if it names one.
-- **Hover, Go to Definition (F12) and Find All References (Shift+F12)**
-  for names declared in the same file. While the file doesn't parse, they
-  use the last version that did.
+- **Hover and Go to Definition (F12)** for names declared in the file,
+  inherited from its parents, or members of other classes (`Level.TimeSeconds`),
+  and for classes' names, from the game's and mod's source. **Find All
+  References (Shift+F12)** works within the file. While the file doesn't
+  parse, they use the last version that did.
 - **Highlighting.** All of it comes from the server: keywords, comments,
   strings and numbers as soon as it starts, and names (properties,
   functions, parameters, locals, ...) once the file has parsed.
