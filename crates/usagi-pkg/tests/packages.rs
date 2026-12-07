@@ -1106,6 +1106,8 @@ fn opening_a_package_reads_its_data_when_its_first_needed() {
     // SAFETY: nothing changes the file while it's mapped.
     let mapped = unsafe { Package::map(&path) }.unwrap();
     assert_eq!(mapped.export_data(0), [1, 2, 3, 4]);
+    // Windows won't write to a file while it's mapped.
+    drop(mapped);
 
     // A .uz2 file is read whole.
     let uz2 = dir.path().join("Opened.u.uz2");
