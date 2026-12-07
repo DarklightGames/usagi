@@ -69,7 +69,7 @@ Done (steps 0 to 4, the graph of 6 and the first typing of 7, of [Order of work]
 - Classes' defaults, worked out from source (`usagi_core::defaults`), and the
   lint that needed them: R019 `redundant-default-property`, opt-in, the first
   project lint with a fix. See [DEFAULTS.md](DEFAULTS.md). Its class source,
-  `SourceClasses`, takes a `ClassLibrary` (from `usagi-object`) for the
+  `SourceClasses`, takes a `ClassLibrary` (from `usagi-runtime`) for the
   classes the project extends but doesn't have: the trait of step 5, with
   layouts, defaults, structs, enums, functions and consts. `usagi lint`
   doesn't give it a game's packages yet, so a class whose chain ends outside
@@ -341,7 +341,7 @@ Corpus timings are too noisy on shared CI runners to gate on.
    it needs, non-exhaustive `switch` (*done*, S018).
 5. `DeclarationSource` and the packages implementation; then the stock
    classes resolve and the "chain ends in a missing parent" cases shrink.
-   *Begun:* `usagi_object::ClassLibrary` is the trait, which the defaults
+   *Begun:* `usagi_runtime::ClassLibrary` is the trait, which the defaults
    use; the packages don't implement it yet.
 6. `usagi graph` (*done*), then the dependency lints.
 7. Minimal typing (*done*: what S018 needs), then the lints that need more:

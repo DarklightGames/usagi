@@ -129,6 +129,19 @@ across the hierarchy. Things to settle first:
 * Other version control systems, such as Perforce (`p4 print`) and SVN (`svn
   cat`).
 
+## Operator precedences
+
+* Reconcile the hard-coded stock table (`usagi_core::operators::stock_precedence`,
+  UT2004's `Object`) with the real ones. Parsing groups expressions by
+  precedences, which UCC reads from the declared operators. They are read from
+  the game's compiled `Core.Object` when the directory is in a game
+  (`config::game_precedences`), but outside one, such as a bare source tree,
+  the stock table still stands in. It should go: the precedences should only
+  come from declarations, such as the compiled package, or `Object.uc` found
+  among the files (a bootstrap parse of its declarations), with an error if
+  there are none. Then `parse_program` and friends need a table from every
+  caller, and tests need a fixture for it.
+
 ## A compiler
 
 * Compile UnrealScript to packages without UCC: see

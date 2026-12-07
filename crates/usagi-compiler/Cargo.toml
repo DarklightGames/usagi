@@ -1,0 +1,17 @@
+[package]
+name = "usagi-compiler"
+description = "An UnrealScript compiler: UnrealScript source to packages, as UCC compiles them"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+
+[lib]
+name = "usagi_compiler"
+
+[dependencies]
+usagi-core = { path = "../usagi-core", version = "0.6.0" }
+usagi-pkg = { path = "../usagi-pkg", version = "0.6.0" }
+usagi-runtime = { path = "../usagi-runtime", version = "0.6.0" }
+rayon = "1"

@@ -9,16 +9,31 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
 use crate::class::PropertyKind;
+use crate::native::{NativeStruct, native_class};
 use crate::{ObjectRef, Package, Result};
 
 /// `RF_Public`: other packages can import the object.
 const RF_PUBLIC: u32 = 0x0000_0004;
+
+/// `CPF_Edit`: the property can be changed in the editor.
+pub(crate) const CPF_EDIT: u32 = 0x0000_0001;
+
+/// `CPF_EditConstArray`: the editor can't add or remove a dynamic array's
+/// elements.
+pub(crate) const CPF_EDIT_CONST_ARRAY: u32 = 0x0000_0040;
 
 /// `CPF_Native`: the property isn't stored; C++ serializes it.
 pub(crate) const CPF_NATIVE: u32 = 0x0000_1000;
 
 /// `CPF_Transient`: the property isn't stored in packages.
 pub(crate) const CPF_TRANSIENT: u32 = 0x0000_2000;
+
+/// `CPF_Parm`: the property is a function's parameter (or its return
+/// value).
+pub const CPF_PARM: u32 = 0x0000_0080;
+
+/// `CPF_ReturnParm`: the property is a function's return value.
+pub const CPF_RETURN_PARM: u32 = 0x0000_0400;
 
 /// How many superclasses or outers are followed before giving up, in case
 /// a package refers to itself in a loop.
@@ -80,6 +95,14 @@ impl std::hash::Hash for Scope {
     }
 }
 
+/// A class or struct whose properties are declared: one a package exports,
+/// or one the engine declares in C++ alone.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StructRef {
+    Script(Scope),
+    Native(Arc<NativeStruct>),
+}
+
 /// A property's type, with what it refers to resolved.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Type {
@@ -88,8 +111,13 @@ pub enum Type {
     Int,
     Bool,
     Float,
-    /// An object or a class.
-    Object,
+    /// An object or a class, with the class of the objects it holds and,
+    /// for a class, the class they extend, by path (`Engine.Material`), as
+    /// the package's tables name them.
+    Object {
+        class: Option<String>,
+        meta_class: Option<String>,
+    },
     Name,
     Str,
     Delegate,
@@ -98,7 +126,7 @@ pub enum Type {
     Array(Box<Type>),
     FixedArray(Box<Type>, i32),
     /// A struct, by name, and its declaration if it was found.
-    Struct(String, Option<Scope>),
+    Struct(String, Option<StructRef>),
     /// A type whose declaration couldn't be read.
     Unknown,
 }
@@ -112,7 +140,7 @@ impl Type {
             Type::Int => 2,
             Type::Bool => 3,
             Type::Float => 4,
-            Type::Object => 5,
+            Type::Object { .. } => 5,
             Type::Name => 6,
             Type::Delegate => 7,
             Type::Array(_) => 9,
@@ -135,6 +163,8 @@ pub struct Decl {
     pub flags: u32,
     /// Its editor category (`var(Category)`); `None` if it has none.
     pub category: String,
+    /// Its comment (`CPF_CommentString`), if it has one.
+    pub comment: Option<String>,
     pub ty: Type,
 }
 
@@ -143,6 +173,51 @@ impl Decl {
     /// (`UProperty::ShouldSerializeValue`): it isn't native or transient.
     pub fn is_stored(&self) -> bool {
         self.flags & (CPF_NATIVE | CPF_TRANSIENT) == 0
+    }
+}
+
+/// A function's declaration: what a call to it is checked against, and what
+/// it compiles to. Read from its `Function` export and its children.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FunctionDecl {
+    /// The export's name. For an operator it's its signature, which tells
+    /// overloads apart (`EqualEqual_IntInt`, `Subtract_PreFloat`); for any
+    /// other function it's the name it's called by.
+    pub name: String,
+    /// The name it's called by (`UStruct::FriendlyName`): the symbol of an
+    /// operator (`==`), otherwise [`name`](FunctionDecl::name).
+    pub friendly_name: String,
+    /// `FUNC_` flags (`Core/Inc/UnStack.h`).
+    pub flags: u32,
+    /// The function's native number (`native(242)`); 0 if it has none.
+    pub native: u16,
+    /// The precedence of an operator (`operator(24)`); 0 for any other
+    /// function.
+    pub operator_precedence: u8,
+    /// Its parameters in the order they're passed, then its return value
+    /// (`CPF_ReturnParm`, named `ReturnValue`) if it has one. Its locals
+    /// aren't here: they're [`locals`](FunctionDecl::locals).
+    pub parameters: Vec<Arc<Decl>>,
+    /// Its local variables, in the order they're linked after its
+    /// parameters.
+    pub locals: Vec<Arc<Decl>>,
+    /// The function's export.
+    pub scope: Scope,
+}
+
+impl FunctionDecl {
+    /// Its return value, if it has one.
+    pub fn return_value(&self) -> Option<&Arc<Decl>> {
+        self.parameters
+            .iter()
+            .find(|decl| decl.flags & CPF_RETURN_PARM != 0)
+    }
+
+    /// The parameters that are passed, without the return value.
+    pub fn arguments(&self) -> impl Iterator<Item = &Arc<Decl>> {
+        self.parameters
+            .iter()
+            .filter(|decl| decl.flags & CPF_RETURN_PARM == 0)
     }
 }
 
@@ -158,11 +233,106 @@ pub enum Lookup {
 
 /// A struct's own properties, and its superclass.
 #[derive(Debug)]
-pub(crate) struct StructInfo {
-    pub(crate) properties: Vec<Arc<Decl>>,
+struct StructInfo {
+    properties: Vec<Arc<Decl>>,
     /// `Some(None)` if it has no superclass; `None` if it has one that
     /// couldn't be found.
-    pub(crate) super_scope: Option<Option<Scope>>,
+    super_scope: Option<Option<Scope>>,
+}
+
+/// A class's or state's own functions, and its states.
+#[derive(Debug)]
+struct FunctionsInfo {
+    functions: Vec<Arc<FunctionDecl>>,
+    /// The states it declares, with their export's index.
+    states: Vec<(String, usize)>,
+}
+
+/// A package's classes by lowercase name, and how many exports were looked
+/// at to find them.
+#[derive(Debug, Clone)]
+struct ClassIndex {
+    exports: usize,
+    classes: Arc<HashMap<String, usize>>,
+}
+
+impl ClassIndex {
+    fn of(package: &Package) -> ClassIndex {
+        ClassIndex {
+            exports: 0,
+            classes: Arc::default(),
+        }
+        .extended(package)
+    }
+
+    /// With the classes among `package`'s exports after those already
+    /// looked at.
+    fn extended(mut self, package: &Package) -> ClassIndex {
+        let exports = package.exports();
+        let mut added: Option<HashMap<String, usize>> = None;
+        for (i, export) in exports.iter().enumerate().skip(self.exports) {
+            if export.class == ObjectRef::Null && export.outer == ObjectRef::Null {
+                let name = package.name(export.object_name).to_lowercase();
+                if !self.classes.contains_key(&name) {
+                    added
+                        .get_or_insert_with(|| (*self.classes).clone())
+                        .entry(name)
+                        .or_insert(i);
+                }
+            }
+        }
+        if let Some(added) = added {
+            self.classes = Arc::new(added);
+        }
+        self.exports = exports.len();
+        self
+    }
+
+    /// The index of `package`, which replaces the package this is the
+    /// index of: this one extended, if its classes are still where they
+    /// were (the package was added to, as it's being made).
+    fn replaced_by(self, package: &Package) -> ClassIndex {
+        let exports = package.exports();
+        let kept = self.exports <= exports.len()
+            && self.classes.iter().all(|(name, &i)| {
+                let export = &exports[i];
+                export.class == ObjectRef::Null
+                    && export.outer == ObjectRef::Null
+                    && package.name(export.object_name).eq_ignore_ascii_case(name)
+            });
+        if kept {
+            self.extended(package)
+        } else {
+            ClassIndex::of(package)
+        }
+    }
+}
+
+/// What's worked out about packages' exports, by the package's lowercase
+/// name and the export: forgotten a package at a time.
+#[derive(Debug)]
+struct PerPackage<V>(RwLock<HashMap<String, HashMap<usize, V>>>);
+
+impl<V> Default for PerPackage<V> {
+    fn default() -> Self {
+        PerPackage(RwLock::default())
+    }
+}
+
+impl<V: Clone> PerPackage<V> {
+    fn get(&self, (package, export): &(String, usize)) -> Option<V> {
+        let all = self.0.read().expect("lock");
+        all.get(package)?.get(export).cloned()
+    }
+
+    fn insert(&self, (package, export): (String, usize), value: V) {
+        let mut all = self.0.write().expect("lock");
+        all.entry(package).or_default().insert(export, value);
+    }
+
+    fn remove(&self, package: &str) {
+        self.0.write().expect("lock").remove(package);
+    }
 }
 
 /// Packages that refer to each other, loaded as they're needed from
@@ -174,12 +344,15 @@ pub struct Packages {
     dirs: Mutex<HashMap<PathBuf, HashMap<String, PathBuf>>>,
     /// Packages by lowercase name; `None` if it couldn't be read.
     loaded: RwLock<HashMap<String, Option<Arc<Package>>>>,
-    structs: RwLock<HashMap<(String, usize), Arc<StructInfo>>>,
-    resolved: RwLock<HashMap<(String, usize), Option<Scope>>>,
-    /// Layouts of classes and structs, for their defaults.
-    pub(crate) layouts: RwLock<HashMap<(String, usize), Option<Arc<usagi_object::Layout>>>>,
-    /// Enums' values, for their defaults.
-    pub(crate) enums: RwLock<HashMap<(String, usize), Option<Arc<usagi_object::Enum>>>>,
+    /// The packages read or added, by lowercase name, in the order they
+    /// were first.
+    order: RwLock<Vec<String>>,
+    structs: PerPackage<Arc<StructInfo>>,
+    functions: PerPackage<Arc<FunctionsInfo>>,
+    resolved: PerPackage<Option<Scope>>,
+    /// Each package's classes (exports of no class and no outer), by
+    /// lowercase name: the first of a name.
+    classes: RwLock<HashMap<String, ClassIndex>>,
 }
 
 impl Packages {
@@ -193,17 +366,41 @@ impl Packages {
     }
 
     /// Adds a package that has been read, in place of any of the same name.
+    /// What was worked out about the one it replaces is forgotten.
     pub fn add(&self, package: Package) -> Arc<Package> {
         let package = Arc::new(package);
-        self.loaded
+        let name = package.name.to_lowercase();
+        self.structs.remove(&name);
+        self.functions.remove(&name);
+        self.resolved.remove(&name);
+        {
+            let mut classes = self.classes.write().expect("lock");
+            if let Some(index) = classes.remove(&name) {
+                classes.insert(name.clone(), index.replaced_by(&package));
+            }
+        }
+        let replaced = self
+            .loaded
             .write()
             .expect("lock")
-            .insert(package.name.to_lowercase(), Some(Arc::clone(&package)));
+            .insert(name.clone(), Some(Arc::clone(&package)));
+        if !matches!(replaced, Some(Some(_))) {
+            self.order.write().expect("lock").push(name);
+        }
         package
     }
 
+    /// The names (lower case) of the packages read or added so far, in the
+    /// order they were first: the order the engine would have loaded them
+    /// in, as far as these packages know.
+    pub fn load_order(&self) -> Vec<String> {
+        self.order.read().expect("lock").clone()
+    }
+
     /// The package named `name` (in any case): one added, or the file in
-    /// the directories. `None` if there's none, or it can't be read.
+    /// the directories, opened with [`Package::open`] (its data is read when
+    /// it's first needed, and the file mustn't change before then). `None`
+    /// if there's none, or it can't be read.
     pub fn get(&self, name: &str) -> Option<Arc<Package>> {
         let key = name.to_lowercase();
         if let Some(package) = self.loaded.read().expect("lock").get(&key) {
@@ -213,22 +410,61 @@ impl Packages {
             let file = format!("{}{}", key, search.extension.to_lowercase());
             self.find_file(&search.dir, &file)
         });
+        // Only the tables are read until an export's data is needed: most
+        // packages are only looked into.
         let package = path
-            .and_then(|path| Package::read(&path).ok())
+            .and_then(|path| Package::open(&path).ok())
             .map(Arc::new);
         // Another thread may have read it meanwhile: keep the first, so that
         // a package is one `Arc` (scopes compare packages by identity).
         self.loaded
             .write()
             .expect("lock")
-            .entry(key)
-            .or_insert(package)
+            .entry(key.clone())
+            .or_insert_with(|| {
+                if package.is_some() {
+                    self.order.write().expect("lock").push(key);
+                }
+                package
+            })
             .clone()
     }
 
-    /// The file in `dir` named `name` (lowercase), in any case. Each folder
-    /// is listed once.
+    /// Every package file in the directories that [`get`](Packages::get)
+    /// would find: for each name, the first, in the order of the search
+    /// paths. Each search path's files are in order of name.
+    pub fn available(&self) -> Vec<PathBuf> {
+        let mut seen = std::collections::HashSet::new();
+        let mut found = Vec::new();
+        for search in &self.paths {
+            let extension = search.extension.to_lowercase();
+            let mut files: Vec<(String, PathBuf)> = self.with_files(&search.dir, |files| {
+                files
+                    .iter()
+                    .filter_map(|(name, path)| {
+                        let package = name.strip_suffix(&extension)?;
+                        Some((package.to_string(), path.clone()))
+                    })
+                    .collect()
+            });
+            files.sort();
+            for (package, path) in files {
+                if seen.insert(package) {
+                    found.push(path);
+                }
+            }
+        }
+        found
+    }
+
+    /// The file in `dir` named `name` (lowercase), in any case.
     fn find_file(&self, dir: &Path, name: &str) -> Option<PathBuf> {
+        self.with_files(dir, |files| files.get(name).cloned())
+    }
+
+    /// Calls `f` with the files in `dir`, by lowercase name. Each folder is
+    /// listed once.
+    fn with_files<T>(&self, dir: &Path, f: impl FnOnce(&HashMap<String, PathBuf>) -> T) -> T {
         let mut dirs = self.dirs.lock().expect("lock");
         let files = dirs.entry(dir.to_path_buf()).or_insert_with(|| {
             std::fs::read_dir(dir)
@@ -241,7 +477,7 @@ impl Packages {
                 })
                 .collect()
         });
-        files.get(name).cloned()
+        f(files)
     }
 
     /// The export an object reference in `package` is: itself if it's an
@@ -256,14 +492,11 @@ impl Packages {
             }),
             ObjectRef::Import(import) => {
                 let key = (package.name.to_lowercase(), import);
-                if let Some(scope) = self.resolved.read().expect("lock").get(&key) {
-                    return scope.clone();
+                if let Some(scope) = self.resolved.get(&key) {
+                    return scope;
                 }
                 let scope = self.resolve_import(package, import);
-                self.resolved
-                    .write()
-                    .expect("lock")
-                    .insert(key, scope.clone());
+                self.resolved.insert(key, scope.clone());
                 scope
             }
         }
@@ -320,6 +553,79 @@ impl Packages {
         }
     }
 
+    /// The class whose properties an export's tagged properties are, as
+    /// [`scope_of`](Packages::scope_of) finds it, or else one the engine
+    /// declares in C++ alone. `None` if the class can't be found.
+    pub fn class_of(&self, package: &Arc<Package>, export: usize) -> Option<StructRef> {
+        if let Some(scope) = self.scope_of(package, export) {
+            return Some(StructRef::Script(scope));
+        }
+        // An import, since `scope_of` finds an export or a class itself.
+        let path = package
+            .full_path(package.exports()[export].class)
+            .expect("an import has a path");
+        native_class(&path).map(StructRef::Native)
+    }
+
+    /// The class at `path` (`Engine.Actor`, in any case): the one its
+    /// package exports, or else one the engine declares in C++ alone.
+    pub fn find_class(&self, path: &str) -> Option<StructRef> {
+        self.class_scope(path)
+            .map(StructRef::Script)
+            .or_else(|| native_class(path).map(StructRef::Native))
+    }
+
+    /// The class at `path` (`Engine.Actor`, in any case) that its package
+    /// exports, found by the search paths.
+    pub fn class_scope(&self, path: &str) -> Option<Scope> {
+        let (package_name, name) = path.split_once('.')?;
+        let package = self.get(package_name)?;
+        let key = package_name.to_lowercase();
+        let found = self.classes.read().expect("lock").get(&key).cloned();
+        let index = found.unwrap_or_else(|| {
+            let index = ClassIndex::of(&package);
+            self.classes
+                .write()
+                .expect("lock")
+                .insert(key, index.clone());
+            index
+        });
+        let export = *index.classes.get(&name.to_lowercase())?;
+        Some(Scope { package, export })
+    }
+
+    /// The declaration of the property named `name` (in any case) in a
+    /// class or struct or its superclasses, nearest first.
+    pub fn find_in(&self, structure: &StructRef, name: &str) -> Lookup {
+        let native = match structure {
+            StructRef::Script(scope) => return self.find_property(scope, name),
+            StructRef::Native(native) => native,
+        };
+        if let Some(decl) = native
+            .properties
+            .iter()
+            .find(|d| d.name.eq_ignore_ascii_case(name))
+        {
+            return Lookup::Found(Arc::clone(decl));
+        }
+        // The table's classes don't loop.
+        match native.superclass.map(|path| self.find_class(path)) {
+            None => Lookup::Missing,
+            Some(Some(parent)) => self.find_in(&parent, name),
+            Some(None) => Lookup::Unknown,
+        }
+    }
+
+    /// The properties of a struct, as
+    /// [`struct_properties`](Packages::struct_properties) gives them. A
+    /// struct declared in C++ extends none.
+    pub fn struct_properties_in(&self, structure: &StructRef) -> Option<Vec<Arc<Decl>>> {
+        match structure {
+            StructRef::Script(scope) => self.struct_properties(scope),
+            StructRef::Native(native) => Some(native.properties.clone()),
+        }
+    }
+
     /// The declaration of the property named `name` (in any case) in
     /// `scope` or its superclasses, nearest first.
     pub fn find_property(&self, scope: &Scope, name: &str) -> Lookup {
@@ -344,6 +650,28 @@ impl Packages {
         Lookup::Unknown
     }
 
+    /// [`find_property`](Packages::find_property), and the class or struct
+    /// that declares the property it finds. `None` if there isn't one, or
+    /// it can't be told.
+    pub fn find_declaration(&self, scope: &Scope, name: &str) -> Option<(Scope, Arc<Decl>)> {
+        let mut scope = scope.clone();
+        for _ in 0..MAX_CHAIN {
+            let info = self.struct_info(&scope)?;
+            if let Some(decl) = info
+                .properties
+                .iter()
+                .find(|d| d.name.eq_ignore_ascii_case(name))
+            {
+                return Some((scope, Arc::clone(decl)));
+            }
+            match &info.super_scope {
+                Some(Some(parent)) => scope = parent.clone(),
+                _ => return None,
+            }
+        }
+        None
+    }
+
     /// The properties of `scope` and its superclasses, in the order
     /// `UStruct::SerializeBin` writes them: the struct's own, then its
     /// superclass's. `None` if one of them can't be read.
@@ -362,16 +690,220 @@ impl Packages {
         None
     }
 
-    pub(crate) fn struct_info(&self, scope: &Scope) -> Option<Arc<StructInfo>> {
+    /// The declarations of the properties a class or struct declares itself,
+    /// in order, without its superclasses'. `None` if it can't be read.
+    pub fn own_properties(&self, scope: &Scope) -> Option<Vec<Arc<Decl>>> {
+        Some(self.struct_info(scope)?.properties.clone())
+    }
+
+    /// The functions a class declares itself, in the order its children
+    /// are linked, without its superclasses' and without those in its
+    /// states. `None` if it can't be read.
+    pub fn own_functions(&self, scope: &Scope) -> Option<Vec<Arc<FunctionDecl>>> {
+        Some(self.functions_info(scope)?.functions.clone())
+    }
+
+    /// The functions called `name` (in any case; an operator's symbol is its
+    /// name) that `scope` and its
+    /// superclasses declare, nearest first: more than one for an overloaded
+    /// operator, and an overridden function is there once for each class
+    /// that declares it. `None` if a class on the way can't be read.
+    pub fn find_functions(&self, scope: &Scope, name: &str) -> Option<Vec<Arc<FunctionDecl>>> {
+        let mut found = Vec::new();
+        let mut scope = scope.clone();
+        for _ in 0..MAX_CHAIN {
+            let info = self.functions_info(&scope)?;
+            found.extend(
+                info.functions
+                    .iter()
+                    .filter(|function| function.friendly_name.eq_ignore_ascii_case(name))
+                    .cloned(),
+            );
+            match self.superclass(&scope)? {
+                Some(parent) => scope = parent,
+                None => return Some(found),
+            }
+        }
+        None
+    }
+
+    /// The state called `state` that `scope` or its nearest superclass
+    /// declares. `None` if it has none, or a class on the way can't be read.
+    pub fn find_state(&self, scope: &Scope, state: &str) -> Option<Scope> {
+        let mut scope = scope.clone();
+        for _ in 0..MAX_CHAIN {
+            let info = self.functions_info(&scope)?;
+            if let Some((_, export)) = info
+                .states
+                .iter()
+                .find(|(declared, _)| declared.eq_ignore_ascii_case(state))
+            {
+                return Some(Scope {
+                    package: Arc::clone(&scope.package),
+                    export: *export,
+                });
+            }
+            scope = self.superclass(&scope)??;
+        }
+        None
+    }
+
+    /// The function called `name` that the state `state` declares or
+    /// inherits: its own, then those of the states it extends (the same
+    /// state of a superclass, or the one named by `extends`), nearest
+    /// first. `None` if there is none.
+    pub fn find_in_state_chain(&self, state: &Scope, name: &str) -> Option<Arc<FunctionDecl>> {
+        let mut state = state.clone();
+        for _ in 0..MAX_CHAIN {
+            let found = self
+                .functions_info(&state)?
+                .functions
+                .iter()
+                .find(|function| function.friendly_name.eq_ignore_ascii_case(name))
+                .cloned();
+            if found.is_some() {
+                return found;
+            }
+            state = self.superclass(&state)??;
+        }
+        None
+    }
+
+    /// The functions that the state `state` of `scope` (or of its
+    /// superclasses, nearest first) declares, named `name`. `None` if a
+    /// class on the way can't be read.
+    pub fn find_state_functions(
+        &self,
+        scope: &Scope,
+        state: &str,
+        name: &str,
+    ) -> Option<Vec<Arc<FunctionDecl>>> {
+        let mut found = Vec::new();
+        let mut scope = scope.clone();
+        for _ in 0..MAX_CHAIN {
+            let info = self.functions_info(&scope)?;
+            for (_, export) in info
+                .states
+                .iter()
+                .filter(|(declared, _)| declared.eq_ignore_ascii_case(state))
+            {
+                let state_scope = Scope {
+                    package: Arc::clone(&scope.package),
+                    export: *export,
+                };
+                found.extend(
+                    self.functions_info(&state_scope)?
+                        .functions
+                        .iter()
+                        .filter(|function| function.friendly_name.eq_ignore_ascii_case(name))
+                        .cloned(),
+                );
+            }
+            match self.superclass(&scope)? {
+                Some(parent) => scope = parent,
+                None => return Some(found),
+            }
+        }
+        None
+    }
+
+    fn functions_info(&self, scope: &Scope) -> Option<Arc<FunctionsInfo>> {
         let key = (scope.package.name.to_lowercase(), scope.export);
-        if let Some(info) = self.structs.read().expect("lock").get(&key) {
-            return Some(Arc::clone(info));
+        if let Some(info) = self.functions.get(&key) {
+            return Some(info);
+        }
+        let info = Arc::new(self.read_functions_info(scope).ok()??);
+        self.functions.insert(key, Arc::clone(&info));
+        Some(info)
+    }
+
+    fn read_functions_info(&self, scope: &Scope) -> Result<Option<FunctionsInfo>> {
+        let package = &scope.package;
+        let Some(structure) = package.structure(scope.export)? else {
+            return Ok(None);
+        };
+        let mut functions = Vec::new();
+        let mut states = Vec::new();
+        let mut child = structure.children;
+        for _ in 0..package.exports().len() {
+            let ObjectRef::Export(export) = child else {
+                break;
+            };
+            let entry = &package.exports()[export];
+            match package.class_name(entry) {
+                "Function" => {
+                    let (function, _) = package
+                        .read_native::<crate::Function>(export, package.native_start(export)?)?;
+                    let mut parameters = Vec::new();
+                    let mut locals = Vec::new();
+                    let mut param = function.structure.children;
+                    for _ in 0..package.exports().len() {
+                        let ObjectRef::Export(index) = param else {
+                            break;
+                        };
+                        let decl = package.property_decl(index)?;
+                        let declared = Arc::new(self.decl(package, index, &decl));
+                        if decl.flags & CPF_PARM != 0 {
+                            parameters.push(declared);
+                        } else {
+                            locals.push(declared);
+                        }
+                        param = decl.field.next;
+                    }
+                    functions.push(Arc::new(FunctionDecl {
+                        name: package.name(entry.object_name).to_string(),
+                        friendly_name: package
+                            .name(function.structure.friendly_name.0 as usize)
+                            .to_string(),
+                        flags: function.flags,
+                        native: function.native,
+                        operator_precedence: function.operator_precedence,
+                        parameters,
+                        locals,
+                        scope: Scope {
+                            package: Arc::clone(package),
+                            export,
+                        },
+                    }));
+                    child = function.structure.field.next;
+                }
+                "State" => {
+                    states.push((package.name(entry.object_name).to_string(), export));
+                    child = package.next_field(export)?;
+                }
+                _ => child = package.next_field(export)?,
+            }
+        }
+        Ok(Some(FunctionsInfo { functions, states }))
+    }
+
+    /// A property's declaration, with its type resolved.
+    fn decl(&self, package: &Arc<Package>, export: usize, decl: &crate::PropertyDecl) -> Decl {
+        Decl {
+            name: package
+                .name(package.exports()[export].object_name)
+                .to_string(),
+            array_dim: decl.array_dim,
+            flags: decl.flags,
+            category: package.name(decl.category.0 as usize).to_string(),
+            comment: decl.comment.clone().map(|comment| comment.text()),
+            ty: self.type_of(package, &decl.kind, 0),
+        }
+    }
+
+    /// The superclass of a class or struct: `Some(None)` if it has none,
+    /// `None` if it can't be read or its superclass can't be found.
+    pub fn superclass(&self, scope: &Scope) -> Option<Option<Scope>> {
+        self.struct_info(scope)?.super_scope.clone()
+    }
+
+    fn struct_info(&self, scope: &Scope) -> Option<Arc<StructInfo>> {
+        let key = (scope.package.name.to_lowercase(), scope.export);
+        if let Some(info) = self.structs.get(&key) {
+            return Some(info);
         }
         let info = Arc::new(self.read_struct_info(scope).ok()??);
-        self.structs
-            .write()
-            .expect("lock")
-            .insert(key, Arc::clone(&info));
+        self.structs.insert(key, Arc::clone(&info));
         Some(info)
     }
 
@@ -393,15 +925,7 @@ impl Packages {
             let class = package.class_name(&package.exports()[export]);
             if PropertyKind::of_class(class).is_some() {
                 let decl = package.property_decl(export)?;
-                properties.push(Arc::new(Decl {
-                    name: package
-                        .name(package.exports()[export].object_name)
-                        .to_string(),
-                    array_dim: decl.array_dim,
-                    flags: decl.flags,
-                    category: package.name(decl.category.0 as usize).to_string(),
-                    ty: self.type_of(package, &decl.kind, 0),
-                }));
+                properties.push(Arc::new(self.decl(package, export, &decl)));
                 child = decl.field.next;
             } else {
                 child = package.next_field(export)?;
@@ -432,7 +956,14 @@ impl Packages {
             PropertyKind::Int => Type::Int,
             PropertyKind::Bool => Type::Bool,
             PropertyKind::Float => Type::Float,
-            PropertyKind::Object { .. } | PropertyKind::Class { .. } => Type::Object,
+            PropertyKind::Object { class } => Type::Object {
+                class: package.full_path(*class),
+                meta_class: None,
+            },
+            PropertyKind::Class { class, meta_class } => Type::Object {
+                class: package.full_path(*class),
+                meta_class: package.full_path(*meta_class),
+            },
             PropertyKind::Name => Type::Name,
             PropertyKind::Str => Type::Str,
             PropertyKind::Delegate { .. } => Type::Delegate,
@@ -447,7 +978,7 @@ impl Packages {
                     .object_name(*structure)
                     .unwrap_or_default()
                     .to_string(),
-                self.resolve(package, *structure),
+                self.resolve(package, *structure).map(StructRef::Script),
             ),
         }
     }

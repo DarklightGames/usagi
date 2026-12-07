@@ -12,7 +12,7 @@
 
 use std::sync::Arc;
 
-use crate::packages::{Decl, Lookup, Packages, Scope, Type};
+use crate::packages::{Decl, Lookup, Packages, StructRef, Type};
 use crate::reader::Reader;
 use crate::{Error, ObjectRef, Package, Result};
 
@@ -70,6 +70,29 @@ impl PropertyType {
             14 => Map,
             15 => FixedArray,
             _ => Unknown,
+        }
+    }
+
+    /// The type's ID, as the low four bits of a tag's info byte.
+    pub fn id(self) -> u8 {
+        use PropertyType::*;
+        match self {
+            Byte => 1,
+            Int => 2,
+            Bool => 3,
+            Float => 4,
+            Object => 5,
+            Name => 6,
+            Delegate => 7,
+            Class => 8,
+            Array => 9,
+            Struct => 10,
+            Vector => 11,
+            Rotator => 12,
+            Str => 13,
+            Map => 14,
+            FixedArray => 15,
+            Unknown => 0,
         }
     }
 
@@ -223,7 +246,7 @@ pub struct Properties<'a> {
     start: usize,
     done: bool,
     /// Where the properties' declarations are, if they're read by them.
-    schema: Option<(&'a Packages, Scope)>,
+    schema: Option<(&'a Packages, StructRef)>,
 }
 
 impl Properties<'_> {
@@ -248,11 +271,11 @@ impl Iterator for Properties<'_> {
         if self.done {
             return None;
         }
-        let schema = self
-            .schema
-            .as_ref()
-            .map(|(packages, scope)| Schema { packages, scope });
-        let property = read_property(self.package, &mut self.reader, 0, schema)
+        let schema = self.schema.as_ref().map(|(packages, structure)| Schema {
+            packages,
+            structure,
+        });
+        let property = read_property(self.package, &mut self.reader, 0, schema, false)
             .map_err(data_error)
             .transpose();
         self.done = !matches!(property, Some(Ok(_)));
@@ -283,15 +306,23 @@ impl Package {
         } else {
             self.state_frame(export)?.1
         };
+        Ok(self.properties_in(data, start))
+    }
+
+    /// The tagged properties in `data`, from `start`, read as
+    /// [`Package::properties`] reads an export's: this package's names and
+    /// objects are what they refer to. For checking bytes that were written
+    /// ([`write_properties`](crate::write_properties)).
+    pub fn properties_in<'a>(&'a self, data: &'a [u8], start: usize) -> Properties<'a> {
         let mut reader = Reader::new(data);
         reader.seek(start);
-        Ok(Properties {
+        Properties {
             package: self,
             start: reader.pos(),
             reader,
             done: data.is_empty(),
             schema: None,
-        })
+        }
     }
 
     /// A value as T3D text, as UnrealEd writes it (`ExportTextItem`): floats
@@ -391,11 +422,15 @@ pub(crate) fn data_error(error: Error) -> Error {
 
 /// Reads a property, or `None` at the `None` that ends the list. `depth` is
 /// how many structs it's inside.
+///
+/// `checking` is whether this is reading the rest of a list to choose where
+/// an array ends ([`rest_reads`]).
 fn read_property(
     package: &Package,
     r: &mut Reader,
     depth: usize,
     schema: Option<Schema>,
+    checking: bool,
 ) -> Result<Option<Property>> {
     let offset = r.pos();
     let property_name = name(package, r, "property tag")?;
@@ -442,7 +477,7 @@ fn read_property(
     let lookup = schema.map(|schema| {
         (
             schema,
-            schema.packages.find_property(schema.scope, property_name),
+            schema.packages.find_in(schema.structure, property_name),
         )
     });
     let (declared, reading) = match &lookup {
@@ -469,7 +504,7 @@ fn read_property(
                 r.bytes(tag_size, "property value")?;
                 Value::Bool(tag.array_bit)
             }
-            _ => match tagged_value(package, kind, struct_name, tag_size, r, depth) {
+            _ => match tagged_value(package, kind, struct_name, tag_size, r, depth, checking) {
                 Some(value) => value,
                 None => sized_value(package, &tag, r)?,
             },
@@ -500,6 +535,7 @@ fn tagged_value(
     tag_size: usize,
     r: &mut Reader,
     depth: usize,
+    checking: bool,
 ) -> Option<Value> {
     if package.summary.licensee_version() < TAGGED_STRUCTS_LICENSEE_VERSION || depth >= MAX_DEPTH {
         return None;
@@ -509,13 +545,13 @@ fn tagged_value(
         PropertyType::Struct
             if !is_binary_struct(struct_name.expect("a struct's tag has its name")) =>
         {
-            Value::Struct(struct_properties(package, &mut t, depth)?)
+            Value::Struct(struct_properties(package, &mut t, depth, checking)?)
         }
         PropertyType::Array => {
             let len = usize::try_from(t.index("property value").ok()?).ok()?;
             let mut elements = Vec::new();
             for _ in 0..len {
-                let element = struct_properties(package, &mut t, depth)?;
+                let element = struct_properties(package, &mut t, depth, checking)?;
                 if element.is_empty() || element.iter().any(|p| p.kind == PropertyType::Unknown) {
                     return None;
                 }
@@ -525,12 +561,23 @@ fn tagged_value(
             // where they end wins if a tag follows them, unless a property's
             // tag is where the size says: then they're something else that
             // happens to read as structs, and swallow the properties after.
+            // But UCC's sizes for arrays of structs that hold structs can be
+            // wrong either way: `FArchiveCountSize` counts a nested tag's
+            // names and objects through the counting archive above it, whose
+            // `MapName` and `MapObject` give 0 (`Core/Src/UnClass.cpp`,
+            // `Core/Inc/UnArc.h`), and the size it gets decides whether the
+            // tag has a size byte (Darkest Hour's `RandomAttachmentGroups`).
+            // So the size wins only if the rest of the list reads from there,
+            // and the elements win if it reads from where they end.
             let mut sized = r.clone();
             sized.seek(r.pos().saturating_add(tag_size));
-            if elements.is_empty()
-                || (t.pos() != sized.pos()
-                    && (tag_at(package, &mut sized) == Some(TagStart::Property)
-                        || tag_at(package, &mut t.clone()).is_none()))
+            if elements.is_empty() || tag_at(package, &mut t.clone()).is_none() {
+                return None;
+            }
+            if t.pos() != sized.pos()
+                && tag_at(package, &mut sized.clone()) == Some(TagStart::Property)
+                && !checking
+                && (rest_reads(package, &sized, depth) || !rest_reads(package, &t, depth))
             {
                 return None;
             }
@@ -559,7 +606,7 @@ struct Tag<'n> {
 #[derive(Clone, Copy)]
 struct Schema<'s> {
     packages: &'s Packages,
-    scope: &'s Scope,
+    structure: &'s StructRef,
 }
 
 /// The value as many bytes as the tag says, decoded as well as the tag
@@ -660,7 +707,7 @@ fn typed_value(
         Type::Int | Type::Pointer => Value::Int(r.i32(what)?),
         Type::Bool => Value::Bool(r.u8(what)? != 0),
         Type::Float => Value::Float(f32::from_bits(r.u32(what)?)),
-        Type::Object => Value::Object(checked_object(r)?),
+        Type::Object { .. } => Value::Object(checked_object(r)?),
         Type::Name => Value::Name(name(package, r, what)?.to_string()),
         Type::Str => Value::Str(r.string(what)?),
         Type::Delegate => Value::Delegate {
@@ -702,9 +749,12 @@ fn typed_value(
                 return Ok(None);
             }
             if tagged {
-                let schema = scope.as_ref().map(|scope| Schema { packages, scope });
+                let schema = scope.as_ref().map(|structure| Schema {
+                    packages,
+                    structure,
+                });
                 let mut properties = Vec::new();
-                while let Some(property) = read_property(package, r, depth + 1, schema)? {
+                while let Some(property) = read_property(package, r, depth + 1, schema, false)? {
                     properties.push(property);
                 }
                 Value::Struct(properties)
@@ -714,7 +764,7 @@ fn typed_value(
                 let Some(scope) = scope else {
                     return Ok(None);
                 };
-                let Some(decls) = packages.struct_properties(scope) else {
+                let Some(decls) = packages.struct_properties_in(scope) else {
                     return Ok(None);
                 };
                 let mut properties = Vec::new();
@@ -804,8 +854,26 @@ impl Packages {
         export: usize,
     ) -> Result<Properties<'a>> {
         let mut properties = package.properties(export)?;
-        properties.schema = self.scope_of(package, export).map(|scope| (self, scope));
+        properties.schema = self
+            .class_of(package, export)
+            .map(|structure| (self, structure));
         Ok(properties)
+    }
+
+    /// As [`Packages::properties`], for the tagged properties in `data` from
+    /// `start`, as export `export`'s (see [`Package::properties_in`]).
+    pub fn properties_in<'a>(
+        &'a self,
+        package: &'a Arc<Package>,
+        export: usize,
+        data: &'a [u8],
+        start: usize,
+    ) -> Properties<'a> {
+        let mut properties = package.properties_in(data, start);
+        properties.schema = self
+            .class_of(package, export)
+            .map(|structure| (self, structure));
+        properties
     }
 }
 
@@ -818,12 +886,32 @@ fn is_binary_struct(name: &str) -> bool {
 }
 
 /// A struct's tagged properties, up to the `None` that ends them.
-fn struct_properties(package: &Package, r: &mut Reader, depth: usize) -> Option<Vec<Property>> {
+fn struct_properties(
+    package: &Package,
+    r: &mut Reader,
+    depth: usize,
+    checking: bool,
+) -> Option<Vec<Property>> {
     let mut properties = Vec::new();
-    while let Some(property) = read_property(package, r, depth + 1, None).ok()? {
+    while let Some(property) = read_property(package, r, depth + 1, None, checking).ok()? {
         properties.push(property);
     }
     Some(properties)
+}
+
+/// Whether the properties from `r` read, without their declarations, to the
+/// `None` that ends their list. An array among them ends where its elements
+/// do if a tag follows them, without reading on, so the choices don't
+/// multiply.
+fn rest_reads(package: &Package, r: &Reader, depth: usize) -> bool {
+    let mut r = r.clone();
+    loop {
+        match read_property(package, &mut r, depth, None, true) {
+            Ok(Some(_)) => {}
+            Ok(None) => return true,
+            Err(_) => return false,
+        }
+    }
 }
 
 /// What starts at `r`: a property's tag, or the `None` that ends a list.

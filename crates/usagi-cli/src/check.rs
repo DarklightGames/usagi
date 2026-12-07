@@ -7,8 +7,8 @@ use pest::error::InputLocation;
 use usagi_core::SymbolTable;
 use usagi_core::source::LineIndex;
 use usagi_core::{
-    Applicability, Lint, ParseMode, ParseOptions, ParsingError, ProgramError, ProgramErrorSeverity,
-    check_file_name, parse_bytes,
+    Applicability, Lint, ParseMode, ParseOptions, ParsingError, Precedences, ProgramError,
+    ProgramErrorSeverity, check_file_name, parse_bytes_with_precedences,
 };
 
 /// What parsing a file produced.
@@ -120,6 +120,9 @@ pub struct FileReport {
 }
 
 pub struct CheckOptions<'a> {
+    /// How the game groups expressions by their operators (see
+    /// [`usagi_core::Precedences`]).
+    pub precedences: &'a Precedences,
     pub strict: bool,
     pub lint: bool,
     pub ast: bool,
@@ -291,7 +294,9 @@ fn fix_bytes(
     let mut bytes = bytes.to_vec();
     let mut total = 0;
     for _ in 0..MAX_FIX_ROUNDS {
-        let Ok(mut parsed) = parse_bytes(&bytes, &ParseOptions { mode }) else {
+        let Ok(mut parsed) =
+            parse_bytes_with_precedences(&bytes, &ParseOptions { mode }, options.precedences)
+        else {
             break;
         };
         // Otherwise a suppression of its lint would be removed as unused.
@@ -345,7 +350,7 @@ fn check_source(
             .map(|f| (f.title.clone(), f.applicability));
         problem
     };
-    match parse_bytes(bytes, &ParseOptions { mode }) {
+    match parse_bytes_with_precedences(bytes, &ParseOptions { mode }, options.precedences) {
         Ok(parsed) => {
             let mut result = parsed.result;
             let mut problems = Vec::new();
@@ -473,7 +478,11 @@ pub fn check_all_with(
 
 /// Reads the classes of `files`, which aren't being checked: each one's
 /// symbol table, leaving out a file that can't be read or parsed.
-pub fn index_all(files: &[PathBuf], jobs: usize) -> Result<Vec<(PathBuf, SymbolTable)>, String> {
+pub fn index_all(
+    files: &[PathBuf],
+    jobs: usize,
+    precedences: &Precedences,
+) -> Result<Vec<(PathBuf, SymbolTable)>, String> {
     use rayon::prelude::*;
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(jobs.max(1))
@@ -489,8 +498,9 @@ pub fn index_all(files: &[PathBuf], jobs: usize) -> Result<Vec<(PathBuf, SymbolT
             .par_iter()
             .filter_map(|path| {
                 let bytes = std::fs::read(path).ok()?;
-                let parsed =
-                    panic::catch_unwind(AssertUnwindSafe(|| parse_bytes(&bytes, &options)));
+                let parsed = panic::catch_unwind(AssertUnwindSafe(|| {
+                    parse_bytes_with_precedences(&bytes, &options, precedences)
+                }));
                 let symbols = parsed.ok()?.ok()?.result.symbols;
                 Some((path.clone(), symbols))
             })

@@ -75,7 +75,7 @@ pub fn add_lints(
         .classes()
         .map(|class| (project.origin(class).path.as_path(), class))
         .collect();
-    let context = project_lint::Context::new(project, &usagi_object::NoLibrary);
+    let context = project_lint::Context::new(project, &usagi_runtime::NoLibrary);
     for report in reports {
         let Some(&class) = classes.get(report.path.as_path()) else {
             continue;

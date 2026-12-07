@@ -19,9 +19,14 @@
 mod audio;
 mod dxt;
 mod image;
+mod texture;
 
 pub use audio::{Audio, AudioFormat, WavWriter};
-pub use image::{DdsWriter, Image, Level, Pixels, PngWriter, TgaReader, TgaWriter};
+pub use image::{DdsReader, DdsWriter, Image, Level, Pixels, PngWriter, TgaReader, TgaWriter};
+pub use texture::{
+    ImportError, NewTexture, TEXTURE_FLAGS, TextureOptions, Transparency, import_texture,
+    texture_from_image,
+};
 
 use std::fmt;
 

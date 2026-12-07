@@ -7,6 +7,7 @@ use std::fmt;
 #[cfg(feature = "serde")]
 use serde::{Serialize, Serializer};
 
+use crate::archive::Saver;
 use crate::reader::Reader;
 use crate::{Error, PackageFlags, Result};
 
@@ -118,6 +119,45 @@ impl Summary {
         })
     }
 
+    /// The summary as bytes, as `UObject::SavePackage` writes it: the
+    /// fields as they are, so the counts and offsets must already be right
+    /// ([`Package::to_bytes`](crate::Package::to_bytes) sets them).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unwritable`] before version 68, whose heritage table isn't
+    /// part of the summary and isn't written.
+    pub fn write(&self) -> Result<Vec<u8>> {
+        if self.version() < GENERATIONS_VERSION {
+            return Err(Error::Unwritable(format!(
+                "version {} has a heritage table, which isn't written (version {} and later have a GUID and generations)",
+                self.version(),
+                GENERATIONS_VERSION
+            )));
+        }
+        let mut ar = Saver::new(self.version(), self.licensee_version());
+        ar.put_u32(self.tag);
+        ar.put_u32(self.file_version);
+        ar.put_u32(self.package_flags.0);
+        for (count, offset) in [
+            (self.name_count, self.name_offset),
+            (self.export_count, self.export_offset),
+            (self.import_count, self.import_offset),
+        ] {
+            ar.put_u32(count);
+            ar.put_u32(offset);
+        }
+        for part in [self.guid.a, self.guid.b, self.guid.c, self.guid.d] {
+            ar.put_u32(part);
+        }
+        ar.put_u32(self.generations.len() as u32);
+        for generation in &self.generations {
+            ar.put_u32(generation.export_count);
+            ar.put_u32(generation.name_count);
+        }
+        Ok(ar.into_bytes())
+    }
+
     /// The engine version (`PACKAGE_FILE_VERSION`): 128 for UT2004.
     pub fn version(&self) -> u16 {
         self.file_version as u16
@@ -151,6 +191,41 @@ pub struct Guid {
     pub b: u32,
     pub c: u32,
     pub d: u32,
+}
+
+impl Guid {
+    /// A new random GUID (version 4, as `CoCreateGuid` makes, which is what
+    /// `appCreateGuid` calls in `Core/Src/UnVcWin32.cpp`), from the
+    /// standard library's per-process random keys and the time.
+    pub fn generate() -> Guid {
+        use std::collections::hash_map::RandomState;
+        use std::hash::{BuildHasher, Hasher};
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let word = |salt: u64| {
+            let mut hasher = RandomState::new().build_hasher();
+            hasher.write_u64(salt);
+            hasher.write_u64(COUNTER.fetch_add(1, Ordering::Relaxed));
+            hasher.write_u128(
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |d| d.as_nanos()),
+            );
+            hasher.finish()
+        };
+        let (x, y) = (word(0), word(1));
+        Guid {
+            a: x as u32,
+            // `Data2`, then `Data3` in the high half, whose top nibble is
+            // the version.
+            b: (x >> 32) as u32 & 0x0FFF_FFFF | 0x4000_0000,
+            // `Data4`: its first byte's top two bits are the variant.
+            c: y as u32 & 0xFFFF_FF3F | 0x0000_0080,
+            d: (y >> 32) as u32,
+        }
+    }
 }
 
 /// Formats the GUID as the engine does (`FGuid::String`): 32 upper-case

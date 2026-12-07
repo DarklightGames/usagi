@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Parser;
-use usagi_core::{Applicability, Lint, ProgramErrorSeverity};
+use usagi_core::{Applicability, Lint, Precedences, ProgramErrorSeverity};
 
 use check::{CheckOptions, FileReport};
 use cli::{Cli, ColorChoice, Command, FileArgs, LintCommand, OutputFormat, PkgCommand, RuleArgs};
@@ -187,7 +187,7 @@ fn run(cli: Cli) -> Result<bool, String> {
                 return Err(error.clone());
             }
             let jobs = cli.jobs.map_or_else(config::default_jobs, usize::from);
-            let tables = check::index_all(&files, jobs)?;
+            let tables = check::index_all(&files, jobs, &Precedences::stock())?;
             let project = project::build(&mut [], tables, &paths);
             let options = graph::Options {
                 classes: args.class.clone(),
@@ -250,6 +250,14 @@ fn run(cli: Cli) -> Result<bool, String> {
                 let threads = cli.jobs.map_or_else(config::default_jobs, usize::from);
                 pkg::export::export(args, threads, &mut io::stdout().lock(), &mut io::stderr())
             }
+            PkgCommand::ImportTexture(args) => {
+                pkg::import_texture::import_texture(args, &mut io::stdout().lock())?;
+                Ok(true)
+            }
+            PkgCommand::New(args) => {
+                pkg::new::new(args, &mut io::stdout().lock())?;
+                Ok(true)
+            }
             PkgCommand::Diff(args) => {
                 pkg::diff::diff(args, color, &mut io::stdout().lock(), &mut io::stderr())
             }
@@ -284,6 +292,7 @@ fn run(cli: Cli) -> Result<bool, String> {
                 break_lock: args.break_lock,
                 dumpint: args.dumpint,
                 ucc_dumpint: args.ucc_dumpint,
+                compiler: args.compiler,
                 debug: args.debug,
                 ignore_dependencies: args.ignore_dependencies,
                 check: !args.no_check,
@@ -427,7 +436,7 @@ fn lint_files(
     // The files that `include` and `exclude` skip are part of the project,
     // whose classes extend them.
     let others = discover::unselected(&paths_or_cwd(&args.files.paths), settings);
-    let others = check::index_all(&others, settings.jobs)?;
+    let others = check::index_all(&others, settings.jobs, &settings.precedences)?;
     let project = project::build(&mut reports, others, &args.files.paths);
     if project_lints {
         project::add_lints(&mut reports, &project, &enabled_in(settings), fix);
@@ -484,6 +493,7 @@ fn check_files(
     }
     let is_enabled = enabled_in(settings);
     let options = CheckOptions {
+        precedences: &settings.precedences,
         strict: settings.strict,
         lint,
         ast,

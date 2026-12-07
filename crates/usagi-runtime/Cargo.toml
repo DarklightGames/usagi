@@ -1,0 +1,21 @@
+[package]
+name = "usagi-runtime"
+description = "Unreal Engine 2 runtime: classes and objects from packages, their properties, defaults and values"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["unreal", "unrealscript", "modding", "defaults"]
+categories = ["game-development"]
+repository.workspace = true
+
+[lib]
+name = "usagi_runtime"
+
+[dependencies]
+usagi-pkg = { path = "../usagi-pkg", version = "0.6.0" }
+
+[dev-dependencies]
+flate2 = "1"
+tempfile = "3"

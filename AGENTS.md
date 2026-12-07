@@ -10,10 +10,12 @@ static analysis on it, building mods with UCC, and reading package files:
 | Crate | Contents |
 |---|---|
 | `crates/usagi-core` | The library (`usagi_core`): parser, AST, symbol table and lints. |
-| `crates/usagi-object` | Objects' properties and values, wherever their classes come from (`usagi_object`): layouts, values, classes' defaults worked out through their chains, values as text and from text, and localization (`.int`) files as DumpInt writes them (`localization`). See [Defaults](#defaults). |
 | `crates/usagi-pkg` | The package reader (`usagi_pkg`). See [Packages](#packages). |
+| `crates/usagi-runtime` | Classes and objects on top of the package reader (`usagi_runtime`): layouts, values, classes' defaults worked out through their chains, values as text and from text, localization (`.int`) files as DumpInt writes them (`localization`, `dump_int`), classes read from packages (`CompiledClasses`), their metadata (`ClassInfo`) and which extends which (`ClassIndex`). See [Runtime](#runtime) and [Defaults](#defaults). |
 | `crates/usagi-io` | Exporting package data to file formats (`usagi_io`): asset models, adapters from `usagi-pkg`'s types, and writers. See [Exporting](#exporting). |
-| `crates/usagi-cli` | The `usagi` binary: `parse`, `lint` (and `lint rule`), `format` (in `src/format.rs`), `build` (in `src/build/`), `pkg` (in `src/pkg/`; `pkg obj` in `obj.rs`, `pkg defaults` in `defaults.rs`, `pkg dumpint` in `dumpint.rs`, `pkg export` in `export.rs`, `pkg diff` in `diff.rs`, and finding a game's `Paths` in `game.rs`) and configuration files. Its tests are in `tests/cli.rs`. |
+| `crates/usagi-compiler` | `usagi_compiler`, the UnrealScript compiler, ported from UCC (`Editor/Src/UnScrCom.cpp`): a mod's packages from source (`Make::package`, behind `usagi build --compiler=usagi`; `Builder` makes a package's classes, declarations, code and defaults, and `compile_function` a function's syntax tree to the `Expr`s UCC writes), against the game's compiled packages, and `usagi-compile`, a binary for trying it out. See [`docs/COMPILER.md`](docs/COMPILER.md#progress). |
+| `crates/usagi-tui` | `usagi-tui`, a terminal UI (ratatui) for browsing a game's packages and classes: the runtime's first client. See [The TUI](#the-tui). |
+| `crates/usagi-cli` | The `usagi` binary: `parse`, `lint` (and `lint rule`), `format` (in `src/format.rs`), `build` (in `src/build/`), `pkg` (in `src/pkg/`; `pkg obj` in `obj.rs`, `pkg defaults` in `defaults.rs`, `pkg dumpint` in `dumpint.rs`, `pkg export` in `export.rs`, `pkg import-texture` in `import_texture.rs`, `pkg new` in `new.rs`, and `pkg diff` in `diff.rs`; a game's `Paths` are found by `usagi_runtime::Game`) and configuration files. Its tests are in `tests/cli.rs` (and `tests/import_texture.rs`, which builds a game with `usagi-pkg`'s test builder). |
 
 Paths below are relative to `crates/usagi-core`.
 
@@ -25,11 +27,19 @@ Paths below are relative to `crates/usagi-core`.
 | `src/symbols.rs` | The per-file symbol table: declarations, scopes and resolved references. |
 | `src/visitor.rs` | The lint checks. |
 | `src/lint.rs` | The lint registry (codes, names, categories, severities) and `LintSelection`. |
-| `src/defaults.rs` | Classes' defaults from source: `SourceClasses`, the project as a `usagi_object::ClassSource`, with a `ClassLibrary` for the classes it extends but doesn't have. |
+| `src/operators.rs` | `Precedences`: how loosely each binary operator binds, from the operators a class can use (`usagi_runtime::OperatorTable`) or the stock `Object` table; the parser groups expressions by it (`parse_program_with_precedences`). |
+| `src/defaults.rs` | Classes' defaults from source: `SourceClasses`, the project as a `usagi_runtime::ClassSource`, with a `ClassLibrary` for the classes it extends but doesn't have. |
 | `src/project_lint.rs` | The lints that look at other classes, run on the project once it's indexed (`lint_in` with a `Context` they share). |
 | `src/suppression.rs` | Suppression comments (`// usagi: ignore[S008]`, `// usagi: ignore-file[...]`), applied in `parse_program_with`. |
 | `src/format/` | The formatter (see [`docs/FORMATTING.md`](docs/FORMATTING.md)). `printer.rs` prints a program in the house style, breaking lines that are too long and placing comments by their positions; `normalize.rs` undoes the changes formatting may make, so `format::equivalent` can check that a formatted file is the same program. |
 | `tests/` | Integration tests. `tests/lints.rs` covers the lints, `tests/symbols.rs` the symbol table, and `tests/formatter.rs` and `tests/format.rs` the formatter's output and its safety check. |
+
+The engine's source (UT2004 build 3369) is checked out next to this
+repository, at `../UT2k4_v3369` (`Core/`, `Engine/`, `Editor/`, ...). The
+documents cite it by path within it (`Core/Src/UnLinker.cpp`): read it to
+check what the engine does, and take flags' values (`CPF_`, `CLASS_`, `RF_`,
+`PKG_`) from its headers (`Core/Inc/UnObjBas.h`) rather than from memory.
+It's read-only.
 
 `defaultproperties` blocks aren't parsed by the grammar. They are parsed by the
 `t3d` crate (on crates.io).
@@ -64,6 +74,16 @@ if it doesn't parse, fix the parser, not the code. Source files may be
 single-byte (Latin-1, as UCC reads them) or UTF-16, not UTF-8; see
 `crates/usagi-core/src/source.rs`.
 
+## Paths and separators
+
+Tests and code must not depend on `/` or `\` being the platform's separator
+(CI runs on Windows too). Build paths with `Path::join`/`PathBuf` rather than
+by formatting strings, and when a command echoes a path it was given, expect
+it exactly as given (don't rebuild it with `join` in an assertion, which
+yields backslashes on Windows). Where a path must be compared or printed in a
+fixed form, normalise it explicitly (e.g. `Path::components`, or replacing
+`\\` with `/`) instead of assuming one separator.
+
 ## Permissive parsing
 
 UE2 accepts code that a strict reading of UnrealScript rejects, and legacy code
@@ -84,11 +104,11 @@ in the same change as the CLI, and add a test to
 ### `usagi build`
 
 `src/build/` holds the build command: `mod.rs` (the steps, in order, for a
-mod or for the game itself without one, and the `build.locked` checks),
-`ini.rs` (UE2 `.ini` files and how a mod's `Default.ini` changes the game's),
-`ucc.rs` (running UCC, and its DumpInt with `--ucc-dumpint`),
+mod or for the game itself without one, and the `build.locked` checks; UE2
+`.ini` files, and how a mod's `Default.ini` changes the game's, are
+`usagi_runtime::ini`), `ucc.rs` (running UCC, and its DumpInt with `--ucc-dumpint`),
 `localization.rs` (exporting localization in-process, with
-`usagi_pkg::dump_int`), `diagnostic.rs` (rewriting UCC's errors as
+`usagi_runtime::dump_int`), `diagnostic.rs` (rewriting UCC's errors as
 `path:line: error: message`, with paths on this machine), `progress.rs` (what the build prints: plain lines,
 or live progress bars on a terminal, following UCC's output), `lock.rs` (the build lock, an OS lock on `<root>/.usagi-build.lock` so that one build at a time runs in a game directory), `manifest.rs` (the `.usagi-build.toml` record) and
 `version.rs` (the generated version class). Its CLI tests run a fake
@@ -106,12 +126,25 @@ install; use a scratch copy (copy `System/Default.ini`, the mod's `System`
 folder and the `.ini` files, and symlink the source package folders).
 
 Releases are built by `.github/workflows/release.yml` when a `v*` tag is
-pushed. It also publishes `usagi-object`, `usagi-core`, `usagi-pkg`,
-`usagi-io` and then `usagi-cli` to crates.io, so before tagging, set
-`version` in the root `Cargo.toml` to match the tag, and the `usagi-object`,
-`usagi-core`, `usagi-pkg` and `usagi-io` dependencies' `version` in the
-crates' `Cargo.toml` files (`usagi-core`, `usagi-pkg`, `usagi-io` and
-`usagi-cli`) to the same.
+pushed. It also publishes `usagi-pkg`, `usagi-runtime`, `usagi-core`,
+`usagi-io`, `usagi-compiler` and then `usagi-cli` to crates.io, so before
+tagging, set `version` in the root `Cargo.toml` to match the tag, and the
+`usagi-pkg`, `usagi-runtime`, `usagi-core`, `usagi-io` and `usagi-compiler`
+dependencies' `version` in the crates' `Cargo.toml` files (`usagi-runtime`,
+`usagi-core`, `usagi-io`, `usagi-compiler` and `usagi-cli`) to the same.
+
+## Don't hard-code what the packages say
+
+Take values from the game's compiled packages through the runtime, not from
+tables written into usagi: enum values and their names (`ELODSet`, found by
+`Enum::find` from a property's declaration), property names, types, layouts
+and defaults, class chains, flags a class or property declares, and the file
+format of a game (`pkg new` reads it from `Engine`). A game or mod can differ
+from the engine's source, and a table copied from it goes stale without
+notice. Hard-code only what the engine itself fixes and the packages can't
+say (the file format's own constants, `CPF_`/`RF_` flag values from the
+engine's headers, the classes it declares in C++ alone in `usagi-pkg`'s
+`native.rs`), and cite the engine source where you do.
 
 ## Packages
 
@@ -128,21 +161,30 @@ document, update the document in the same change.
 | `src/flags.rs` | Package flags and object flags. |
 | `src/uz2.rs` | Decompressing and compressing `.uz2` files. |
 | `src/edit.rs` | Changing package files in place (`set_package_flags`). |
-| `src/defaults.rs` | `Packages` as a `usagi_object::ClassSource`: classes' layouts from their declarations, and their own defaults from their tagged properties. |
-| `src/localization.rs` | A package's localization file, as DumpInt exports it (`dump_int`): which objects, and their values. |
 | `src/properties.rs` | Objects' tagged properties (`Package::properties`), read by their declarations when they can be found, and their values as T3D. |
 | `src/archive.rs` | `Archive` and `Serialize`: native data read and written by one function per type, as the engine does (`Loader`, `Saver`), `FString` and `LazyArray`. |
 | `src/class.rs` | Classes, states, functions, structs, property declarations, enums, constants and text buffers (`Package::class`, `Package::read_native`). |
 | `src/script.rs` | UnrealScript bytecode (`Script`, `Expr`). |
-| `src/media.rs` | Textures', palettes', sounds' and sound groups' native data (`Texture`, `Mipmap`, `TextureFormat`, `Palette`, `Sound`, `SoundGroup`). |
+| `src/level.rs` | Levels' native data (`Level`, `Url`): the actor list, URL, model and text blocks. |
+| `src/geometry.rs` | Brushes' polygons' native data (`Polys`, `Poly`, `Vector`). |
+| `src/bsp.rs` | Models' native data: a brush's or a level's BSP (`Model`, with its nodes, surfaces, zones, sections and light maps). |
+| `src/karma.rs` | Karma physics properties' native data (`KMeshProps`: mass and collision shapes). |
+| `src/static_mesh.rs` | Static meshes' native data (`StaticMesh`, with its sections, streams, kDOP tree and raw triangles), static mesh instances' lighting, convex volumes and vertex-animated meshes (`VertMesh`). |
+| `src/terrain.rs` | Terrain sectors' and terrains' native data (`TerrainSector`, `TerrainInfo`). |
+| `src/mesh.rs` | Skeletal meshes' and animations' native data (`SkeletalMesh` with its `LodMesh` and `Primitive`, `MeshAnimation`). |
+| `src/media.rs` | Textures', palettes', sounds' and sound groups' native data (`Texture`, `Mipmap`, `TextureFormat`, `TextureSpec` and `Texture::problems`: what the engine requires of a texture, `Palette`, `Sound`, `SoundGroup`, `ProceduralSound`, `Font`). |
 | `src/diff.rs` | Comparing two versions of a package (`diff`), for `pkg diff`. |
+| `src/native.rs` | Classes the engine declares in C++ alone (`NATIVE_CLASSES`: `StaticMesh` and its superclass), with their properties, structs and defaults, which `Packages` uses for a class no package exports (`StructRef::Native`). Add one with an entry, citing its `StaticConstructor`. |
 | `src/volatile.rs` | Properties whose saved value the engine never uses (`VOLATILE_PROPERTIES`), which `pkg diff` shows only with `--all`. Add one with a row in its table, citing where in the engine's source the value is worked out. |
 | `src/packages.rs` | `Packages`: finding packages by a game's `Paths`, resolving imports, and finding properties' declarations. |
+| `src/tagged.rs` | `write_properties`: tagged properties written as the engine writes them, with names from a `Names` (see [Writing tagged properties](docs/PACKAGE_FORMAT.md#writing-tagged-properties)). |
+| `src/editor.rs` | `PackageEditor`: adds names, imports and exports to a package and writes it again, every export through its type, or gives the package as it is so far (`snapshot`, remaking only what changed; see [Changing a package](docs/PACKAGE_FORMAT.md#changing-a-package)). |
+| `src/resave.rs` | `Package::resave`: an export's data written again as it would be at another offset, through the types that read it. Never copies data it can't read with a type (see [Writing an export's data again](docs/PACKAGE_FORMAT.md#writing-an-exports-data-again)). |
 | `src/pattern.rs` | Object references and globs (`ObjectPattern`), and finding the objects they match. |
-| `src/package.rs` | `Package`: reads a file (decompressing a `.uz2`) into memory, or maps it (`Package::map`, `unsafe`: the file mustn't change while it's mapped, and on Windows can't be replaced meanwhile; only `pkg export` uses it), keeps its exports' data, and looks up names, paths, outers and references. |
+| `src/package.rs` | `Package`: reads a file (decompressing a `.uz2`) into memory, opens it (`Package::open`: the tables now, the data when it's first needed; what `Packages` does), or maps it (`Package::map`, `unsafe`: the file mustn't change while it's mapped, and on Windows can't be replaced meanwhile; only `pkg export` uses it), keeps its exports' data, looks up names, paths, outers and references, and writes the package back (`to_bytes`; see [Writing a package](docs/PACKAGE_FORMAT.md#writing-a-package)). |
 | `src/reader.rs` | The byte cursor: integers, compact indices and strings. |
 | `src/error.rs` | `Error`. |
-| `tests/` | Integration tests; `tests/common/mod.rs` writes packages (summary, tables and data) and `.uz2` files, and `tests/common/builder.rs` builds packages whose classes, properties and objects refer to each other. |
+| `tests/` | Integration tests (`tests/write.rs` for writing; `tests/resave.rs` for `resave`; `tests/tagged.rs` for `write_properties`; `tests/editor.rs` for `PackageEditor`; `tests/corpus.rs`, ignored, writes a real game's packages and exports back and compares them, with `USAGI_PKG_CORPUS`); `tests/common/mod.rs` writes packages (summary, tables and data) and `.uz2` files, and `tests/common/builder.rs` builds packages whose classes, properties and objects refer to each other. |
 
 Read the package exactly as the engine does (`ULinkerLoad` in
 `Core/Src/UnLinker.cpp`), including what it accepts that looks wrong, and
@@ -168,18 +210,69 @@ LFS objects (`git lfs pull`/`fetch`, a checkout of other revisions, or
 only LFS objects already in the local cache, and fails rather than download
 one.
 
+## Runtime
+
+`crates/usagi-runtime` is the library an SDK is built on, as
+[`docs/RUNTIME.md`](docs/RUNTIME.md) designs: it reads classes and objects
+from compiled packages through `usagi-pkg`, never from source. **Keep that
+document up to date**, as it marks what's built. It depends on `usagi-pkg`
+and on nothing else of ours; `usagi-core` depends on it.
+
+| Path | Contents |
+|---|---|
+| `src/types.rs` | Properties' types and the layouts of classes and structs (`Type`, `Property`, `Layout`), with each property's category, comment and declaring class. |
+| `src/value.rs` | Values (`Value`, `Values`), compared as the engine compares them. |
+| `src/defaults.rs` | `ClassSource`, `ClassLibrary` and `Defaults`. |
+| `src/compiled.rs` | `CompiledClasses`: a set of packages as a `ClassSource`, with classes' layouts from their declarations and their own defaults from their tagged properties, and those of classes declared in C++ (`native_layout`, `native_defaults`). |
+| `src/operators.rs` | `OperatorTable`: the operators a class can use, read from compiled classes' functions in UCC's lookup order (`CompiledClasses::operators`), and the precedence UCC gives each symbol. |
+| `src/class.rs` | `ClassInfo` (a class's flags, config name, hidden categories, ...) and `ClassIndex` (every class in some packages, and its subclasses). |
+| `src/text.rs`, `src/import.rs` | Values as text and from text. |
+| `src/tags.rs` | Values from tags alone (`tag_values`), for tags no declaration reads, and values as tags (`changed_tags`), for writing. |
+| `src/localization.rs` | `.int` files and an object's localized properties. |
+| `src/dumpint.rs` | A package's localization file, as DumpInt exports it (`dump_int`): which objects, and their values. |
+| `src/ini.rs` | UE2 `.ini` files (`Ini`), and how a mod's `Default.ini` changes the game's (`apply`, `sync_arrays`). |
+| `src/game.rs` | `Game`: a game's or mod's folders and its `Paths`, from its `System/Default.ini`; `find_ci`, finding a file in any case as Windows does. |
+| `tests/` | Integration tests. Those that need packages build them with `usagi-pkg`'s `tests/common` builder, included by path. |
+
+## The TUI
+
+`crates/usagi-tui` is a terminal UI built with ratatui, used to try the
+runtime's API out as it's built. **Keep [`docs/TUI.md`](docs/TUI.md) up to
+date:** it documents its panes, what they show and its keys. It has no
+logic another tool would want: when it needs some, add it to the runtime
+(or `usagi-io`) and use it from there. It isn't published or released.
+
+| Path | Contents |
+|---|---|
+| `src/main.rs` | Arguments, the terminal and the event loop. |
+| `src/app.rs` | `App`: the tabs, the keys that work everywhere (tabs, panes, `/` search, `f` filter, Backspace back, help), and the header and status line. |
+| `src/packages.rs`, `src/classes.rs` | The two tabs. |
+| `src/details.rs` | The details pane: a package's summary and tables, an object's or class's properties, T3D and preview. |
+| `src/model.rs` | What the details show, as plain data (property rows grouped by category, tables), from the runtime. |
+| `src/tree.rs` | A tree that folds, filters and searches, for the package list, objects and classes. |
+| `src/text.rs` | A `TextBuffer`'s text (a class's source), with line numbers, scrolled and searched. |
+| `src/fold.rs` | `FoldList`: rows of names and values that fold open, follow references and find, for native data's details. |
+| `src/meshes.rs` | Native data as tabs (`Tabbed`): a skeletal mesh's summary, skeleton and tags; an animation's summary, sequences and bones; a model's summary; Karma properties' mass and shapes; a static mesh's summary, sections and collision; a static mesh instance's lighting; a convex volume's faces; a vertex-animated mesh's summary and sequences; a terrain sector's summary; and their properties. |
+| `src/polys.rs` | A `Polys` object (a brush's polygons): a summary, and each polygon folding open to its fields and vertices. |
+| `src/preview.rs` | Textures' pixels, drawn with half-blocks, and sounds' details, played with an external player. |
+| `tests/app.rs` | The app driven by keys on a game built with `usagi-pkg`'s test builder, drawn to a `TestBackend`. |
+
+Check changes on a real game, read-only: run it in a detached tmux session
+(`tmux new-session -d -x 150 -y 40 "usagi-tui <game>"`), drive it with
+`tmux send-keys` and read the screen with `tmux capture-pane -p` (`-e` for
+colours). Don't play sounds while testing that way.
+
 ## Defaults
 
-`crates/usagi-object` works out classes' default properties, the same way
+`crates/usagi-runtime` works out classes' default properties, the same way
 from packages (`usagi-pkg`) and from source (`usagi-core`), as
 [`docs/DEFAULTS.md`](docs/DEFAULTS.md) describes. **Keep that document up to
 date:** it states the engine's rules (loading, saving, comparing, importing
 and exporting values), with references to the engine's source, and the code
 follows them. When usagi turns out to differ from the engine, change both,
-with a test. `usagi-object` depends on neither `usagi-pkg` nor `usagi-core`,
-and keeps 100% coverage (`cargo llvm-cov --summary-only -p usagi-object`), as
-do `usagi-pkg/src/defaults.rs`, `usagi-pkg/src/localization.rs`,
-`usagi-core/src/defaults.rs` and `usagi-core/src/project_lint.rs`.
+with a test. `usagi-runtime` keeps 100% coverage (`cargo llvm-cov
+--summary-only -p usagi-runtime`), as do `usagi-core/src/defaults.rs` and
+`usagi-core/src/project_lint.rs`.
 
 Check changes on real classes, as the document's checks do: a package's
 classes' defaults should give back exactly their tags (`Values::changes`),
@@ -204,7 +297,8 @@ coverage (`cargo llvm-cov --summary-only -p usagi-io`).
 |---|---|
 | `src/lib.rs` | The `Writer` and `Reader` traits, `Refused` and `Unusable`. |
 | `src/audio.rs` | `Audio`, from a `Sound`, and `WavWriter`. |
-| `src/image.rs` | `Image`, from a `Texture` (and its `Palette`), compressing it to DXT (`Image::compress`), `PngWriter`, `TgaWriter` and `DdsWriter`, and `TgaReader`. |
+| `src/image.rs` | `Image`, from a `Texture` (and its `Palette`), compressing it to DXT (`Image::compress`), `PngWriter`, `TgaWriter` and `DdsWriter`, and `TgaReader` and `DdsReader`. |
+| `src/texture.rs` | Making a texture from an `Image` (`texture_from_image`, `Image::with_mipmaps`, `Image::mip_zero`) and adding it to a package (`import_texture`). |
 | `src/dxt.rs` | Decoding and encoding DXT1, DXT3 and DXT5 blocks. |
 
 ## Formatting

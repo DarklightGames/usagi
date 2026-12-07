@@ -6,7 +6,7 @@ use std::sync::Arc;
 use memmap2::Mmap;
 
 use crate::tables::{self, Tables};
-use crate::{Export, Import, NameEntry, ObjectRef, Result, Summary, uz2};
+use crate::{Error, Export, Import, NameEntry, ObjectRef, Result, Summary, uz2};
 
 /// A package file: its summary, its name, import and export tables, and its
 /// exports' data.
@@ -30,26 +30,90 @@ pub struct Package {
     bytes: Bytes,
 }
 
-/// The bytes of the whole file: in memory, or the file mapped into it.
-/// Printed by `Debug` as their length only.
+/// The bytes of the whole file: in memory, the file mapped into it, or
+/// read from the file the first time they're needed. Printed by `Debug` as
+/// their length only.
 #[derive(Clone)]
 enum Bytes {
     Owned(Vec<u8>),
     Mapped(Arc<Mmap>),
+    Lazy(Arc<LazyFile>),
+    /// Pieces of the file, each with its offset, in order: an export's data
+    /// is all in one ([`PackageEditor::snapshot`](crate::PackageEditor::snapshot)).
+    Chunks(Arc<Vec<Chunk>>),
 }
 
+/// A piece of a file's bytes, and where it starts in the file.
+pub(crate) type Chunk = (usize, Arc<Vec<u8>>);
+
 impl Bytes {
-    fn as_slice(&self) -> &[u8] {
+    /// `size` bytes at `at`.
+    fn slice(&self, at: usize, size: usize) -> &[u8] {
         match self {
-            Bytes::Owned(bytes) => bytes,
-            Bytes::Mapped(map) => map,
+            Bytes::Owned(bytes) => &bytes[at..][..size],
+            Bytes::Mapped(map) => &map[at..][..size],
+            Bytes::Lazy(file) => &file.bytes()[at..][..size],
+            Bytes::Chunks(chunks) => {
+                let i = chunks.partition_point(|(base, _)| *base <= at) - 1;
+                let (base, bytes) = &chunks[i];
+                &bytes[at - base..][..size]
+            }
+        }
+    }
+
+    /// All of them, copied if they're in pieces.
+    fn whole(&self) -> std::borrow::Cow<'_, [u8]> {
+        match self {
+            Bytes::Owned(bytes) => bytes.as_slice().into(),
+            Bytes::Mapped(map) => map[..].into(),
+            Bytes::Lazy(file) => file.bytes().into(),
+            Bytes::Chunks(chunks) => chunks
+                .iter()
+                .flat_map(|(_, bytes)| bytes.iter().copied())
+                .collect::<Vec<u8>>()
+                .into(),
         }
     }
 }
 
+/// A package file whose tables have been read, read whole when its data is
+/// first needed ([`Package::open`]).
+struct LazyFile {
+    path: std::path::PathBuf,
+    /// The file's size and modification time when its tables were read.
+    size: u64,
+    modified: Option<std::time::SystemTime>,
+    bytes: std::sync::OnceLock<Vec<u8>>,
+}
+
+impl LazyFile {
+    fn bytes(&self) -> &[u8] {
+        self.bytes.get_or_init(|| {
+            let read = std::fs::read(&self.path).ok().filter(|bytes| {
+                bytes.len() as u64 == self.size && modified(&self.path) == self.modified
+            });
+            read.unwrap_or_else(|| {
+                panic!(
+                    "{} changed or went away after its tables were read",
+                    self.path.display()
+                )
+            })
+        })
+    }
+}
+
+/// A file's modification time, if it has one.
+fn modified(path: &Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+/// How much of a file [`Package::open`] reads first for the summary, and
+/// then for the name table, doubling it until the table fits.
+const OPEN_CHUNK: usize = 4096;
+
 impl PartialEq for Bytes {
     fn eq(&self, other: &Self) -> bool {
-        self.as_slice() == other.as_slice()
+        self.whole() == other.whole()
     }
 }
 
@@ -57,7 +121,7 @@ impl Eq for Bytes {}
 
 impl fmt::Debug for Bytes {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "<{} bytes>", self.as_slice().len())
+        write!(f, "<{} bytes>", self.whole().len())
     }
 }
 
@@ -83,6 +147,86 @@ impl Package {
             Package::parse(Bytes::Owned(std::fs::read(path)?))?
         };
         Ok(Package::named(package, path))
+    }
+
+    /// Reads a package file's summary and tables, and the rest of it (the
+    /// exports' data) only when [`export_data`](Package::export_data) is
+    /// first called, so that the objects of a large package can be looked
+    /// up without reading it all. A `.uz2` file is read whole, as
+    /// [`Package::read`] reads it, and so is a file whose summary or name
+    /// table doesn't fit where they are expected to.
+    ///
+    /// # Panics
+    ///
+    /// When the data is read, if the file's size or modification time has
+    /// changed since its tables were read, or it can't be read.
+    pub fn open(path: &Path) -> Result<Package> {
+        if crate::edit::is_uz2(path) {
+            return Package::read(path);
+        }
+        match Package::open_tables(path)? {
+            Some(package) => Ok(Package::named(package, path)),
+            None => Package::read(path),
+        }
+    }
+
+    /// The package of a file, from its summary and tables alone: `None` if
+    /// they aren't where they can be read from on their own.
+    fn open_tables(path: &Path) -> Result<Option<Package>> {
+        use std::io::{Read, Seek, SeekFrom};
+        let modified = modified(path);
+        let mut file = File::open(path)?;
+        let size = file.metadata()?.len();
+        let len = usize::try_from(size).expect("a package fits in memory");
+        let read_at = |file: &mut File, at: usize, count: usize| -> std::io::Result<Vec<u8>> {
+            let count = count.min(len.saturating_sub(at));
+            let mut bytes = vec![0; count];
+            file.seek(SeekFrom::Start(at as u64))?;
+            file.read_exact(&mut bytes)?;
+            Ok(bytes)
+        };
+        let head = read_at(&mut file, 0, OPEN_CHUNK)?;
+        let Ok(summary) = Summary::read(&head) else {
+            return Ok(None);
+        };
+        // The name table, as far as it goes.
+        let name_offset = summary.name_offset as usize;
+        if name_offset > len {
+            return Ok(None);
+        }
+        let mut chunk = OPEN_CHUNK;
+        let names = loop {
+            let names = read_at(&mut file, name_offset, chunk)?;
+            if tables::names_size(&names, &summary).is_some() {
+                break names;
+            }
+            if name_offset + chunk >= len {
+                return Ok(None);
+            }
+            chunk *= 2;
+        };
+        // The import and export tables, to the end of the file.
+        let tables_at = (summary.import_offset.min(summary.export_offset) as usize).min(len);
+        let rest = read_at(&mut file, tables_at, len)?;
+        // The file's size, with nothing but those parts in it.
+        let mut bytes = vec![0; len];
+        bytes[..head.len()].copy_from_slice(&head);
+        bytes[name_offset..][..names.len()].copy_from_slice(&names);
+        bytes[tables_at..].copy_from_slice(&rest);
+        let tables = tables::read(&bytes, &summary)?;
+        Ok(Some(Package {
+            name: String::new(),
+            summary,
+            size: len,
+            compressed_size: None,
+            tables,
+            bytes: Bytes::Lazy(Arc::new(LazyFile {
+                path: path.to_path_buf(),
+                size,
+                modified,
+                bytes: std::sync::OnceLock::new(),
+            })),
+        }))
     }
 
     /// Reads a package file by mapping it into memory, rather than copying
@@ -136,18 +280,110 @@ impl Package {
         })
     }
 
+    /// A package of `tables` whose exports' data is in `bytes` where the
+    /// export table says, without the summary or the tables being in them
+    /// (see [`PackageEditor::snapshot`](crate::PackageEditor::snapshot)).
+    pub(crate) fn from_parts(
+        name: String,
+        summary: Summary,
+        tables: Tables,
+        chunks: Arc<Vec<Chunk>>,
+        size: usize,
+    ) -> Package {
+        Package {
+            name,
+            summary,
+            size,
+            compressed_size: None,
+            tables,
+            bytes: Bytes::Chunks(chunks),
+        }
+    }
+
     fn parse(bytes: Bytes) -> Result<Package> {
-        let data = bytes.as_slice();
-        let summary = Summary::read(data)?;
-        let tables = tables::read(data, &summary)?;
+        let (summary, tables, size) = {
+            let whole = bytes.whole();
+            let summary = Summary::read(&whole)?;
+            let tables = tables::read(&whole, &summary)?;
+            (summary, tables, whole.len())
+        };
         Ok(Package {
             name: String::new(),
             summary,
-            size: data.len(),
+            size,
             compressed_size: None,
             tables,
             bytes,
         })
+    }
+
+    /// The package as the bytes of a file, laid out as `UObject::SavePackage`
+    /// does: the summary, the names, each export's data in export order, the
+    /// imports and then the exports (see `docs/PACKAGE_FORMAT.md`). The
+    /// summary's counts and offsets are worked out from the tables, and its
+    /// GUID, generations and flags are kept.
+    ///
+    /// Export data is copied as it is, and some of it has absolute file
+    /// offsets in it (`LazyArray`), so data may not move.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unwritable`] if an export's data would be at a different
+    /// offset than it is now, which means this package wasn't laid out
+    /// this way to begin with (or its tables changed), or if the summary
+    /// can't be written (see [`Summary::write`]).
+    pub fn to_bytes(&self) -> Result<Vec<u8>> {
+        let (version, licensee) = (self.summary.version(), self.summary.licensee_version());
+        // Before 68, the summary can't be written, and before 64, names
+        // aren't strings; the summary's error comes first.
+        let summary_size = self.summary.write()?.len();
+        let names = self.tables.write_names(version, licensee);
+        let imports = self.tables.write_imports(version, licensee);
+
+        let mut summary = self.summary.clone();
+        let mut at = summary_size + names.len();
+        let mut exports = self.tables.clone();
+        let mut data = Vec::new();
+        for (i, export) in exports.exports.iter_mut().enumerate() {
+            if export.serial_offset.is_none() {
+                continue;
+            }
+            if export.serial_offset != u32::try_from(at).ok() {
+                return Err(Error::Unwritable(format!(
+                    "export {}'s data would move from offset {} to {}, which breaks the absolute offsets inside it",
+                    ObjectRef::Export(i).raw(),
+                    export.serial_offset.expect("checked"),
+                    at
+                )));
+            }
+            data.push(self.export_data(i));
+            at += export.serial_size as usize;
+        }
+        let import_offset = at;
+        let export_offset = import_offset + imports.len();
+        let exports = exports.write_exports(version, licensee);
+
+        let offset = |value: usize| u32::try_from(value).expect("a package under 4 GiB");
+        summary.name_count = self.tables.names.len() as u32;
+        summary.name_offset = offset(summary_size);
+        summary.import_count = self.tables.imports.len() as u32;
+        summary.import_offset = offset(import_offset);
+        summary.export_count = self.tables.exports.len() as u32;
+        summary.export_offset = offset(export_offset);
+
+        let mut out = summary.write().expect("written above");
+        out.extend_from_slice(&names);
+        for data in data {
+            out.extend_from_slice(data);
+        }
+        out.extend_from_slice(&imports);
+        out.extend_from_slice(&exports);
+        Ok(out)
+    }
+
+    /// The tables, for [`PackageEditor`](crate::PackageEditor).
+    pub(crate) fn tables(&self) -> &Tables {
+        &self.tables
     }
 
     /// The name table.
@@ -176,9 +412,9 @@ impl Package {
     pub fn export_data(&self, export: usize) -> &[u8] {
         let export = &self.tables.exports[export];
         match export.serial_offset {
-            Some(offset) => {
-                &self.bytes.as_slice()[offset as usize..][..export.serial_size as usize]
-            }
+            Some(offset) => self
+                .bytes
+                .slice(offset as usize, export.serial_size as usize),
             None => &[],
         }
     }

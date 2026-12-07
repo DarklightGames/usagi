@@ -4,6 +4,7 @@
 //! `Core/Src/UnLinker.cpp`, and `operator<<(FArchive&, FNameEntry&)` in
 //! `Core/Src/UnName.cpp`.
 
+use crate::archive::{FString, Saver};
 use crate::reader::Reader;
 use crate::{Error, ObjectFlags, Result, Summary};
 
@@ -103,18 +104,7 @@ pub fn read(bytes: &[u8], summary: &Summary) -> Result<Tables> {
     let mut r = Reader::new(bytes);
 
     r.seek(summary.name_offset as usize);
-    let mut names = Vec::new();
-    for _ in 0..summary.name_count {
-        let name = if summary.version() >= STRING_NAMES_VERSION {
-            r.string("name table")?
-        } else {
-            r.c_string("name table")?
-        };
-        names.push(NameEntry {
-            name: name.chars().take(MAX_NAME_LEN).collect(),
-            flags: r.u32("name table")?,
-        });
-    }
+    let names = read_names(&mut r, summary)?;
     let name_count = names.len();
     let name = |r: &mut Reader, object: &dyn Fn() -> String, field: &str| {
         let index = r.index("import or export table")?;
@@ -197,11 +187,96 @@ pub fn read(bytes: &[u8], summary: &Summary) -> Result<Tables> {
     Ok(tables)
 }
 
+/// The name table, read from where `r` is.
+fn read_names(r: &mut Reader, summary: &Summary) -> Result<Vec<NameEntry>> {
+    let mut names = Vec::new();
+    for _ in 0..summary.name_count {
+        let name = if summary.version() >= STRING_NAMES_VERSION {
+            r.string("name table")?
+        } else {
+            r.c_string("name table")?
+        };
+        names.push(NameEntry {
+            name: name.chars().take(MAX_NAME_LEN).collect(),
+            flags: r.u32("name table")?,
+        });
+    }
+    Ok(names)
+}
+
+/// How many bytes the name table takes, if `bytes` (the file from the
+/// start of the table) holds all of it.
+pub(crate) fn names_size(bytes: &[u8], summary: &Summary) -> Option<usize> {
+    let mut r = Reader::new(bytes);
+    read_names(&mut r, summary).ok()?;
+    Some(r.pos())
+}
+
+/// A name as the engine writes it: Latin-1 if every character fits, UTF-16
+/// if not, with the terminating null counted. An empty name is a count of 0
+/// with nothing after it.
+fn name_string(name: &str) -> FString {
+    if name.is_empty() {
+        FString::Latin1(Vec::new())
+    } else if name.chars().all(|c| u32::from(c) <= 0xFF) {
+        let mut bytes: Vec<u8> = name.chars().map(|c| c as u8).collect();
+        bytes.push(0);
+        FString::Latin1(bytes)
+    } else {
+        let mut units: Vec<u16> = name.encode_utf16().collect();
+        units.push(0);
+        FString::Utf16(units)
+    }
+}
+
 impl Tables {
+    /// The name table as bytes, as `operator<<(FArchive&, FNameEntry&)`
+    /// writes it. Only for versions that have string names, which
+    /// [`Package::to_bytes`](crate::Package::to_bytes) makes sure of.
+    pub(crate) fn write_names(&self, version: u16, licensee_version: u16) -> Vec<u8> {
+        let mut ar = Saver::new(version, licensee_version);
+        for entry in &self.names {
+            ar.put(name_string(&entry.name));
+            ar.put_u32(entry.flags);
+        }
+        ar.into_bytes()
+    }
+
+    /// The import table as bytes (`operator<<(FArchive&, FObjectImport&)`).
+    pub(crate) fn write_imports(&self, version: u16, licensee_version: u16) -> Vec<u8> {
+        let mut ar = Saver::new(version, licensee_version);
+        for import in &self.imports {
+            ar.put_index(name_index(import.class_package));
+            ar.put_index(name_index(import.class_name));
+            ar.put_i32(import.outer.raw());
+            ar.put_index(name_index(import.object_name));
+        }
+        ar.into_bytes()
+    }
+
+    /// The export table as bytes (`operator<<(FArchive&, FObjectExport&)`),
+    /// with each export's `serial_size` and `serial_offset` as they are.
+    pub(crate) fn write_exports(&self, version: u16, licensee_version: u16) -> Vec<u8> {
+        let mut ar = Saver::new(version, licensee_version);
+        for export in &self.exports {
+            ar.put_index(export.class.raw());
+            ar.put_index(export.super_struct.raw());
+            ar.put_i32(export.outer.raw());
+            ar.put_index(name_index(export.object_name));
+            ar.put_u32(export.flags.0);
+            // Sizes and offsets were compact indices, so they fit.
+            ar.put_index(export.serial_size as i32);
+            if let Some(offset) = export.serial_offset {
+                ar.put_index(offset as i32);
+            }
+        }
+        ar.into_bytes()
+    }
+
     /// Checks that every object reference is in range, that imports are
     /// only inside imports (the engine asserts it), and that no object is
     /// inside itself.
-    fn check_references(&self) -> Result<()> {
+    pub(crate) fn check_references(&self) -> Result<()> {
         for (i, import) in self.imports.iter().enumerate() {
             let object = ObjectRef::Import(i);
             if let ObjectRef::Export(_) = import.outer {
@@ -277,6 +352,12 @@ fn describe(object: ObjectRef) -> String {
         ObjectRef::Import(_) => format!("import {}", object.raw()),
         _ => format!("export {}", object.raw()),
     }
+}
+
+/// A name's index as it's stored. Names were read as compact indices, so
+/// they fit.
+fn name_index(name: usize) -> i32 {
+    name as i32
 }
 
 fn invalid(message: String) -> Error {

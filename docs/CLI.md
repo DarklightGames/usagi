@@ -27,6 +27,8 @@ usagi pkg obj Textures/UI.utx "Texture'UI.HUD.*'" --property Format,LODSet
 | [`pkg defaults`](#usagi-pkg-defaults-path-classes) | Show classes' default properties, worked out through their superclasses. |
 | [`pkg dumpint`](#usagi-pkg-dumpint-paths) | Export packages' localization (`.int` files), as UCC's DumpInt does. |
 | [`pkg export`](#usagi-pkg-export-paths---output-dir) | Write objects' native data and properties to files. |
+| [`pkg new`](#usagi-pkg-new-path) | Make a new, empty package. |
+| [`pkg import-texture`](#usagi-pkg-import-texture-path-object-image) | Add a texture to a package from a TGA or DDS file. |
 | [`pkg diff`](#usagi-pkg-diff-rev-rev----path) | Compare two versions of a package, in git revisions or files. |
 | [`format`](#usagi-format-paths) | Format files in place, or check that they're formatted. |
 
@@ -174,6 +176,18 @@ Parses each file and reports syntax errors and recovered problems.
 | `--ast` | Print each file's syntax tree. |
 | `--statistics` | Print how many files had each outcome: `ok`, `recovered`, `strict_error`, `syntax_error`, `panic` or `io_error`. |
 | `--format`, `--include`, `--exclude` | As for `lint`. |
+
+**Operators.** `parse`, `lint` and `build`'s check group an expression by the
+precedences of the operators the game's compiled `Object` declares
+(`Core.Object`), as UCC does: it takes the precedence of the last overload
+it finds, in the class and then each superclass, so for an operator that
+`Object` declares it's `Object`'s whatever the class is (checked on every
+class in UT2004: none differs). The game is the one the configuration's
+directory (`build.root`, or the directory of the configuration file, or the
+current directory without one) is in, found as for `pkg`; outside a game, or if
+its `Object` can't be read, it's the stock table, which is UT2004's. `format` lays
+expressions out by the same table, so that its chains of operators are the
+parser's.
 
 ### `usagi graph [PATHS]...`
 
@@ -391,6 +405,7 @@ removed (step 3), even if it matches `locked`. Nothing is locked by default.
 | `--clean` | Rebuild every package and export localization. |
 | `--break-lock` | Build even if another build holds the build lock, rather than waiting for it. |
 | `--dumpint` | Export localization for the packages that changed. |
+| `--compiler <ucc\|usagi>` | What compiles the packages: `ucc` (the default; UCC under Wine) or `usagi`, usagi's own compiler. `usagi` is experimental: no Wine, but not every UnrealScript feature works yet. A package with an `#exec` other than `OBJ LOAD FILE=` (which is ignored, with a warning) fails to compile. The packages it writes aren't byte-for-byte UCC's (the order of their name, import and export tables can differ), though their contents are the same. It reports the same progress messages as UCC (`Parsing`, `Compiling`, `Importing Defaults for`), so the output and progress bars are the same. |
 | `--ucc-dumpint` | Export localization with UCC's DumpInt commandlet, one UCC for each package, rather than in-process. |
 | `--debug` | Compile debug packages, for UDebugger. |
 | `--ignore-dependencies` | Don't rebuild the packages after one that changed. |
@@ -1197,6 +1212,102 @@ them in a file format: `Exported 282 objects (183 in a file format) to out`. An 
 isn't written: the problem is reported on standard error, the other objects
 are written, and the command exits with code 1. Properties are read by their
 declarations, found as for `pkg obj`.
+
+### `usagi pkg new <PATH>`
+
+Makes a new package with nothing in it, to add objects to with `pkg
+import-texture`. The package is named after its file, as the engine names it
+(the part before the first `.`: `Textures/MyPkg.utx` is `MyPkg`), and a `.uz2`
+extension writes it compressed. It has the flag the engine gives every package
+it saves, `AllowDownload` (change flags with `pkg flags`), and a new GUID.
+
+```sh
+usagi pkg new Textures/MyPkg.utx
+usagi pkg new --game ~/games/RedOrchestra MyPkg.utx
+usagi pkg new MyPkg.utx --tag 0x9E2A83C2 --version 128 --licensee 29
+```
+
+The file's format has to be the game's, or the game won't read it: its tag
+(`0x9E2A83C1`, or `0x9E2A83C2` in Red Orchestra and Killing Floor), engine
+version and licensee version. By default they're those of the game's `Engine`
+package, found by the game's `Paths` as for `pkg obj`; the game is the one
+`PATH` is in, or `--game`. With `--tag`, `--version` or `--licensee`, what's
+given is used and the rest comes from `Engine`; with all three, no game is
+needed.
+
+| Flag | Meaning |
+|---|---|
+| `--game DIR` | The game's folder (with a `System/Default.ini`). Default: the game `PATH` is in. |
+| `--tag TAG` | The file tag, in decimal or as `0x` and hexadecimal. |
+| `--version N` | The engine version, 68 or later. |
+| `--licensee N` | The licensee version. |
+| `--force` | Replace the file if it's there. Without it, a file that's there is an error. |
+
+It prints what it made:
+
+```text
+Created Textures/MyPkg.utx (version 128/29)
+```
+
+Anything it can't do is reported on standard error, nothing is written, and
+the command exits with code 2: the file is there (without `--force`), no
+game's `Engine` package can be found and the format isn't given, the tag
+isn't one the engine reads, or the version is before 68.
+
+### `usagi pkg import-texture <PATH> <OBJECT> <IMAGE>`
+
+Adds a texture to the package `PATH` from an image file, and writes the
+package. The package is changed in place unless `-o` says otherwise (it's
+written to a file beside it first and moved over, so it's never left half
+written). Like UnrealEd's own import, the new package gets a new GUID.
+
+```sh
+usagi pkg import-texture Textures/MyPkg.utx Walls.Brick brick.tga
+usagi pkg import-texture Textures/MyPkg.utx Walls.Brick brick.dds --transparency masked
+usagi pkg import-texture MyPkg.utx Texture'MyPkg.Sky' sky.tga -o Out.utx
+```
+
+`OBJECT` is the texture's path in the package: `Walls.Brick` (the group
+`Walls`, made if the package doesn't have it, and the name `Brick`),
+`MyPkg.Walls.Brick` (its own package's name is dropped) or
+`Texture'MyPkg.Walls.Brick'`. A texture of that name already there is an
+error.
+
+`IMAGE` is a `.tga` or `.dds` file. The texture is made as follows:
+
+- A DDS of `DXT1`, `DXT3` or `DXT5` is used as it is: its blocks and
+  mipmaps are written to the texture unchanged, so nothing is compressed
+  twice. Cubemaps and volume textures are refused.
+- Any other image is `RGBA8`. If it has one mipmap, the rest of the chain
+  down to 1×1 is made as UnrealEd makes it (a 2×2 box filter), unless
+  `--no-mipmaps`. To get a compressed texture, give a DDS.
+- Both sides have to be a power of two. 8-bit greyscale TGAs (`L8`, which
+  the renderer can't use) are refused.
+- Its properties are those that differ from the class `Engine.Texture`'s
+  defaults, as the engine saves them: `Format`, `USize`, `VSize`, `UBits`,
+  `VBits`, `UClamp`, `VClamp`, `MipZero` (worked out as UnrealEd works it
+  out), and what the flags below set. The class is found by the game's
+  `Paths`, as for `pkg obj`.
+- The object has the flags of a texture others can use (`Public`,
+  `Standalone`, and the three `LoadFor` flags).
+
+| Flag | Meaning |
+|---|---|
+| `--transparency auto\|none\|alpha\|masked` | How the alpha is used. `none` sets neither property, `alpha` sets `bAlphaTexture`, `masked` sets `bMasked`. `auto` (the default) looks at the image's alpha: all opaque is `none`; only fully transparent and fully opaque pixels is `masked`; anything between is `alpha`. |
+| `--lod-set SET` | `LODSet`: a value of the game's own `ELODSet`, read from its `Engine` package, by name with or without its prefix (`Interface`, `LODSET_Interface`; any letter case) or by number. A value the enum doesn't have is an error that lists the ones it does. Default: the class's (`World`). |
+| `--no-mipmaps` | Don't make mipmaps for an `RGBA8` image that has only one. |
+| `-o FILE`, `--output FILE` | Write the package to `FILE` instead of over `PATH`. |
+
+It prints what it added:
+
+```text
+Texture'MyPkg.Walls.Brick' added to Textures/MyPkg.utx (256×256 RGBA8, 9 mipmaps)
+```
+
+Anything it can't do is reported on standard error, nothing is written, and
+the command exits with code 2: an image that can't be read or made a
+texture, an object that's there already, or a group's name that's a
+texture's.
 
 ### `usagi pkg diff [REV [REV]] [--] PATH`
 

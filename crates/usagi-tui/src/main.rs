@@ -1,0 +1,54 @@
+//! `usagi-tui`: a terminal UI for browsing an Unreal Engine 2 game's
+//! packages and classes, read through `usagi-runtime`.
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::Parser;
+use crossterm::event::{self, Event, KeyEventKind};
+use usagi_runtime::Game;
+use usagi_tui::{App, Data};
+
+/// Browse an Unreal Engine 2 game's packages and classes.
+#[derive(Parser)]
+#[command(version)]
+struct Args {
+    /// The game's folder, a mod's, or any folder inside one (the nearest
+    /// with a `System/Default.ini`). Defaults to the current folder.
+    path: Option<PathBuf>,
+}
+
+fn main() -> ExitCode {
+    let args = Args::parse();
+    let path = args.path.unwrap_or_else(|| PathBuf::from("."));
+    let Some(game) = Game::find(&path) else {
+        eprintln!(
+            "usagi-tui: {} isn't in a game: no folder above it has a System/Default.ini",
+            path.display()
+        );
+        return ExitCode::FAILURE;
+    };
+    let mut app = App::new(Data::new(game));
+    let mut terminal = ratatui::init();
+    let result = run(&mut terminal, &mut app);
+    ratatui::restore();
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("usagi-tui: {}", e);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(terminal: &mut ratatui::DefaultTerminal, app: &mut App) -> std::io::Result<()> {
+    while !app.quit {
+        terminal.draw(|frame| app.draw(frame))?;
+        if let Event::Key(key) = event::read()?
+            && key.kind == KeyEventKind::Press
+        {
+            app.key(key);
+        }
+    }
+    Ok(())
+}

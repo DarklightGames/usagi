@@ -16,6 +16,7 @@ use crate::ast::{
     StateStatement, StructDeclaration, StructVarDeclaration, SwitchCaseType, Type, VarDeclaration,
     VarName, VarSize,
 };
+use crate::operators::Precedences;
 use std::ops::Range;
 
 pub(super) fn print(
@@ -42,6 +43,7 @@ pub(super) fn print(
         },
         width: options.line_width,
         max_one_per_line_arguments: options.max_one_per_line_arguments,
+        precedences: &options.precedences,
         column: 0,
         line_level: 0,
         flat: false,
@@ -84,6 +86,8 @@ struct Printer<'a> {
     /// The most non-empty arguments a call may have to be laid out one per
     /// line (L2).
     max_one_per_line_arguments: usize,
+    /// How the parser grouped the expressions.
+    precedences: &'a Precedences,
     /// The column at the end of the last line.
     column: usize,
     /// The indentation level of the last line.
@@ -1446,13 +1450,13 @@ impl<'a> Printer<'a> {
         operands: &mut Vec<&'e AstNode<Expression>>,
         verbs: &mut Vec<(&'e DyadicVerb, String)>,
     ) {
-        let precedence = crate::parser::precedence(verb);
+        let precedence = self.precedences.of(verb);
         match &lhs.data {
             Expression::DyadicExpression {
                 lhs: inner_lhs,
                 verb: inner,
                 rhs: inner_rhs,
-            } if crate::parser::precedence(inner) == precedence => {
+            } if self.precedences.of(inner) == precedence => {
                 self.flatten_operators(inner_lhs, inner, inner_rhs, operands, verbs)
             }
             _ => operands.push(lhs),

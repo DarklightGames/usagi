@@ -6287,3 +6287,18 @@ defaultproperties
 "
     );
 }
+
+#[test]
+fn build_compiler_must_be_ucc_or_usagi() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = usagi(dir.path())
+        .args(["build", "--compiler", "gcc"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("ucc") && stderr.contains("usagi"),
+        "{stderr}"
+    );
+}

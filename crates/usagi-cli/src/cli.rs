@@ -131,6 +131,111 @@ pub enum PkgCommand {
     /// imports, and the objects added, removed or changed (their flags,
     /// sizes, properties and native data).
     Diff(PkgDiffArgs),
+    /// Add a texture to a package, from a TGA or DDS file, with its mipmaps
+    /// and the properties the engine's own importer sets.
+    ImportTexture(PkgImportTextureArgs),
+    /// Make a new, empty package, in the file format of the game it's in.
+    New(PkgNewArgs),
+}
+
+/// A number, in decimal or as `0x` and hexadecimal.
+fn parse_u32(text: &str) -> Result<u32, String> {
+    match text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+        Some(hex) => u32::from_str_radix(hex, 16),
+        None => text.parse(),
+    }
+    .map_err(|e| e.to_string())
+}
+
+#[derive(Debug, Args)]
+pub struct PkgNewArgs {
+    /// The new package's file, such as `Textures/MyPkg.utx`. The package is
+    /// named after its file (the part before the first `.`). A `.uz2`
+    /// extension writes it compressed.
+    #[arg(value_name = "PATH")]
+    pub path: PathBuf,
+
+    /// The game whose packages this is for: its folder, with a
+    /// `System/Default.ini`. Default: the game `PATH` is in.
+    ///
+    /// By default the package's file tag, version and licensee version are
+    /// those of the game's `Engine` package, found by the game's `Paths`, so
+    /// that the game reads the new package like its own. `--tag`,
+    /// `--version` and `--licensee` replace them (with all three, no game
+    /// is needed).
+    #[arg(long, value_name = "DIR")]
+    pub game: Option<PathBuf>,
+
+    /// The file tag, in decimal or as `0x` and hexadecimal: `0x9E2A83C1` for
+    /// most games', `0x9E2A83C2` for Red Orchestra's and Killing Floor's.
+    /// Default: the game's `Engine` package's.
+    #[arg(long, value_name = "TAG", value_parser = parse_u32)]
+    pub tag: Option<u32>,
+
+    /// The engine version, 68 or later (128 for Unreal Tournament 2004 and
+    /// Red Orchestra). Default: the game's `Engine` package's.
+    #[arg(long, value_name = "N")]
+    pub version: Option<u16>,
+
+    /// The licensee version (29 for Unreal Tournament 2004 and Red
+    /// Orchestra). Default: the game's `Engine` package's.
+    #[arg(long, value_name = "N")]
+    pub licensee: Option<u16>,
+
+    /// Replace the file if it's there.
+    #[arg(long)]
+    pub force: bool,
+}
+
+/// How a texture's alpha is used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum TransparencyArg {
+    /// From the image's alpha: opaque, a cutout (only fully transparent or
+    /// fully opaque pixels) or smooth.
+    Auto,
+    /// Opaque: neither `bAlphaTexture` nor `bMasked`.
+    None,
+    /// Smooth transparency: `bAlphaTexture`.
+    Alpha,
+    /// A cutout: `bMasked`.
+    Masked,
+}
+
+#[derive(Debug, Args)]
+pub struct PkgImportTextureArgs {
+    /// The package file to add the texture to. A `.uz2` file is decompressed
+    /// first, and written compressed again.
+    #[arg(value_name = "PATH")]
+    pub path: PathBuf,
+
+    /// The texture's name in the package: `Walls.Brick` (a group and a name;
+    /// groups are made if they aren't there), `MyPkg.Walls.Brick` or
+    /// `Texture'MyPkg.Walls.Brick'`.
+    #[arg(value_name = "OBJECT")]
+    pub object: String,
+
+    /// The image: a `.tga` or `.dds` file. A DDS's DXT blocks and mipmaps
+    /// are used as they are.
+    #[arg(value_name = "IMAGE")]
+    pub image: PathBuf,
+
+    /// How its alpha is used.
+    #[arg(long, value_enum, default_value = "auto")]
+    pub transparency: TransparencyArg,
+
+    /// Its `LODSet`: one of the values of the game's `ELODSet` (read from
+    /// its `Engine` package), by name with or without its prefix
+    /// (`Interface`, `LODSET_Interface`) or by number. Default: the class's.
+    #[arg(long, value_name = "SET")]
+    pub lod_set: Option<String>,
+
+    /// Don't make mipmaps for an uncompressed image that has only one.
+    #[arg(long)]
+    pub no_mipmaps: bool,
+
+    /// Write the package here instead of over `PATH`.
+    #[arg(short, long, value_name = "FILE")]
+    pub output: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -534,6 +639,11 @@ pub struct BuildArgs {
     #[arg(long)]
     pub ucc_dumpint: bool,
 
+    /// What compiles the packages: UCC (under Wine), or usagi's own
+    /// compiler, which is experimental.
+    #[arg(long, value_enum, default_value_t = Compiler::Ucc)]
+    pub compiler: Compiler,
+
     /// Compile debug packages, for UDebugger.
     #[arg(long)]
     pub debug: bool,
@@ -731,6 +841,17 @@ pub enum OutputFormat {
     Tsv,
     /// Nothing; only statistics and the exit code.
     Quiet,
+}
+
+/// What `usagi build` compiles packages with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
+pub enum Compiler {
+    /// `UCC.exe make`, run with Wine where needed.
+    #[default]
+    Ucc,
+    /// usagi's compiler (experimental): no Wine, but not every UnrealScript
+    /// feature is supported yet.
+    Usagi,
 }
 
 /// When `usagi build` shows live progress bars.

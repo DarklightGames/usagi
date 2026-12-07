@@ -583,6 +583,48 @@ fn arrays_of_structs_with_a_wrong_size() {
 }
 
 #[test]
+fn arrays_of_structs_whose_size_points_at_what_only_looks_like_a_tag() {
+    // UCC can write too small a size for an array of structs that hold
+    // structs (Darkest Hour's `RandomAttachmentGroups`), and what's where
+    // the size says may look like a tag. The size is trusted only if the
+    // rest of the list reads from there: here it doesn't (an int whose bytes
+    // are a name and a type with a 4-byte size that runs off the end), and
+    // it does from where the elements end.
+    let looks_like_a_tag = i32::from_le_bytes([n("Tag") as u8, 0x70 | INT, 0xFF, 0x7F]);
+    let field = prop("USize", INT, &ints(&[looks_like_a_tag]));
+    let element = [field.clone(), none()].concat();
+    let after = prop("USize", INT, &ints(&[64]));
+    let size = 1 + field.len() - 4;
+    let properties = struct_array(std::slice::from_ref(&element), Some(size), &after);
+    let Value::StructArray(elements) = &properties[0].value else {
+        panic!("an array of structs: {:?}", properties[0].value);
+    };
+    assert_eq!(elements[0][0].value, Value::Int(looks_like_a_tag));
+    assert_eq!(properties[1].value, Value::Int(64));
+    assert_eq!(properties.len(), 2);
+    // Two of them: reading on from the first reads the second by its
+    // elements.
+    let mut value = index(1);
+    value.extend(&element);
+    let mut data = Vec::new();
+    for name in ["Materials", "Pos"] {
+        data.extend(tag(name, ARRAY, None, size, 0));
+        data.extend(&value);
+    }
+    data.extend(&after);
+    data.extend(none());
+    let properties = read(&package(data));
+    assert!(matches!(properties[0].value, Value::StructArray(_)));
+    assert!(matches!(properties[1].value, Value::StructArray(_)));
+    assert_eq!(properties[2].value, Value::Int(64));
+    // Where the rest reads from both places, the size still wins.
+    let element = region_body();
+    let size = 1 + prop("Zone", OBJECT, &index(1)).len();
+    let properties = struct_array(std::slice::from_ref(&element), Some(size), &after);
+    assert!(!matches!(properties[0].value, Value::StructArray(_)));
+}
+
+#[test]
 fn arrays_that_arent_structs() {
     let element = region_body();
     // A `None` where the size says isn't trusted: it may be the end of the
@@ -602,8 +644,8 @@ fn arrays_that_arent_structs() {
 #[test]
 fn what_counts_as_a_tag_after_an_array() {
     // The size says the array is 3 bytes longer than its elements. They're
-    // structs only if a tag starts after them, and no property's tag 3 bytes
-    // later.
+    // structs only if a tag starts after them, and the rest of the list
+    // doesn't read from a property's tag 3 bytes later.
     let element = region_body();
     let tag_ = n("Tag") as u8;
     let plane = n("Plane") as u8;
@@ -612,10 +654,13 @@ fn what_counts_as_a_tag_after_an_array() {
         // `None` 3 bytes later doesn't count.
         (vec![0, 0, 0, 50], true),
         (vec![0, 0, 0, 0], true),
-        (vec![0, 0, 0, tag_, INT], false),
+        // A tag the rest of the list doesn't read from doesn't count; one
+        // it does does (a 1-byte int, then `None`).
+        (vec![0, 0, 0, tag_, INT], true),
+        (vec![0, 0, 0, tag_, INT, 5, 0], false),
         // Type 0.
         (vec![0, 0, 0, tag_, 0], true),
-        (vec![0, 0, 0, tag_, STRUCT, plane], false),
+        (vec![0, 0, 0, tag_, STRUCT, plane], true),
         (vec![0, 0, 0, tag_, STRUCT, 50], true),
         // Cut short.
         (vec![0, 0, 0, tag_], true),

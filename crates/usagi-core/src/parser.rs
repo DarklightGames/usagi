@@ -11,13 +11,14 @@ use std::rc::Rc;
 
 use crate::ast::*;
 use crate::lint::Lint;
+use crate::operators::Precedences;
 use crate::suppression::Suppressions;
 use crate::symbols::SymbolTable;
 use crate::visitor::{Visit, Visitor};
 pub use t3d::{ParseMode, ParseOptions};
 
 type Result<T> = std::result::Result<T, Error<Rule>>;
-type Node<'i> = pest_consume::Node<'i, Rule, ()>;
+type Node<'i> = pest_consume::Node<'i, Rule, Rc<Precedences>>;
 
 pub type ParserRule = Rule;
 
@@ -65,39 +66,6 @@ macro_rules! match_nodes_any {
     )
 }
 
-/// The precedence of a dyadic operator: an expression is split at its
-/// operator with the highest value, so higher values bind more loosely.
-// TODO: precedence relies on the TYPE also!
-// TODO: all of these should be read from Object.uc before proper parsing, so
-// that we don't need to have this table at all.
-pub(crate) fn precedence(verb: &DyadicVerb) -> u8 {
-    match verb {
-        DyadicVerb::Exponentiate => 12,
-        DyadicVerb::Multiply | DyadicVerb::Divide | DyadicVerb::Dot | DyadicVerb::Cross => 16,
-        DyadicVerb::Modulo => 18,
-        DyadicVerb::Add | DyadicVerb::Subtract => 20,
-        DyadicVerb::ShiftLeft | DyadicVerb::ShiftRight | DyadicVerb::DoubleShiftRight => 22,
-        DyadicVerb::CompareLessThan
-        | DyadicVerb::CompareGreaterThan
-        | DyadicVerb::CompareLessThanOrEqual
-        | DyadicVerb::CompareGreaterThanOrEqual
-        | DyadicVerb::CompareEqual
-        | DyadicVerb::CompareApproximatelyEqual
-        | DyadicVerb::ClockwiseFrom => 24,
-        DyadicVerb::CompareNotEqual => 26,
-        DyadicVerb::BitwiseAnd | DyadicVerb::BitwiseExclusiveOr | DyadicVerb::BitwiseOr => 28,
-        DyadicVerb::LogicalAnd | DyadicVerb::LogicalExclusiveOr => 30,
-        DyadicVerb::LogicalOr => 32,
-        DyadicVerb::MultiplyAssign | DyadicVerb::DivideAssign | DyadicVerb::AddAssign => 34,
-        DyadicVerb::Concatenate | DyadicVerb::ConcatenateSpace => 40,
-        DyadicVerb::ConcatenateAssign | DyadicVerb::ConcatenateSpaceAssign => 44,
-        // TODO: `-=` is 45 for strings but 34 for numbers, vectors and
-        // rotators (see Object.uc). Use the operand's type once it's known.
-        DyadicVerb::SubtractAssign => 45,
-        DyadicVerb::Assign => 46, // TODO: just a guess
-    }
-}
-
 /// The identifier spelled by `node`'s text.
 fn identifier_of(node: &Node) -> AstNode<Identifier> {
     AstNode {
@@ -143,8 +111,9 @@ fn parse_target(nodes: &[Node]) -> Result<Box<AstNode<Expression>>> {
                     span,
                     data: Expression::New {
                         arguments: Some(UnrealScriptParser::expression_list(first)?),
-                        type_: UnrealScriptParser::expression(Node::new(
+                        type_: UnrealScriptParser::expression(Node::new_with_user_data(
                             inner_iter.next().unwrap().clone().into_pair(),
+                            node.user_data().clone(),
                         ))?,
                     },
                 }))
@@ -153,8 +122,9 @@ fn parse_target(nodes: &[Node]) -> Result<Box<AstNode<Expression>>> {
                     span,
                     data: Expression::New {
                         arguments: None,
-                        type_: UnrealScriptParser::expression(Node::new(
+                        type_: UnrealScriptParser::expression(Node::new_with_user_data(
                             first.clone().into_pair(),
+                            node.user_data().clone(),
                         ))?,
                     },
                 }))
@@ -176,15 +146,16 @@ fn parse_target(nodes: &[Node]) -> Result<Box<AstNode<Expression>>> {
             span,
             data: Expression::Literal(AstNode {
                 span,
-                data: Literal::Numeric(UnrealScriptParser::numeric_literal(Node::new(
-                    node.clone().into_pair(),
-                ))?),
+                data: Literal::Numeric(UnrealScriptParser::numeric_literal(
+                    Node::new_with_user_data(node.clone().into_pair(), node.user_data().clone()),
+                )?),
             }),
         })),
         Rule::literal => Ok(Box::new(AstNode {
             span,
-            data: Expression::Literal(UnrealScriptParser::literal(Node::new(
+            data: Expression::Literal(UnrealScriptParser::literal(Node::new_with_user_data(
                 node.clone().into_pair(),
+                node.user_data().clone(),
             ))?),
         })),
         Rule::default_access => Ok(Box::new(AstNode {
@@ -266,6 +237,11 @@ fn negate_literal(operand: &mut AstNode<Expression>, span: AstSpan) {
 }
 
 fn parse_expression_from_nodes(nodes: &[Node]) -> Result<Box<AstNode<Expression>>> {
+    let precedences = nodes
+        .first()
+        .expect("an expression has a node")
+        .user_data()
+        .clone();
     let mut dyadic_verbs = Vec::new();
     for (index, node) in nodes.iter().enumerate() {
         if let Rule::dyadic_verb = node.as_rule() {
@@ -273,7 +249,7 @@ fn parse_expression_from_nodes(nodes: &[Node]) -> Result<Box<AstNode<Expression>
             // user-defined one; only the known ones can be parsed.
             let verb = DyadicVerb::from_str(node.as_str().to_lowercase().as_str())
                 .map_err(|_| node.error("Encountered unregistered dyadic verb"))?;
-            dyadic_verbs.push((precedence(&verb), index, verb));
+            dyadic_verbs.push((precedences.of(&verb), index, verb));
         }
     }
     // Split the expression at the operator with the highest precedence value,
@@ -1211,7 +1187,7 @@ impl UnrealScriptParser {
                 [statement_empty(_e)] => ProgramStatement::Empty,
                 [compiler_directive(c)] => ProgramStatement::CompilerDirective(c),
                 [const_declaration(c)] => ProgramStatement::ConstDeclaration(c),
-                [var_declaration(v)] => ProgramStatement::VarDeclaration(Rc::new(v)),
+                [var_declaration(v)] => ProgramStatement::VarDeclaration(std::sync::Arc::new(v)),
                 [enum_declaration(e)] => ProgramStatement::EnumDeclaration(e),
                 [struct_declaration(s)] => ProgramStatement::StructDeclaration(s),
                 [function_declaration(f)] => ProgramStatement::FunctionDeclaration(f),
@@ -1411,9 +1387,24 @@ pub fn parse_program_with(
     contents: &str,
     options: &ParseOptions,
 ) -> std::result::Result<ProgramResult, ParsingError> {
-    let root = UnrealScriptParser::parse(Rule::program, contents)?
-        .single()
-        .expect("a parse has exactly one root");
+    parse_program_with_precedences(contents, options, &Precedences::stock())
+}
+
+/// [`parse_program_with`], grouping expressions by the precedences of the
+/// operators the class can use, which a game or mod may declare differently
+/// from `Object` (see [`Precedences`]).
+pub fn parse_program_with_precedences(
+    contents: &str,
+    options: &ParseOptions,
+    precedences: &Precedences,
+) -> std::result::Result<ProgramResult, ParsingError> {
+    let root = UnrealScriptParser::parse_with_userdata(
+        Rule::program,
+        contents,
+        Rc::new(precedences.clone()),
+    )?
+    .single()
+    .expect("a parse has exactly one root");
     let program = UnrealScriptParser::program(root.clone())?;
     let lines = crate::source::LineIndex::new(contents);
     let with_lines = |mut errors: Vec<ProgramError>| {
@@ -1463,6 +1454,16 @@ pub fn parse_bytes(
     bytes: &[u8],
     options: &ParseOptions,
 ) -> std::result::Result<SourceResult, ParsingError> {
+    parse_bytes_with_precedences(bytes, options, &Precedences::stock())
+}
+
+/// [`parse_bytes`], grouping expressions by `precedences` (see
+/// [`parse_program_with_precedences`]).
+pub fn parse_bytes_with_precedences(
+    bytes: &[u8],
+    options: &ParseOptions,
+    precedences: &Precedences,
+) -> std::result::Result<SourceResult, ParsingError> {
     let source = crate::source::decode_source(bytes);
     let lines = crate::source::LineIndex::new(&source.text);
     let mut problems: Vec<ProgramError> = crate::source::encoding_problems(&source)
@@ -1480,7 +1481,7 @@ pub fn parse_bytes(
         })
         .collect();
     let strict = options.mode == ParseMode::Strict;
-    match parse_program_with(&source.text, options) {
+    match parse_program_with_precedences(&source.text, options, precedences) {
         Ok(_) if strict && !problems.is_empty() => Err(ParsingError::Strict(problems)),
         Ok(mut result) => {
             problems.append(&mut result.errors);
@@ -1556,9 +1557,13 @@ pub fn check_file_name(result: &mut ProgramResult, contents: &str, file_stem: &s
 pub fn parse_expression(
     contents: &str,
 ) -> std::result::Result<Box<AstNode<Expression>>, ParsingError> {
-    let root = UnrealScriptParser::parse(Rule::expression_input, contents)?
-        .single()
-        .expect("a parse has exactly one root");
+    let root = UnrealScriptParser::parse_with_userdata(
+        Rule::expression_input,
+        contents,
+        Rc::new(Precedences::stock()),
+    )?
+    .single()
+    .expect("a parse has exactly one root");
     let expression = root
         .into_children()
         .next()
@@ -1584,6 +1589,7 @@ pub fn parse_expression(
 pub fn parse_with_rule(
     rule: Rule,
     contents: &str,
-) -> std::result::Result<pest_consume::Nodes<'_, Rule, ()>, ParsingError> {
-    UnrealScriptParser::parse(rule, contents).map_err(|e| ParsingError::from(e))
+) -> std::result::Result<pest_consume::Nodes<'_, Rule, Rc<Precedences>>, ParsingError> {
+    UnrealScriptParser::parse_with_userdata(rule, contents, Rc::new(Precedences::stock()))
+        .map_err(|e| ParsingError::from(e))
 }

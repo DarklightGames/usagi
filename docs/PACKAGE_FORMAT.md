@@ -499,7 +499,9 @@ counts that property's value with a second counting archive whose
 the real index takes 3 bytes or more (an index of 8,192 or more), the
 property's real size is 3 or more, so its tag gets a size byte (bits 4-6 are
 5), which the struct's size didn't count. A struct's size is short by one
-byte for each such property in it. This happens in big maps, where export
+byte for each such property in it. It can be long, too: a size of 1, 2, 4,
+12 or 16 has no size byte, so a property whose real size is 4, counted as 3,
+gets a size byte in the count that it doesn't have in the file. This happens in big maps, where export
 and name indices are large: an actor's `Region`, whose `Zone` is an object.
 
 So a tagged struct must be read by its tags, as usagi does.
@@ -514,18 +516,26 @@ that an array of tagged structs is self-describing.
 The size of an array of tagged structs is wrong in the same way as a
 struct's (Materials of a static mesh in a big map, for example), and in some
 other ways too: Darkest Hour's class defaults have arrays of structs whose
-size is 2 bytes short, with no large indices involved. The loader doesn't
-look at it ([below](#reading-by-the-declarations)).
+size is 2 bytes short, with no large indices involved, and its
+`RandomAttachmentGroups` (structs holding structs holding arrays of structs)
+is 6 bytes long in `DH_OpelBlitzSupport`. The loader doesn't look at it
+([below](#reading-by-the-declarations)).
 
 Without the declarations, usagi takes an array's elements to be tagged
 structs if they read as such (each a non-empty list of properties of known
 types ending in `None`), and either end where the tag's size says, or a tag
-follows them and no property's tag is where the size says. A `None` where
-the size says doesn't count: in a short array, the size can end at the `None`
-that ends its last element. Otherwise it skips the array by its size. This is
-a guess, and it's wrong for some of Darkest Hour's arrays: an array of names
-whose bytes happen to read as structs, followed by properties. With the
-declarations, nothing is guessed.
+follows them. If a property's tag is also where the size says, the size
+wins if the rest of the list reads from there to its `None`, and so does it
+if the rest doesn't read from where the elements end; otherwise they win.
+Reading the rest is how an array whose size is wrong is told apart from
+elements that only happen to read as structs and swallow the properties
+after them. (While reading the rest, an array in it ends where its elements
+do, without reading on again.) A `None` where the size says doesn't count:
+in a short array, the size can end at the `None` that ends its last element.
+Otherwise it skips the array by its size. This is a guess, and it's wrong
+for some of Darkest Hour's arrays: an array of names whose bytes happen to
+read as structs, followed by properties. With the declarations, nothing is
+guessed.
 
 ### Reading by the declarations
 
@@ -565,6 +575,40 @@ its `SuperField`. For a property whose declaration can't be found, because a
 package or a superclass can't be read, it guesses as above. This reads every
 class's defaults in UT2004's, Red Orchestra's and Darkest Hour's `.u` files
 (15,147 classes) to their last byte.
+
+### Classes declared in C++
+
+Some classes are in no package: the engine declares them in C++ alone
+(`IMPLEMENT_CLASS` with no `.uc` file), and makes their properties'
+declarations in the class's `StaticConstructor` when it starts. A
+package's import of one (`Engine.StaticMesh`) resolves to no export.
+usagi keeps those it needs in a table (`NATIVE_CLASSES`, in
+`crates/usagi-pkg/src/native.rs`), transcribed from the engine's source:
+each class's superclass (from its `DECLARE_CLASS`), its properties and
+structs, the defaults its `StaticConstructor` sets, and its hidden
+categories. A class a package exports is used before the table's.
+
+The constructor declares each property with `CPP_PROPERTY` and no category;
+`UStruct::AddCppProperty` adds each to the front of the class's
+`Children`, so the engine goes through them in the reverse of the order
+they're declared in, which is the order a struct's members are in binary.
+
+| Class | Extends | Properties |
+|---|---|---|
+| `Engine.StaticMesh` (`UStaticMesh::StaticConstructor`, `Engine/Src/UnStaticMesh.cpp`) | `Engine.Primitive` | `UseSimpleLineCollision`, `UseSimpleBoxCollision` (default true), `UseSimpleKarmaCollision` (default true), `UseVertexColor` (bools, `CPF_Edit`), and `Materials` (`CPF_Edit`, `CPF_EditConstArray`), an array of `StaticMeshMaterial`: `Material` (a `Material`) and `EnableCollision` (a bool). It hides `Object`. |
+| `Engine.Primitive` (`Engine/Inc/UnPrim.h`) | `Core.Object` | none |
+| `Engine.Mesh` (`Engine/Inc/UnMesh.h`), `Engine.LodMesh` (`UnLodMesh.h`), `Engine.SkeletalMesh` (`UnSkeletalMesh.h`) | `Engine.Primitive`, `Engine.Mesh`, `Engine.LodMesh` | none |
+| `Engine.Font` (`Engine/Inc/UnTex.h`) | `Core.Object` | none |
+| `Engine.Viewport` (`Engine/Inc/UnCamera.h`) | `Engine.Player`, which a package exports | none |
+| `Engine.LevelBase`, `Engine.Level`, `Engine.Client`, `Engine.RenderResource`, `Engine.VertexStreamBase`, `Engine.VertexBuffer`, `Engine.TerrainSector`, `Engine.FluidSurfacePrimitive`, `Engine.Model`, `Engine.ConvexVolume`, `Engine.StaticMeshInstance`, `Engine.MeshInstance`, `Engine.TerrainPrimitive`, `Engine.IndexBuffer`, `Engine.PendingLevel`, `Engine.AudioSubsystem`, `Engine.RenderDevice` (`UnLevel.h`, `UnCamera.h`, `UnRenderResource.h`, `UnTerrain.h`, `UnFluidSurface.h`) | the chain of each, ending at `Core.Object`, `Engine.Primitive` or `Core.Subsystem` | none |
+| `Core.Field`, `Core.Enum` (`Core/Inc/UnClass.h`), `Core.Property` (`Core/Inc/UnType.h`) | `Core.Object`, `Core.Field`, `Core.Field` | none |
+
+In UT2004's source, `UStaticMesh` is the only class saved in packages
+that's declared this way and has properties; the others with a
+`StaticConstructor` that declares some are subsystems, drivers, clients
+and factories, whose settings are in `.ini` files. Every one of Red
+Orchestra's 19,642 static meshes' tags and Killing Floor's 4,963 are read
+by these declarations, with none skipped.
 
 ### A class's defaults
 
@@ -644,6 +688,22 @@ An array is a compact index count, then the items.
 | `RepOffset` | `u16` | Only if replicated (`FUNC_Net`, `0x40`). |
 
 A struct (`Core.Struct`) is `UStruct` alone.
+
+A function's children are its properties: its parameters first, in the order
+they're passed (`CPF_Parm`, `0x80`), then its return value (`CPF_ReturnParm`,
+`0x400`, named `ReturnValue`) and its locals (no `CPF_Parm`). A state's children are its
+functions, and a class's are its properties, functions, states, enums,
+structs and constants. `Packages::own_functions`, `find_functions` and
+`find_state_functions` read them as `FunctionDecl`s, through superclasses.
+
+An operator's export is named by its **signature**, which UCC builds
+(`CompileDeclaration`, `Editor/Src/UnScrCom.cpp`): its symbol spelled out
+with `CppTags` (`==` is `EqualEqual`), `_`, `Pre` for a prefix operator, then
+each parameter's type (`EqualEqual_IntInt`, `Subtract_PreFloat`). Its
+symbol is the `FriendlyName` of its `UStruct`, and it's what a call finds the
+function by, so overloads are the functions of one symbol, and
+`OperPrecedence` is the operator's precedence (`operator(24)`). `skip`
+parameters (`CPF_SkipParm`, `0x200`) are short-circuited (`&&`, `||`).
 
 ### Bytecode
 
@@ -791,6 +851,53 @@ first mipmap bottom to top, the bytes as they are, since TGA is BGRA too.
 header's alpha bits set to 8, where UnrealEd's are 0, so that readers keep
 the alpha.
 
+#### What the engine requires of a texture
+
+For making a texture rather than reading one (`Texture::problems`, with a
+`TextureSpec` of what its tagged properties say). From `UTexture::Init`,
+`UTexture::PostLoad` (`Engine/Src/UnTex.cpp`), `FStaticTexture::GetTextureData`
+and the renderer's upload (`FD3D9Texture::Cache` in
+`D3D9Drv/Src/D3D9Resource.cpp`), and what UnrealEd's texture factory makes
+(`UTextureFactory::FactoryCreateBinary`, `Editor/Src/UnEdFact.cpp`):
+
+- **Properties.** `Format`, `USize`, `VSize`, `UBits`, `VBits`, `UClamp` and
+  `VClamp` are saved when they differ from the defaults (P8, and 0 for the
+  rest): a texture with none of them is 0 by 0. `UBits` and `VBits` are the
+  base-2 logarithms of the sizes. Both sizes are powers of two (`Init`
+  checks). `PostLoad` clamps `UClamp` and `VClamp` to `0..=Size`, so the
+  factory sets them to the sizes.
+- **Palette.** Only `TEXF_P8` has one; `PostLoad` drops it from the others, and
+  makes a grey one for a P8 texture with none.
+- **Formats.** The renderer uploads P8, RGBA8, DXT1, DXT3, DXT5 and G16
+  (P8 and G16 are converted to RGBA8). `GetBytesPerPixel` has no size for
+  `NODATA` and `RRRGGGBBB`, and the upload has no Direct3D format for RGBA7,
+  RGB16, RGB8 and L8 (which has a size, and nothing makes it). The factory makes RGBA8 (from 24- and 32-bit images), P8, G16
+  and DXT1, DXT3 and DXT5 (from DDS).
+- **Mipmaps.** Mipmap `i` is `max(USize >> i, 1)` by `max(VSize >> i, 1)` with
+  `UBits` and `VBits` to match. The factory makes the whole chain of a DDS
+  as it comes (`dwMipMapCount`), and a single one for an image. The renderer
+  uploads `min(count, log2(min(USize, VSize)) + 1)` of them, so a short chain
+  is drawn as far as it goes (Darkest Hour's textures include chains that end
+  at 4×4 or 32×32), and a longer one is cut off. A mipmap's data is
+  `width × height × bytes per pixel` bytes (1 for P8 and L8, 2 for G16, 4 for
+  RGBA8), or for DXT, a whole 4×4 block for a side under 4: `max(width, 4) ×
+  max(height, 4)` pixels, at 4 bits (DXT1) or 8 (DXT3 and DXT5) each. The
+  engine tolerates a mipmap after the first with no data, as noted above.
+- **The export.** Class `Engine.Texture` (an import of class `Core.Class`
+  named `Texture`, in an import of the package `Engine`). In Darkest Hour's
+  `.utx` files, 4,581 of 5,048 textures have the flags `RF_Public |
+  RF_Standalone | RF_LoadForClient | RF_LoadForServer | RF_LoadForEdit`
+  (`0x000F0004`) and 467 have `RF_LoadFor*` alone (`0x00070000`: textures only
+  their own package refers to); all of the maps' 5,445 have `0x000F0004`. The
+  outer is a group (an export of class `Core.Package`) for all but 61 of the
+  `.utx` textures and 661 of the maps'. Other packages refer to an object by an
+  import, which finds it by path, so a texture that's to be used from another
+  package needs `RF_Public`.
+
+Checked on all 10,627 textures of class `Engine.Texture` in Red Orchestra
+with Darkest Hour's packages: none has a problem (`tests/corpus.rs`,
+`textures_meet_the_engines_requirements`).
+
 ### Sounds (`Engine.Sound`)
 
 `USound::Serialize` (`Engine/Src/UnAudio.cpp`) writes, after the tagged
@@ -814,6 +921,280 @@ and from it, its `Sounds`, an array of object references (`SoundGroup` in
 count (256 in every palette in UT2004's textures), then 4 bytes each, in the
 order **R, G, B, A** (`FColor`'s `operator<<`). Before version 66, the alpha
 isn't stored right: the engine sets it to 255 when loading.
+
+### Brushes' polygons (`Engine.Polys`)
+
+A brush's polygons, as the editor built it: `UPolys::Serialize`
+(`Engine/Inc/UnObj.h`) writes the number of polygons and `DbMax` (the same
+number) as plain `INT`s, not compact indices, then each `FPoly`
+(`operator<<` in `Engine/Src/UnModel.cpp`):
+
+| Field | Type | Notes |
+|---|---|---|
+| `NumVertices` | compact index | At most 16 (`FPoly::MAX_VERTICES`): `Vertex` is an array of 16, which the engine would write past. A negative count reads no vertices. |
+| `Base` | vector | The texture's origin. |
+| `Normal` | vector | |
+| `TextureU`, `TextureV` | vector | The texture's axes. |
+| `Vertex` | vector × `NumVertices` | |
+| `PolyFlags` | `DWORD` | `PF_` flags (`EPolyFlags`, `Engine/Inc/UnObj.h`). |
+| `Actor` | object | The brush it came from (`ABrush`), or `None`. |
+| `Material` | object | |
+| `ItemName` | name | |
+| `iLink` | compact index | The BSP surface, or the first identical polygon of its brush. |
+| `iBrushPoly` | compact index | The polygon of the editor's brush it came from. |
+| `PanU`, `PanV` | `SWORD` × 2 | Before version 78. Loading moves `Base` back along each texture axis by the panning over the axis's length squared. |
+| `LightMapScale` | float | From version 106; older ones get 32. |
+
+A vector (`FVector`) is three floats, X, Y and Z. Every one of the 396,937
+`Polys` of Red Orchestra's packages and the 43,243 of Killing Floor's reads
+this way to the end of its data.
+
+### Skeletal meshes (`Engine.SkeletalMesh`)
+
+After the tagged properties come, in turn, `UPrimitive`'s, `UMesh`'s (none),
+`ULodMesh`'s and `USkeletalMesh`'s data (`Serialize` in
+`Engine/Src/UnPrim.cpp`, `UnMesh.cpp`, `UnLodMesh.cpp` and
+`UnSkeletalMesh.cpp`; the types in `Engine/Inc/UnLodMesh.h` and
+`UnSkeletalMesh.h`). `TArray`s are a compact index count, then the items;
+`UBOOL`s are 4 bytes.
+
+| Part | Fields |
+|---|---|
+| `UPrimitive` | `BoundingBox` (`FBox`: min and max vectors, then `IsValid`, a byte); `BoundingSphere` (`FSphere`: a vector, and from version 62 a radius float). |
+| `ULodMesh` | `InternalVersion` (`INT`), `ModelVerts` (`INT`), `Verts` (`TArray<DWORD>`, packed vertices), `Materials` (objects), `Scale`, `Origin` (vectors), `RotOrigin` (`FRotator`: pitch, yaw, roll `INT`s), `FaceLevel` (`WORD`s), `Faces` (`FMeshFace`: three wedge `WORD`s and a material `WORD`), `CollapseWedgeThus` (`WORD`s), `Wedges` (`FMeshWedge`: a vertex `WORD` and U, V floats), `MeshMaterials` (`FMeshMaterial`: `PolyFlags` and an index), `MeshScaleMax`, `LODHysteresis`, `LODStrength` (floats), `LODMinVerts` (`INT`), `LODMorph`, `LODZDisplace` (floats); from internal version 3, `bImpostorPresent` and `ImpostorProps` (material, location, rotation, scale, an `FColor`, three `INT` modes); from 4, `SkinTesselationFactor`. Before internal version 2 there's legacy data (`FMeshTri`s and more), which usagi doesn't read. |
+| `USkeletalMesh` | `Points` (vectors), `RefSkeleton` (`FMeshBone`: name, flags, `VJointPos`, `NumChildren`, `ParentIndex`), `DefaultAnim` (object), `SkeletalDepth` (`INT`), `MultiBlends` (`VWeightIndex`: `WORD`s and an `INT`), `Weights` (`VBoneInfluence`: two `WORD`s), `TagAliases`, `TagNames` (names, pairwise: an alias and the bone it's on), `TagCoords` (`FCoords`: four vectors); then `LODModels` (`FStaticLODModel`, below), `DefaultRefMesh` (object), and the lazy arrays `RawVerts` (vectors), `RawWedges`, `RawFaces` (`VTriangle`: three `WORD`s, two bytes, a `DWORD`), `RawInfluences` (`FVertInfluence`: a float and two `WORD`s), `RawCollapseWedges`, `RawFaceLevel` (`WORD`s); from version 120 `AuthenticationKey` (`DWORD`); from 122 `KPhysicsProps` (object), `BoneCollisionSpheres` and `BoneCollisionBoxes` (a bone name, an offset, a radius float or radii vector, then from 124 `bBlockKarma` and from 125 `bBlockNonZeroExtent` and `bBlockZeroExtent`), `BoneCollisionBoxModels` (objects); from 127 `CollisionStaticMesh` (object). |
+
+A `VJointPos` is an `FQuat` (X, Y, Z, W floats), a position vector,
+`Length`, then **`XSize`, `XSize`, `ZSize`**: the engine writes `XSize`
+twice and never `YSize`, and reads the second into `XSize`.
+
+An `FStaticLODModel` is `SkinningStream` (`DWORD`s), `SmoothVerts`
+(`FSkinPoint`: a vector and a packed normal `DWORD`), `SmoothStreamWedges`
+(`INT`), `SmoothSections` and `RigidSections` (`FSkelMeshSection`: nine
+`WORD`s, `MaterialIndex`, `FirstIndex`, `MinIndex`, `MaxIndex`,
+`TotalVerts`, `MaxInfluences`, `ShaderIndex`, `FirstFace`, `TotalFaces`;
+`TotalWedges` isn't stored), `SmoothIndexBuffer` and `RigidIndexBuffer`
+(`FRawIndexBuffer`: `WORD`s and an `INT` revision), `RigidVertexStream`
+(`FSkinVertexStream`: an `INT` revision, two `UBOOL`s, then
+`FAnimMeshVertex`es of a position, a normal and U, V), the lazy arrays
+`Influences`, `Wedges`, `Faces` and `Points`, then `DisplayFactor`,
+`LODHysteresis` (floats), `DupVertCount`, `MaxInfluences` (`INT`s),
+`bUniqueSubset` and `bUseSmoothing`.
+
+A lazy array (`TLazyArray`, `Core/Inc/UnTemplate.h`) of anything is as a
+sound's data is: from version 62, `SeekPos` (an `INT`, the absolute file
+offset of its end), then the array, after which the engine carries on
+from `SeekPos`.
+
+Every one of Red Orchestra's 1,739 and Killing Floor's 398 skeletal meshes
+reads this way to the end of its data; all are internal version 4.
+
+### Animations (`Engine.MeshAnimation`)
+
+`UMeshAnimation::Serialize` writes `InternalVersion` (`INT`), `RefBones`
+(`FNamedBone`: name, flags, `ParentIndex`), `Moves` and `AnimSeqs`, each a
+`TArray`:
+
+- A move (`MotionChunk`) is `RootSpeed3D` (vector), `TrackTime` (float),
+  `StartBone` (`INT`), `Flags` (`DWORD`), `BoneIndices` (`INT`s),
+  `AnimTracks`, then `RootTrack`; a track (`AnalogTrack`) is `Flags`, then
+  arrays of `KeyQuat` (`FQuat`s), `KeyPos` (vectors) and `KeyTime` (floats).
+- A sequence (`FMeshAnimSeq`, `Engine/Src/UnMesh.cpp`) starts, from version
+  115, with `Bookmark` (float); then `Name`, `Groups` (names),
+  `StartFrame`, `NumFrames` (`INT`s), `Notifys`, and `Rate` (float, frames
+  a second).
+- A notify (`FMeshAnimNotify`) is `Time` (float, from 0 to 1 through the
+  sequence), `Function` (name), and from version 112 `NotifyObject`.
+
+All of Red Orchestra's 798 and Killing Floor's 188 read to the end of their
+data.
+
+### Models (`Engine.Model`)
+
+A brush's or a level's BSP. After the tagged properties, `UPrimitive`'s
+bounds (see skeletal meshes), then `UModel::Serialize`
+(`Engine/Src/UnModel.cpp`; the types in `Engine/Inc/UnObj.h` and
+`UnModel.h`). usagi reads models from version 110; before it, the light
+maps and render data are in older forms, which it doesn't read. Compact
+indices are marked *index*; `QWORD`s are 8 bytes.
+
+| Field | Type |
+|---|---|
+| `Vectors`, `Points` | vectors |
+| `Nodes` | `FBspNode`: `Plane` (`FPlane`: a vector and W), `ZoneMask` (`QWORD`), `NodeFlags` (byte), `iVertPool`, `iSurf`, `iChild[3]`, `iCollisionBound`, `iRenderBound` (*index*), `ExclusiveSphereBound` (sphere), before version 123 an `InclusiveSphereBound` (sphere), `iZone[2]`, `NumVertices` (bytes), `iLeaf[2]`, `iSection`, `iFirstVertex`, `iLightMap` (`INT`s) |
+| `Surfs` | `FBspSurf`: `Material` (object), `PolyFlags` (`DWORD`), `pBase`, `vNormal`, `vTextureU`, `vTextureV`, `iBrushPoly` (*index*), `Actor` (object), `Plane`, `LightMapScale` (float) |
+| `Verts` | `FVert`: `pVertex`, `iSide` (*index*) |
+| `NumSharedSides`, `NumZones` | `INT`s; `NumZones` at most 64 (`Zones` is an array of 64, which the engine would write past) |
+| `Zones` | `NumZones` of `FZoneProperties`: `ZoneActor` (object), `Connectivity`, `Visibility` (`QWORD`s), `LastRenderTime` (float) |
+| `Polys` | object |
+| `Bounds` | `FBox`es |
+| `LeafHulls` | `INT`s |
+| `Leaves` | `FLeaf`: `iZone`, `iPermeating`, `iVolumetric` (*index*), `VisibleZones` (`QWORD`) |
+| `Lights` | objects |
+| `RootOutside`, `Linked` | `UBOOL`s |
+| `Sections` | `FBspSection`: `Vertices` (`FBspVertexStream`: `FBspVertex`es of a position, U, V, U2, V2 and a normal, then an `INT` revision), `Material` (object), `NumNodes` (`INT`), `PolyFlags` (`DWORD`), `iLightMapTexture` (`INT`) |
+| `LightMaps` | `FLightMap`: `iTexture`, `iSurf`, `iZone`, `OffsetX`, `OffsetY`, `SizeX`, `SizeY` (*index*), `WorldToLightMap` (`FMatrix`: 16 floats), `LightMapBase`, `LightMapX`, `LightMapY` (vectors), `Bitmaps` (`FLightBitmap`: `LightActor` (object), `Bits` (bytes), `SizeX`, `SizeY`, `Stride`, `MinX`, `MinY`, `MaxX`, `MaxY` (`INT`s)), `Level` (object), `Revision` (`INT`) |
+| `LightMapTextures` | `FLightMapTexture`: `Level` (object), `LightMaps` (`INT`s), `CacheId` (`QWORD`), `Revision` (`INT`), from version 116 `StaticTexture` (two lazy byte arrays, the mipmaps, then `Format` (byte), `Width`, `Height`, `Revision` (`INT`s)) |
+
+All 396,951 models in Red Orchestra's folder (with Darkest Hour's maps)
+and 43,245 in Killing Floor's read to the end of their data.
+
+### Karma properties (`Engine.KMeshProps`)
+
+A mesh's Karma mass properties and collision shapes (`UKMeshProps` in
+`Engine/Inc/KTypes.h`): the inertia tensor's upper half (six floats; it's
+symmetric: `[0 1 2; 1 3 4; 2 4 5]`), `COMOffset` (vector), then
+`FKAggregateGeom`'s arrays. Each shape starts with its transform, an
+`FMatrix` (16 floats, by rows; the last row is where it puts its origin):
+
+| Shape | Then |
+|---|---|
+| `FKSphereElem` | `Radius` |
+| `FKBoxElem` | `X`, `Y`, `Z`: its length (not radius) along each axis |
+| `FKCylinderElem` | `Radius`, `Height` (the whole height) |
+| `FKConvexElem` | `VertexData` (vectors); its planes aren't stored |
+
+From version 113 the arrays are spheres, boxes, cylinders and convex
+hulls. Before it there are no convex hulls, and the spheres are stored
+twice: spheres, boxes, spheres, cylinders; the engine keeps the second.
+
+All 6,418 in Red Orchestra's folder and 2,341 in Killing Floor's read to
+the end of their data; nearly all their shapes are convex hulls.
+
+### Static meshes (`Engine.StaticMesh`)
+
+`UStaticMesh::Serialize` (`Engine/Src/UnStaticMesh.cpp`; the types in
+`Engine/Inc/UnStaticMesh.h` and `UnkDOP.h`). usagi reads static meshes from
+version 126; before it, their collision and vertices are in older forms.
+After the tagged properties (a static mesh's are declared in C++, by
+`UStaticMesh::StaticConstructor`, so no package declares them: its
+`Materials`, an array of structs of `Material` and `EnableCollision`, are
+read by their tags alone) and `UPrimitive`'s bounds:
+
+| Field | Type |
+|---|---|
+| `Sections` | `FStaticMeshSection`: `IsStrip` (`UBOOL`), then `FirstIndex`, `MinVertexIndex`, `MaxVertexIndex`, `NumTriangles`, `NumPrimitives` (`WORD`s); an empty one's vertex indices are `INDEX_NONE`, as a `WORD` |
+| `BoundingBox` | `FBox` |
+| `VertexStream` | `FStaticMeshVertex`es (a position and a normal), then an `INT` revision |
+| `ColorStream`, `AlphaStream` | `FColor`s, then an `INT` revision |
+| `UVStreams` | `FStaticMeshUVStream`s: U, V floats, then `CoordinateIndex` and `Revision` (`INT`s) |
+| `IndexBuffer`, `WireframeIndexBuffer` | `FRawIndexBuffer`s |
+| `CollisionModel` | object |
+| `kDOPTree` | `Nodes` (`FkDOPNode`: three minimum and three maximum floats, `bIsLeaf` (`UBOOL`), then two `WORD`s: a leaf's triangle count and start, or another's children), `Triangles` (`FkDOPCollisionTriangle`: three vertex `WORD`s and a material `WORD`) |
+| `RawTriangles` | a lazy array of `FStaticMeshTriangle`: three vertices, `NumUVs` (`INT`, at most 8, as `UVs` is `[3][8]`), for each UV channel each vertex's U, V; three `FColor`s, `MaterialIndex` (`INT`), `SmoothingMask` (`DWORD`) |
+| `InternalVersion` | `INT` |
+| by licensee | licensee version `0x16`: a float, `SmoothingThreshold`; later ones: `MaxSmoothingAngles`, floats; earlier ones: nothing |
+| `KPhysicsProps` | object (from version 100) |
+| `AuthenticationKey` | `DWORD` (from version 120) |
+
+UT2004, Red Orchestra and Killing Floor are licensee 29.
+
+A placed static mesh's lighting, `UStaticMeshInstance` (from version 112),
+is its baked vertex colours (`FRawColorStream`) and `Lights`
+(`FStaticMeshLightInfo`: the light, `VisibilityBits` (bytes, a bit for each
+vertex it reaches) and `Applied` (`UBOOL`)).
+
+A convex volume, `UConvexVolume`, is `UPrimitive`'s bounds, `Faces`
+(`FConvexVolumeFace`: an `FPlane` and its vertices), `Edges`
+(`FConvexVolumeEdge`: two face and two vertex `INT`s) and a `BoundingBox`.
+
+A vertex-animated mesh, `UVertMesh`, is `ULodMesh`'s data (see skeletal
+meshes), then `VertexStream` (`FAnimMeshVertex`es and an `INT` revision),
+`AnimVerts` (packed `DWORD`s), `FrameKeys` (floats), `AnimSeqs` (see
+animations), `AnimNormals` (packed `DWORD`s), `FrameVerts` and `AnimFrames`
+(`INT`s), `BoundingBoxes` and `BoundingSpheres`.
+
+All of Red Orchestra's 19,618 static meshes, 2,516,481 instances and 2,225
+convex volumes, and Killing Floor's 4,971, 115,076 and 200 and its 3
+vertex-animated meshes, read to the end of their data.
+
+### Terrain sectors (`Engine.TerrainSector`)
+
+`UTerrainSector::Serialize` (`Engine/Src/UnTerrain.cpp`; `UnTerrain.h`).
+After the tagged properties:
+
+| Field | Type |
+|---|---|
+| bounds | before version 94, when a sector was a primitive: an `FBox` and an `FSphere`, skipped |
+| `Info` | object (the `TerrainInfo`) |
+| `QuadsX`, `QuadsY`, `OffsetX`, `OffsetY` | `INT`s |
+| `BoundingBox` | from version 117, an `FBox`; before, its 8 corners (`FVector`s), which the engine makes a box around |
+| `LightInfos` | `FTerrainSectorLightInfo`: the light, then `VisibilityBitmap` (bytes) |
+| a vertex stream | before version 89: an object, skipped |
+| a colour stream | before version 117: an `FRawColorStream`, skipped |
+
+The rest (its index buffer, projectors and render passes) is serialized
+only when neither loading nor saving. All of Red Orchestra's 371,941
+sectors and Killing Floor's 3,492 read to the end of their data.
+
+### Terrain infos (`Engine.TerrainInfo`)
+
+`ATerrainInfo::Serialize` (`Engine/Src/UnTerrain.cpp`; `UnTerrain.h`). After
+the tagged properties, from version 83 (older ones have an old heightmap and
+decoration layers, which aren't read):
+
+| Field | Type |
+|---|---|
+| `Sectors` | array of objects (`TerrainSector`s) |
+| `Vertices` | array of `FVector`: the grid, `HeightmapX` by `HeightmapY` |
+| `SectorsX`, `SectorsY` | `INT`s |
+| `FaceNormals` | array of two `FVector`s (`FTerrainNormalPair`) |
+| `ToWorld`, `ToHeightmap` | `FCoords` |
+| `HeightmapX`, `HeightmapY` | `INT`s |
+| `QuadVisibilityBitmap` | versions 86 and 87 only: array of `DWORD`s |
+| `VertexColors` | from version 117: array of `FColor` |
+
+It's a plain array each time, with no lazy arrays: 10 MB for a large map's
+grid, but nothing in it depends on where it is. The rest (selected vertices,
+decoration layer data, render passes) is serialized only when neither loading
+nor saving.
+
+### Levels (`Engine.Level`)
+
+`ULevelBase::Serialize` and `ULevel::Serialize` (`Engine/Src/UnLevel.cpp`).
+After the tagged properties, from version 98 (older levels start with old reach
+specs, which aren't read):
+
+| Field | Type |
+|---|---|
+| `Actors` | `ArrayNum` and `ArrayMax` (`INT`s, not compact indices), then `ArrayNum` objects, with no length of their own |
+| `URL` | `FURL`, in the order `Protocol`, `Host`, `Map`, `Portal` (strings), `Op` (array of strings), `Port`, `Valid` (`INT`s) |
+| `Model` | object |
+| `ApproxTime` | `FLOAT` |
+| `FirstDeleted` | object |
+| `TextBlocks` | 16 objects |
+| `TravelInfo` | array of `Key`, `Value` strings (`TMap<FString,FString>`'s pairs) |
+
+The level's actors are exports of the package and refer to the level, so a map
+is a package whose tables and level are written together.
+
+### Fonts (`Engine.Font`)
+
+`UFont::Serialize` (`Engine/Src/UnFont.cpp`). After the tagged properties,
+from licensee version 29 (earlier fonts have pages, which the engine converts
+when it reads them, so what it saves isn't what it read; they aren't read):
+
+| Field | Type |
+|---|---|
+| `Characters` | array of `StartU`, `StartV`, `USize`, `VSize` (`INT`s), `TextureIndex` (byte) |
+| `Textures` | array of objects (the glyphs' textures) |
+| `Kerning` | `INT` |
+| `CharRemap` | from version 69: array of pairs of `TCHAR`s (`u16` each: this is a Unicode build) |
+| `IsRemapped` | from version 69: `INT` |
+
+### Procedural sounds (`Engine.ProceduralSound`)
+
+`UProceduralSound::Serialize` (`Engine/Src/UnAudio.cpp`) skips `USound`'s
+data. After the tagged properties: `Likelihood` (`FLOAT`), `BaseSound`
+(object), then `PitchModification`, `VolumeModification`, `PitchVariance` and
+`VolumeVariance` (`FLOAT`s).
+
+### Subclasses
+
+A class that adds no `Serialize` of its own is written as the nearest
+superclass that has a type: `Engine.Cubemap` has none, so it's a texture.
+`Packages::resave` follows the class's superclasses to find it; with
+`Package::resave` alone, only the class itself is known.
 
 ## Compressed packages (`.uz2`)
 
@@ -844,3 +1225,165 @@ Checks worth making, since the engine makes them: name indices in range,
 object references in range, import outers that are imports, export outers
 that are exports, top-level imports of class `Core.Package`, and export data
 within the file.
+
+`Package::read` reads the whole file into memory. `Package::open` reads only
+steps 1 to 4, which is all that looking up a package's objects needs: the
+summary's first block, the name table (reading a bigger block until the names
+end), and the file from the import or export table, whichever is first, to the
+end. The exports' data is read, as the whole file, the first time it's needed.
+`Packages` opens packages this way, since a build looks up classes in many
+packages but reads the data of few. If the file's size or modification time
+has changed by then, reading the data panics, as the tables already read may
+no longer be the file's. A `.uz2` file, or one whose names aren't between their
+offset and the end of the file, is read whole, as `read` does.
+
+## Writing a package
+
+`Package::to_bytes` writes a package as `UObject::SavePackage` lays it out
+(see [File layout](#file-layout)): the summary, the names, each export's data
+in export order, the imports and the exports. `Summary::write` writes the
+summary alone.
+
+- The summary's counts and offsets are worked out from the tables. Its tag
+  (`0x9E2A83C1` or Tripwire's `0x9E2A83C2`), version, flags, GUID and
+  generations are kept as they are.
+- Names are written as the engine writes them: Latin-1 when every character
+  fits in a byte, UTF-16 when not, and an empty name as a count of 0. A file
+  may store a name differently (an empty name as just its terminator, or text
+  that fits in Latin-1 as UTF-16); it reads the same, but is written back in
+  the engine's form, so the bytes differ.
+- Compact indices are written in their shortest form, as the engine does.
+- Export data is copied as it is. Because [it holds absolute file
+  offsets](#absolute-offsets-inside-export-data), `to_bytes` refuses (with
+  `Error::Unwritable`) when an export's data would land at a different offset
+  than it has, rather than writing a package the engine can't read. Moving
+  data needs it to be read and written again by its type (below).
+- Summaries before version 68 (a heritage table in place of the GUID and
+  generations) aren't written.
+
+Checked on Red Orchestra with Darkest Hour's 701 packages (`.u`, `.utx`,
+`.ukx`, `.uax`, `.usx` and `.rom`, up to 440 MB): every one is written back
+byte for byte. `crates/usagi-pkg/tests/corpus.rs` does the check (ignored by
+default: set `USAGI_PKG_CORPUS` to a folder of packages, and
+`USAGI_PKG_CORPUS_SAMPLE=1` for only the largest of each extension). It
+writes nothing to disk.
+
+### Writing tagged properties
+
+`write_properties` (`src/tagged.rs`) writes a list of properties as
+`UObject::SerializeTaggedProperties` does, the inverse of `Package::properties`:
+name, info byte (type in bits 0-3; size class in bits 4-6: 1, 2, 4, 12 or 16
+bytes, or 1, 2 or 4 size bytes for the others; bit 7 for an array index, or a
+`bool`'s value), struct name for structs, size, array index, value, and a
+closing `None`. Names come from a `Names` trait (a `&Package` looks them up and
+refuses names it doesn't have; an editable package will add them). Sizes use the
+smallest form the engine picks. A value that doesn't fit its type, or a struct
+with no name, is `Error::Unwritable`.
+
+The engine's size for a struct or an array of structs counts the value with
+`FArchiveCountSize`, whose nested archives write objects and names as one byte
+(`MapObject`/`MapName` return 0 there): the writer counts them the same way, so
+a rewritten tag is the size the engine would write, though nothing reads it.
+
+Checked on the 701 packages' 3,552,019 exports, read by their declarations: 3,547,347
+are written back byte for byte. The other 4,672 read back as the same
+properties but differ in bytes, because the name table lists `None` twice and
+the export used the second: the first is written (and takes one byte where the
+second takes two, so sizes of enclosing arrays change too).
+`tests/corpus.rs` checks it (`tagged_properties_are_written_as_they_were_read`).
+
+### Writing an export's data again
+
+`Package::resave(export, file_offset)` is how data moves: it reads an export's
+data with the type of its class and writes it as it would be at `file_offset`,
+so the absolute offsets in it come out right without anything keeping track of
+where they are. It never copies data it can't read with a type:
+
+| Export | Written as |
+|---|---|
+| No data | Nothing. |
+| A state frame (`RF_HasStack`) | By `StateFrame`, first. |
+| A class | Its native data by `Class`, then its default properties, copied. |
+| `Engine.Texture`, `Palette`, `Sound`, `ProceduralSound`, `SoundGroup`, `Font`, `Level`, `TerrainInfo`, `Polys`, `Model`, `StaticMesh`, `StaticMeshInstance`, `ConvexVolume`, `VertMesh`, `SkeletalMesh`, `MeshAnimation`, `KMeshProps`, `TerrainSector`, `Core.TextBuffer`, `Enum`, `Const`, `Struct`, `State`, `Function` and the property classes | Tagged properties, copied (they hold no absolute offsets), then native data by its type, which must reach the end of the data. |
+| Any other class | Tagged properties, copied, which must reach the end of the data. |
+
+Anything else is `Error::Unwritable`: data after the tagged properties that no
+type reads (a class we have no type for), or after what the type read (a
+subclass with more than its superclass has).
+
+Checked on the same 701 packages (`USAGI_PKG_CORPUS`, the test
+`exports_are_written_through_their_types`, which fails on anything but a
+byte-for-byte match). All 3,552,019 exports with data are written back as
+they were, each at its own offset, through its type, with no gaps:
+
+- Tagged properties must be found where they end by reading them by their
+  declarations (`Packages::resave`). The guess `Package::resave` makes (see
+  [Arrays](#arrays)) is wrong for 14 objects in Darkest Hour: 9 classes and 4
+  `DHObstacleInfo`s with arrays of structs, and a `MaterialSequence`.
+- `Engine.Level` (204 maps), `Engine.TerrainInfo` (279), `Engine.Font` (91),
+  `Engine.Cubemap` (20, a texture) and `Engine.ProceduralSound` (1) were the
+  other gaps.
+
+Versions this doesn't read (the engine converts or skips older formats):
+levels before 98, terrains before 83, fonts before licensee version 29.
+
+### Changing a package
+
+`PackageEditor` (`src/editor.rs`) adds names, imports and exports to a package
+and writes it again. Nothing already in a package is changed or removed, so
+every index (names, `ObjectRef`s) stays what it is and what refers to it
+stays right: a name in a tagged property is still the same name.
+
+Adding anything moves the data after it, so `PackageEditor::to_bytes` lays the
+package out as [Writing a package](#writing-a-package) does, and for each
+export in order writes its data at the offset it gets: an original export
+through `Packages::resave`, a new one by the function that was given for it,
+which is told that offset. Every export is written through its type, so what
+has no type is refused (`Error::Unwritable`, naming the export), and nothing
+is copied.
+
+The summary's last generation gets the new name and export counts, as
+`SavePackage` does (`Core/Src/UnObj.cpp`: `Generations.Last()`), and the GUID
+is a new one, as the engine saves a package with (`appCreateGuid`, a random
+version 4 GUID: `Guid::generate`), which is what tells a game that the package
+has changed. `PackageEditor::create` starts a package with nothing in it, for a file tag,
+version and licensee version given: it has the flag the engine gives every
+package it saves, `AllowDownload` (`UObject::SavePackage`, `Core/Src/UnObj.cpp`),
+and a new GUID. `PackageEditor::keep_guid` keeps the original's, and
+`PackageEditor::summary` can set any. A name that's added has the
+flags `RF_Public` and the three `RF_LoadFor*`. `PackageEditor::group` adds
+groups (exports of class `Core.Package`, flags `0x00070004`, whose data is
+only the `None` ending their tagged properties, as the corpus's are) and
+`PackageEditor` is a `Names`, so tagged properties can be written with names
+the package gains as they go. A package needs its name set
+(`Package::name`, which a package read from a file has): `Packages` keeps what
+it works out about classes by it.
+
+`PackageEditor::snapshot` gives the package as it is so far, for looking things
+up in while it's being made (the compiler adds it to its `Packages` after each
+class): its tables, and its exports' data written as `to_bytes` would write it,
+though not where the file would have it. The snapshot's data isn't a file: each
+export's data is made for the offset it has in the snapshot, and the summary
+and tables aren't in it. So that a snapshot costs what changed rather than the
+whole package, the editor keeps each export's data from the last one. An export
+added with `add_versioned` has a version function, and its data is made again
+only when the version changes. Any other export's data is made again each time,
+and kept where it was if the bytes are the same; if they aren't, it goes after the rest.
+Snapshots share the data they have in common: each new one adds one chunk to the
+last one's. When more than half the bytes are old data, plus 1 MiB, or there are
+more than 256 chunks, the kept data is copied into one chunk again.
+Reordering the tables starts the snapshots over.
+
+`PackageEditor::set_super_struct` sets the struct a new export extends in the
+export table (`SuperField`: a class's superclass, a function's overridden
+function), which `add` leaves as none; the struct's own data has it as well
+(`UField::SuperField`), written by its type.
+
+`PackageEditor::save` writes the file, compressed if its extension is `.uz2`:
+to a file beside it first (`<path>.usagi-tmp`), then moved over `path`, so a
+failure leaves `path` as it was.
+
+Checked on all 701 packages: each with a name added reads back with the same
+names, imports, and exports (classes, outers, names and flags) and writing
+that again gives the same bytes. `tests/corpus.rs`
+(`packages_are_edited_and_written`) does it.
