@@ -27,8 +27,9 @@ What it gives:
   References (Shift+F12)** works within the file. While the file doesn't
   parse, they use the last version that did.
 - **Highlighting.** All of it comes from the server: keywords, comments,
-  strings and numbers as soon as it starts, and names (properties,
-  functions, parameters, locals, ...) once the file has parsed.
+  strings, numbers and types (`int`, `Actor`, `class<Weapon>`) as soon as
+  it starts, and names (properties, functions, parameters, locals, ...)
+  once the file has parsed.
 
 Files are read as Latin-1 (`files.encoding: iso88591`), as UCC reads them,
 unless they start with a UTF-16 byte order mark.

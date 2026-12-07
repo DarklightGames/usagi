@@ -240,6 +240,17 @@ runs against, so it should say which packages it checked.
    - **Highlighting** comes from `semanticTokens/full` alone: the extension
      has no TextMate grammar (`semantic.rs`). Keywords, comments, strings,
      numbers, directives and the compiler's own types come from the lexer.
+   - **Types' names** are found by where they are, from the lexer alone, so
+     they're coloured in broken code too. All of them are `type`, the
+     compiler's own with `defaultLibrary`:
+     - a name followed by another name (a type and what it declares:
+       `var Actor A`, `local Pawn P`, `function Actor F(Pawn Other)`);
+     - a name after `extends`, `expands` or `within`, or in `class<...>` or
+       `array<...>`;
+     - the class before an object literal (`Texture'...'`).
+
+     Past `defaultproperties`, nothing is declared, so none of these apply,
+     and neither do the compiler's types (`Name=G` is a property).
    - **Names** come from the last tree's symbol table: properties,
      functions, parameters, locals, constants, enums and their values,
      structs, states and labels. Names declared in other classes are
@@ -251,9 +262,8 @@ runs against, so it should say which packages it checked.
        while you type, since the editor asks for tokens before the parse.
    - **After each parse** the server asks the editor to fetch the tokens
      again (`workspace/semanticTokens/refresh`), if the editor can.
-   - **Not yet:** tokens for a range, deltas, and class names other than an
-     object's (`extends Actor`, a variable's type), which need the classes
-     of the project or the game.
+   - **Not yet:** tokens for a range, deltas, and types named where no
+     declaration is (casts such as `Pawn(Other)`, which read as calls).
 3. **Object literal completion (built)**, as [designed above](#object-reference-completion).
    - **Where.** `completion.rs` finds the object reference the cursor is in
      with the lexer alone: an `ObjectPath` token, after its opening quote and

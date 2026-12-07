@@ -440,7 +440,11 @@ fn highlights_documents_and_asks_for_more_once_parsed() {
     let types: Vec<u32> = (highlight(&mut client, &foo).unwrap().data.iter())
         .map(|t| t.token_type)
         .collect();
-    assert!(types.contains(&10) && types.contains(&11), "{types:?}");
+    use crate::semantic::Kind;
+    assert!(
+        types.contains(&(Kind::Function as u32)) && types.contains(&(Kind::Property as u32)),
+        "{types:?}"
+    );
     // A document that isn't open has none.
     let other = uri(&dir.path().join("Bar.uc"));
     assert_eq!(highlight(&mut client, &other), None);

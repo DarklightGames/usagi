@@ -32,7 +32,6 @@ pub enum Kind {
     Number,
     Macro,
     Type,
-    Class,
     Struct,
     Enum,
     EnumMember,
@@ -44,14 +43,13 @@ pub enum Kind {
     Namespace,
 }
 
-const TYPES: [SemanticTokenType; 16] = [
+const TYPES: [SemanticTokenType; 15] = [
     SemanticTokenType::KEYWORD,
     SemanticTokenType::COMMENT,
     SemanticTokenType::STRING,
     SemanticTokenType::NUMBER,
     SemanticTokenType::MACRO,
     SemanticTokenType::TYPE,
-    SemanticTokenType::CLASS,
     SemanticTokenType::STRUCT,
     SemanticTokenType::ENUM,
     SemanticTokenType::ENUM_MEMBER,
@@ -172,10 +170,15 @@ pub fn tokens(document: &Document, names: Option<&Names>) -> Vec<SemanticToken> 
     let text = &document.text;
     let current = names.is_some_and(|n| n.version == document.version);
     let lexed = lex(text);
+    // Where the default properties start: past it, nothing is declared.
+    let defaults = (lexed.iter())
+        .position(|t| text[t.span.clone()].eq_ignore_ascii_case("defaultproperties"))
+        .unwrap_or(lexed.len());
     let mut encoded = Vec::new();
     let (mut line, mut column) = (0, 0);
     for (i, token) in lexed.iter().enumerate() {
-        let Some((kind, modifiers)) = classify(text, &lexed, i, names, current) else {
+        let Some((kind, modifiers)) = classify(text, &lexed, i, names, current, i < defaults)
+        else {
             continue;
         };
         let mut start = token.span.start;
@@ -207,12 +210,51 @@ pub fn tokens(document: &Document, names: Option<&Names>) -> Vec<SemanticToken> 
     encoded
 }
 
+/// The index of the next token after `i` that isn't whitespace or a
+/// comment, the other way if `back`.
+fn significant(tokens: &[Token], i: usize, back: bool) -> Option<usize> {
+    let skip = |&j: &usize| {
+        !matches!(
+            tokens[j].kind,
+            TokenKind::Whitespace | TokenKind::LineComment | TokenKind::BlockComment
+        )
+    };
+    if back {
+        (0..i).rev().find(skip)
+    } else {
+        (i + 1..tokens.len()).find(skip)
+    }
+}
+
+/// Whether the identifier at `i` names a type, by where it is: before the
+/// name it declares (`var Actor A`, `local Pawn P`, `function Actor F(Pawn
+/// Other)`), after `extends`, `expands` or `within`, or in `class<...>` or
+/// `array<...>`. Two names in a row are a type and what it declares, in
+/// every declaration UnrealScript has.
+fn is_type_position(text: &str, tokens: &[Token], i: usize) -> bool {
+    let word = |j: usize| &text[tokens[j].span.clone()];
+    let one_of = |j: usize, words: &[&str]| words.iter().any(|w| w.eq_ignore_ascii_case(word(j)));
+    if significant(tokens, i, false).is_some_and(|j| tokens[j].kind == TokenKind::Identifier) {
+        return true;
+    }
+    match significant(tokens, i, true) {
+        Some(j) if tokens[j].kind == TokenKind::Keyword => {
+            one_of(j, &["extends", "expands", "within"])
+        }
+        Some(j) if word(j) == "<" => {
+            significant(tokens, j, true).is_some_and(|k| one_of(k, &["class", "array"]))
+        }
+        _ => false,
+    }
+}
+
 fn classify(
     text: &str,
     tokens: &[Token],
     i: usize,
     names: Option<&Names>,
     current: bool,
+    declarations: bool,
 ) -> Option<Class> {
     let token = &tokens[i];
     let word = &text[token.span.clone()];
@@ -228,13 +270,15 @@ fn classify(
             } else if tokens
                 .get(i + 1)
                 .is_some_and(|next| next.kind == TokenKind::ObjectPath)
+                || (declarations && is_type_position(text, tokens, i))
             {
-                // `Texture'...'`: the object's class.
-                (Kind::Class, 0)
+                // `Texture'...'` (the object's class), or a type's name.
+                let built_in = BUILT_IN_TYPES.iter().any(|t| t.eq_ignore_ascii_case(word));
+                (Kind::Type, if built_in { DEFAULT_LIBRARY } else { 0 })
             } else if let Some(class) = names.and_then(|n| n.class(current, token.span.start, word))
             {
                 class
-            } else if BUILT_IN_TYPES.iter().any(|t| t.eq_ignore_ascii_case(word)) {
+            } else if declarations && BUILT_IN_TYPES.iter().any(|t| t.eq_ignore_ascii_case(word)) {
                 (Kind::Type, DEFAULT_LIBRARY)
             } else {
                 return None;
@@ -282,14 +326,13 @@ mod tests {
             .collect()
     }
 
-    const KINDS: [Kind; 16] = [
+    const KINDS: [Kind; 15] = [
         Kind::Keyword,
         Kind::Comment,
         Kind::String,
         Kind::Number,
         Kind::Macro,
         Kind::Type,
-        Kind::Class,
         Kind::Struct,
         Kind::Enum,
         Kind::EnumMember,
@@ -316,6 +359,7 @@ mod tests {
         let expected = [
             (0, 0, "class", Kind::Keyword, 0),
             (0, 10, "extends", Kind::Keyword, 0),
+            (0, 18, "Actor", Kind::Type, 0),
             (0, 25, "// é", Kind::Comment, 0),
             (1, 0, "#exec X", Kind::Macro, 0),
             (2, 0, "var", Kind::Keyword, 0),
@@ -324,7 +368,7 @@ mod tests {
             (3, 0, " b */", Kind::Comment, 0),
             (3, 6, "var", Kind::Keyword, 0),
             (3, 10, "string", Kind::Type, DEFAULT_LIBRARY),
-            (4, 4, "Texture", Kind::Class, 0),
+            (4, 4, "Texture", Kind::Type, 0),
             (4, 11, "'P.T'", Kind::String, 0),
             (4, 22, "'N'", Kind::String, 0),
             (4, 31, "1.5", Kind::Number, 0),
@@ -433,5 +477,46 @@ mod tests {
                 ("'Begin'", Kind::String),
             ]
         );
+    }
+
+    #[test]
+    fn type_names_by_where_they_are() {
+        let text = "Pawn
+class Foo extends Actor within Controller;
+var() config Pawn P, Q;
+var class<Weapon> W;
+var array< /* x */ Gun> Guns;
+function Actor F(Pawn Other, int N)
+{
+    local Inventory I;
+    Spawn(class'Gun');
+    N = int(string(N));
+}
+defaultproperties
+{
+    Begin Object Class=Gun Name=G
+    End Object
+}
+";
+        let types: Vec<_> = decoded(text, None, 1)
+            .into_iter()
+            .filter(|(_, _, _, k, _)| *k == Kind::Type)
+            .map(|(_, _, s, _, m)| (s, m))
+            .collect();
+        let expected = [
+            ("Actor", 0),
+            ("Controller", 0),
+            ("Pawn", 0),
+            ("Weapon", 0),
+            ("Gun", 0),
+            ("Actor", 0),
+            ("Pawn", 0),
+            ("int", DEFAULT_LIBRARY),
+            ("Inventory", 0),
+            ("int", DEFAULT_LIBRARY),
+            ("string", DEFAULT_LIBRARY),
+        ];
+        let expected: Vec<_> = expected.iter().map(|(s, m)| (s.to_string(), *m)).collect();
+        assert_eq!(types, expected);
     }
 }
