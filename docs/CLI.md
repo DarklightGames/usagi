@@ -518,6 +518,12 @@ extension in `editors/vscode` starts it for VS Code.
 - **Fixes and formatting.** Each problem with a fix offers it as a quick fix.
   `source.fixAll.usagi` applies every safe fix in the file. Formatting a
   document formats it as `usagi format` would.
+- **Completion of objects' paths.** In an object reference
+  (`Texture'Pkg.Group.Name'`), it offers the packages on the game's paths,
+  then the groups and objects under the path typed so far, of the
+  reference's class or a class that extends it. The game is found from the
+  file's folder, as `usagi build` finds it. Its packages are read again when
+  they change.
 - **Highlighting.** It gives each file's tokens (`semanticTokens/full`),
   with names coloured by what the file declares them as.
 

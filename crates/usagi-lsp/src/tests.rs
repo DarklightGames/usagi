@@ -446,3 +446,137 @@ fn highlights_documents_and_asks_for_more_once_parsed() {
     assert_eq!(highlight(&mut client, &other), None);
     client.shutdown();
 }
+
+#[test]
+fn completes_objects_paths_from_the_games_packages() {
+    use lsp_types::request::Completion;
+    use lsp_types::{
+        CompletionItemKind, CompletionList, CompletionParams, CompletionTextEdit,
+        TextDocumentPositionParams,
+    };
+
+    let game = crate::library::tests::game();
+    let foo = uri(&game.path().join("Classes").join("Foo.uc"));
+    let elsewhere = tempfile::tempdir().unwrap();
+    let bar = uri(&elsewhere.path().join("Bar.uc"));
+    let untitled: Uri = "untitled:Untitled-1".parse().unwrap();
+    let mut client = Client::start(None);
+    let complete =
+        |client: &mut Client, uri: &Uri, line: u32, character: u32| -> Option<CompletionList> {
+            let params = CompletionParams {
+                text_document_position: TextDocumentPositionParams::new(
+                    TextDocumentIdentifier::new(uri.clone()),
+                    Position::new(line, character),
+                ),
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+                context: None,
+            };
+            serde_json::from_value(client.request(Completion::METHOD, params).unwrap()).unwrap()
+        };
+    let text = "X = Texture'MyTex.Wa';\nY = 1.5;\n";
+    for uri in [&foo, &bar, &untitled] {
+        client.open(uri, text);
+    }
+
+    let list = complete(&mut client, &foo, 0, 20).unwrap();
+    assert!(!list.is_incomplete);
+    let labels: Vec<_> = list
+        .items
+        .iter()
+        .map(|i| (i.label.as_str(), i.kind))
+        .collect();
+    // What's typed (`Wa`) leaves the group, and not `Sky`.
+    assert_eq!(labels, vec![("Walls", Some(CompletionItemKind::FOLDER))]);
+    let walls = &list.items[0];
+    assert_eq!(walls.commit_characters, Some(vec![".".to_string()]));
+    let Some(CompletionTextEdit::Edit(edit)) = &walls.text_edit else {
+        panic!("{walls:?}");
+    };
+    // The segment being typed, all of it.
+    assert_eq!(edit.range, range((0, 18), (0, 20)));
+    assert_eq!(edit.new_text, "Walls");
+    // Classes, for `class'...'`.
+    client.change(&foo, 2, range((0, 4), (0, 18)), "class'Engine.");
+    let list = complete(&mut client, &foo, 0, 17).unwrap();
+    assert_eq!(list.items[0].kind, Some(CompletionItemKind::CLASS));
+
+    // Nowhere near an object's path.
+    assert_eq!(complete(&mut client, &foo, 1, 6), None);
+    // Outside a game, or not a file: why there's nothing, changing nothing.
+    for uri in [&bar, &untitled] {
+        let list = complete(&mut client, uri, 0, 20).unwrap();
+        let [item] = list.items.as_slice() else {
+            panic!("{list:?}")
+        };
+        assert!(item.label.contains("game"), "{}", item.label);
+        let Some(CompletionTextEdit::Edit(edit)) = &item.text_edit else {
+            panic!("{item:?}");
+        };
+        assert_eq!(edit.new_text, "Wa");
+    }
+    // A document that isn't open.
+    let other = uri(&elsewhere.path().join("Other.uc"));
+    assert_eq!(complete(&mut client, &other, 0, 0), None);
+    client.shutdown();
+}
+
+#[test]
+fn completion_starts_over_when_reading_a_package_fails() {
+    use lsp_types::request::Completion;
+    use lsp_types::{
+        CompletionItemKind, CompletionList, CompletionParams, TextDocumentPositionParams,
+    };
+
+    let game = crate::library::tests::game();
+    let foo = uri(&game.path().join("Classes").join("Foo.uc"));
+    let mut client = Client::start(None);
+    let complete = |client: &mut Client, text: &str, version: i32| -> CompletionList {
+        let end = text.len() as u32;
+        client.change(&foo, version, range((0, 0), (0, 99)), text);
+        let params = CompletionParams {
+            text_document_position: TextDocumentPositionParams::new(
+                TextDocumentIdentifier::new(foo.clone()),
+                Position::new(0, end),
+            ),
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+            context: None,
+        };
+        serde_json::from_value(client.request(Completion::METHOD, params).unwrap()).unwrap()
+    };
+    client.open(&foo, "");
+    let kinds = |list: &CompletionList| list.items.iter().map(|i| i.kind).collect::<Vec<_>>();
+    let list = complete(&mut client, "X = Texture'", 2);
+    assert_eq!(kinds(&list), vec![Some(CompletionItemKind::MODULE); 3]);
+    // `Engine`'s tables are read, but not its classes yet.
+    let list = complete(&mut client, "X = class'Engine.", 3);
+    assert_eq!(list.items.len(), 4);
+
+    // `Engine.u` changes, keeping its time, so the library takes it to be
+    // the same, until reading a class's data finds otherwise.
+    let engine = game.path().join("System").join("Engine.u");
+    let time = std::fs::metadata(&engine).unwrap().modified().unwrap();
+    let mut b = crate::common::builder::Builder::new();
+    b.class("Other", 0, 0, Vec::new());
+    b.write(&game.path().join("System"), "Engine.u");
+    std::fs::File::options()
+        .write(true)
+        .open(&engine)
+        .unwrap()
+        .set_modified(time)
+        .unwrap();
+    let list = complete(&mut client, "X = Texture'MyTex.", 4);
+    assert!(list.items[0].label.contains("failed"), "{list:?}");
+    // It starts over, and reads the package as it is now: `Texture` is gone,
+    // so its objects match only their own class.
+    let list = complete(&mut client, "X = Texture'MyTex.", 5);
+    assert_eq!(
+        kinds(&list),
+        vec![
+            Some(CompletionItemKind::FOLDER),
+            Some(CompletionItemKind::VALUE)
+        ]
+    );
+    client.shutdown();
+}

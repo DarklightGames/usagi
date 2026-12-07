@@ -257,6 +257,8 @@ designs the server and marks what's built.
 | `worker.rs` | The worker thread, with the parser's large stack: parsing and formatting, and each configuration it has loaded. |
 | `analysis.rs` | A document's problems, as `usagi lint` would report them, and where a syntax error is shown. |
 | `document.rs` | A document's text, its changes, and byte offsets as LSP positions (UTF-16). |
+| `completion.rs` | Where completion applies (the object reference the cursor is in, found with the lexer), and the thread that answers it. |
+| `library.rs` | The games' packages for completion: each game's `Packages`, made again when its packages change, the groups and objects under a path, and which classes extend which. |
 | `semantic.rs` | Highlighting: the lexer's tokens, with names coloured from the last tree's symbol table (`Names`). |
 | `tests.rs` | The server driven over an in-memory connection, as an editor drives it. |
 

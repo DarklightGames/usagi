@@ -7,7 +7,9 @@
 //! shouldn't wait on it.
 
 mod analysis;
+mod completion;
 mod document;
+mod library;
 mod semantic;
 mod server;
 mod worker;
@@ -16,9 +18,9 @@ use std::path::PathBuf;
 
 use lsp_server::Connection;
 use lsp_types::{
-    CodeActionKind, CodeActionOptions, CodeActionProviderCapability, InitializeParams, OneOf,
-    SemanticTokensFullOptions, SemanticTokensOptions, ServerCapabilities, ServerInfo,
-    TextDocumentSyncCapability, TextDocumentSyncKind, Uri,
+    CodeActionKind, CodeActionOptions, CodeActionProviderCapability, CompletionOptions,
+    InitializeParams, OneOf, SemanticTokensFullOptions, SemanticTokensOptions, ServerCapabilities,
+    ServerInfo, TextDocumentSyncCapability, TextDocumentSyncKind, Uri,
 };
 
 /// Runs the server on standard input and output until the editor shuts it
@@ -53,14 +55,27 @@ pub fn run(connection: Connection) -> Result<(), String> {
         connection.sender.clone(),
         roots(&params),
     );
+    let (completions, completion_receiver) = crossbeam_channel::unbounded();
+    let packages = completion::spawn(
+        completion_receiver,
+        connection.sender.clone(),
+        roots(&params),
+    );
     let refresh = (params.capabilities.workspace.as_ref())
         .and_then(|w| w.semantic_tokens.as_ref())
         .and_then(|s| s.refresh_support)
         .unwrap_or(false);
-    let outcome = server::Server::new(connection.sender.clone(), jobs, result_receiver, refresh)
-        .run(&connection);
-    // The server has dropped the job queue, so the worker finishes.
+    let outcome = server::Server::new(
+        connection.sender.clone(),
+        jobs,
+        result_receiver,
+        completions,
+        refresh,
+    )
+    .run(&connection);
+    // The server has dropped the queues, so the threads finish.
     let _ = worker.join();
+    let _ = packages.join();
     outcome
 }
 
@@ -77,6 +92,10 @@ fn capabilities() -> ServerCapabilities {
             ]),
             ..CodeActionOptions::default()
         })),
+        completion_provider: Some(CompletionOptions {
+            trigger_characters: Some(vec!["'".to_string(), ".".to_string()]),
+            ..CompletionOptions::default()
+        }),
         semantic_tokens_provider: Some(
             SemanticTokensOptions {
                 legend: semantic::legend(),
@@ -130,3 +149,8 @@ fn percent_decode(text: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests;
+
+/// The package builder `usagi-pkg`'s tests use.
+#[cfg(test)]
+#[path = "../../usagi-pkg/tests/common/mod.rs"]
+mod common;

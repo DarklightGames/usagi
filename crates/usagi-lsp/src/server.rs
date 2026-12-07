@@ -11,15 +11,18 @@ use lsp_types::notification::{
     Notification as _, PublishDiagnostics,
 };
 use lsp_types::request::{
-    CodeActionRequest, Formatting, Request as _, SemanticTokensFullRequest, SemanticTokensRefresh,
+    CodeActionRequest, Completion, Formatting, Request as _, SemanticTokensFullRequest,
+    SemanticTokensRefresh,
 };
 use lsp_types::{
-    CodeAction, CodeActionKind, CodeActionOrCommand, CodeActionParams, Diagnostic,
-    DiagnosticSeverity, DocumentFormattingParams, NumberOrString, PublishDiagnosticsParams, Range,
-    SemanticTokens, SemanticTokensParams, TextEdit, Uri, WorkspaceEdit,
+    CodeAction, CodeActionKind, CodeActionOrCommand, CodeActionParams, CompletionParams,
+    Diagnostic, DiagnosticSeverity, DocumentFormattingParams, NumberOrString,
+    PublishDiagnosticsParams, Range, SemanticTokens, SemanticTokensParams, TextEdit, Uri,
+    WorkspaceEdit,
 };
 use usagi_core::{Applicability, Fix, ProgramError, ProgramErrorSeverity, ProgramResult};
 
+use crate::completion;
 use crate::document::Document;
 use crate::semantic::{self, Names};
 use crate::uri_to_path;
@@ -43,6 +46,8 @@ pub struct Server {
     client: Sender<Message>,
     jobs: Sender<Job>,
     results: Receiver<Analysed>,
+    /// Completions, for the packages thread.
+    completions: Sender<completion::Job>,
     documents: HashMap<Uri, Document>,
     /// When each document with changes waiting should be parsed.
     due: HashMap<Uri, Instant>,
@@ -66,12 +71,14 @@ impl Server {
         client: Sender<Message>,
         jobs: Sender<Job>,
         results: Receiver<Analysed>,
+        completions: Sender<completion::Job>,
         refresh: bool,
     ) -> Self {
         Server {
             client,
             jobs,
             results,
+            completions,
             documents: HashMap::new(),
             due: HashMap::new(),
             reported: HashMap::new(),
@@ -135,6 +142,34 @@ impl Server {
                 Ok(params) => Response::new_ok(id, self.code_actions(&params)),
                 Err(response) => response,
             },
+            Completion::METHOD => {
+                let params: CompletionParams = match params(request) {
+                    Ok(params) => params,
+                    Err(response) => return self.respond(response),
+                };
+                let position = params.text_document_position;
+                let uri = &position.text_document.uri;
+                let found = self.documents.get(uri).and_then(|document| {
+                    let offset = document.offset(position.position);
+                    let context = completion::context(&document.text, offset)?;
+                    Some((document, context))
+                });
+                match found {
+                    Some((document, context)) => {
+                        let job = completion::Job {
+                            id,
+                            dir: uri_to_path(uri).and_then(|p| p.parent().map(Into::into)),
+                            range: document.range(context.replace.clone()),
+                            replaced: document.text[context.replace.clone()].to_string(),
+                            context,
+                        };
+                        // The packages thread answers.
+                        let _ = self.completions.send(job);
+                        return;
+                    }
+                    None => Response::new_ok(id, ()),
+                }
+            }
             SemanticTokensFullRequest::METHOD => match params::<SemanticTokensParams>(request) {
                 Ok(params) => {
                     let uri = &params.text_document.uri;

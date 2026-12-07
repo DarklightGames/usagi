@@ -256,17 +256,43 @@ runs against, so it should say which packages it checked.
    - **Not yet:** tokens for a range, deltas, and class names other than an
      object's (`extends Actor`, a variable's type), which need the classes
      of the project or the game.
-3. **Object literal completion**, as [designed above](#object-reference-completion).
-   Some of `usagi-pkg`'s behaviour gets in the way:
-   - `Packages` never lists a folder again, and keeps every lookup, failed
-     ones included. The server has to make a new `Packages` when the game's
-     packages change (after a build).
-   - `Package::open` panics if the file changes before an export's data is
-     first read. Completion needs only the tables, so it shouldn't read
-     exports' data.
-   - `ClassIndex` reads every `.u` file in full. To check whether a class
-     extends another, use `Packages::find_class` and `superclass`, one
-     class at a time.
+3. **Object literal completion (built)**, as [designed above](#object-reference-completion).
+   - **Where.** `completion.rs` finds the object reference the cursor is in
+     with the lexer alone: an `ObjectPath` token, after its opening quote and
+     before its closing one. The class is the token before it. An item
+     replaces the whole segment the cursor is in, up to the next `.` or the
+     closing quote, and the trigger characters are `'` and `.`.
+   - **What.** `library.rs` keeps one `Packages` per game, found from the
+     document's folder (`Game::find`), on a thread of its own, so a parse
+     never holds a completion up.
+     - Before the first `.`, it offers every package on the game's paths:
+       for `class'...'`, only script packages (`.u`).
+     - After it, the groups and objects directly under the path. An object
+       is offered if its class is the reference's class or extends it.
+       That's found by walking the class's superclasses with
+       `Packages::class_scope` and `superclass`, one class at a time, and
+       remembered. For a class the engine declares in C++ alone
+       (`StaticMesh`), its `native_class`.
+     - `ClassIndex` isn't used, since it reads every `.u` file in full.
+     - What's typed so far filters the list, ignoring case. With more than
+       500 items, the list is marked incomplete, and the editor asks again
+       as more is typed.
+   - **Why not.** When there's nothing to offer (no game above the file, or
+     no such package), the list has one item that says why and changes
+     nothing if it's accepted. It names the game's search paths
+     (`Textures/*.utx`).
+   - **Packages that change.**
+     - `Packages` never lists a folder again, and `Package::open` panics if
+       a file changes before its data is first read. So the library watches
+       the folders on the game's paths and every package file it has read,
+       and starts over with a new `Packages` when one's modification time
+       changes (a build).
+     - If reading a package panics anyway, the panic is caught, that
+       completion says it failed, and the library starts over.
+   - **On Red Orchestra** (release build), a list takes 0 to 14 ms,
+     including opening packages the first time.
+   - **Not yet:** objects a mod's source is about to add (see
+     [Limits](#limits)), and hover and go-to-definition on a reference.
 4. **Stale trees, chunked reparsing and navigation.** This covers:
    - moving the last good tree's spans with each edit, and showing its
      problems while the text doesn't parse;

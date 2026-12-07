@@ -2187,6 +2187,7 @@ name = "usagi-lsp"
 version = "0.6.0"
 dependencies = [
  "crossbeam-channel",
+ "flate2",
  "lsp-server",
  "lsp-types",
  "pest",
@@ -2195,6 +2196,8 @@ dependencies = [
  "tempfile",
  "usagi-config",
  "usagi-core",
+ "usagi-pkg",
+ "usagi-runtime",
 ]
 
 [[package]]
