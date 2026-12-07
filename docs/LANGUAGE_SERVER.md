@@ -244,7 +244,9 @@ runs against, so it should say which packages it checked.
      they're coloured in broken code too. All of them are `type`, the
      compiler's own with `defaultLibrary`:
      - a name followed by another name (a type and what it declares:
-       `var Actor A`, `local Pawn P`, `function Actor F(Pawn Other)`);
+       `var Actor A`, `local Pawn P`, `function Actor F(Pawn Other)`), and
+       both halves of a struct or enum named with its class
+       (`local DarkestHourGame.ArtilleryResponse R`);
      - a name after `extends`, `expands` or `within`, or in `class<...>` or
        `array<...>`;
      - the class before an object literal (`Texture'...'`).
@@ -337,7 +339,8 @@ runs against, so it should say which packages it checked.
      `classes.rs`, for what the file's table can't resolve: an inherited
      name (`unresolved_uses`), another object's member (`member_uses`:
      `Other.X`, `class'C'.static.F`, `default.X`, `Super.F`,
-     `Super(C).F`), or a word that names a class. The project's source
+     `Super(C).F`), a word that names a class, or a struct or enum named
+     with its class (`DarkestHourGame.ArtilleryResponse`). The project's source
      is read lazily, only the classes a lookup walks into:
      - **The index** of class names is a folder listing of each source
        root's `<Package>/Classes/*.uc` (the mod's root first, then the

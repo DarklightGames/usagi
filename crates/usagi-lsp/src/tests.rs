@@ -758,7 +758,7 @@ fn hover_and_definition_through_the_projects_source() {
     std::fs::create_dir_all(&classes).unwrap();
     std::fs::write(
         classes.join("Pawn.uc"),
-        "class Pawn extends Object;\n// How well.\nvar int Health;\n",
+        "class Pawn extends Object;\n// How well.\nvar int Health;\nstruct Hurt { var int Depth; };\n",
     )
     .unwrap();
     let foo = uri(&root.join("Mine").join("Classes").join("Foo.uc"));
@@ -791,7 +791,7 @@ fn hover_and_definition_through_the_projects_source() {
 
     client.open(
         &foo,
-        "class Foo extends Pawn;\nvar int Own;\nfunction F(Foo Other)\n{\n    Health = 1;\n    Other.Own = 2;\n    Nope = 3;\n}\n",
+        "class Foo extends Pawn;\nvar int Own;\nfunction F(Foo Other)\n{\n    Health = 1;\n    Other.Own = 2;\n    Nope = 3;\n}\nvar Pawn.Hurt H;\n",
     );
     client.diagnostics();
     let pawn = uri(&classes.join("Pawn.uc"));
@@ -820,6 +820,9 @@ fn hover_and_definition_through_the_projects_source() {
         (found.uri, found.range),
         (foo.clone(), range((1, 8), (1, 11)))
     );
+    // A struct named with its class.
+    let found = definition(&mut client, 8, 10).unwrap();
+    assert_eq!(found.range, range((3, 7), (3, 11)));
     // A name found nowhere, a keyword, and no word.
     assert_eq!(definition(&mut client, 6, 5), None);
     assert_eq!(definition(&mut client, 2, 2), None);

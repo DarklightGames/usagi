@@ -110,14 +110,25 @@ impl Tree {
 }
 
 /// The identifier at `offset` in `text`, or just before it, as a class it
-/// may name, with its span.
+/// may name, or after `Class.`, a struct or enum declared in the class; with
+/// its span.
 pub fn word_at(text: &str, offset: usize) -> Option<(Target, Range<usize>)> {
+    use usagi_core::lexer::TokenKind;
     let tokens = usagi_core::lexer::lex(text);
-    let token = tokens.iter().find(|t| {
-        t.kind == usagi_core::lexer::TokenKind::Identifier
-            && t.span.start <= offset
-            && offset <= t.span.end
+    let i = tokens.iter().position(|t| {
+        t.kind == TokenKind::Identifier && t.span.start <= offset && offset <= t.span.end
     })?;
+    let token = &tokens[i];
+    let qualified = i >= 2
+        && tokens[i - 2].kind == TokenKind::Identifier
+        && &text[tokens[i - 1].span.clone()] == ".";
+    if qualified {
+        let target = Target::Type {
+            class: text[tokens[i - 2].span.clone()].to_string(),
+            name: text[token.span.clone()].to_string(),
+        };
+        return Some((target, token.span.clone()));
+    }
     Some((
         Target::Class(text[token.span.clone()].to_string()),
         token.span.clone(),

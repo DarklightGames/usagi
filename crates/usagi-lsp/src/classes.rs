@@ -99,6 +99,8 @@ pub enum Target {
     Member(MemberUse),
     /// A word that may name a class.
     Class(String),
+    /// A struct or enum named with its class (`Class.Name`).
+    Type { class: String, name: String },
 }
 
 /// A class's source, parsed.
@@ -401,6 +403,10 @@ impl Session<'_> {
     fn resolve(&mut self, target: &Target) -> Option<Found> {
         let declaration = match target {
             Target::Class(name) => return self.class_found(name),
+            Target::Type { class, name } => {
+                let class = self.class(class)?;
+                self.project.lookup(class, Namespace::Type, name).found()?
+            }
             Target::Use(used) => {
                 let current = self.current_chain()?;
                 let state = self.state_of(current, used.scope);

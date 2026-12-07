@@ -19,7 +19,7 @@ fn project() -> tempfile::TempDir {
     write(
         "Engine",
         "Pawn",
-        "class Pawn extends Actor;\n\n/** How well it is. */\nvar int Health;\nvar Gun Weapon;\nstate Dead\n{\n    function Die() {}\n}\n",
+        "class Pawn extends Actor;\nstruct Wound { var int Depth; };\n\n/** How well it is. */\nvar int Health;\nvar Gun Weapon;\nstate Dead\n{\n    function Die() {}\n}\n",
     );
     write("Mod", "Gun", "class Gun extends Actor;\nvar int Ammo;\n");
     std::fs::write(dir.path().join("Engine").join("Notes.txt"), "").unwrap();
@@ -166,6 +166,16 @@ fn classes_by_name() {
     let (_, file, _) = resolve(&mut classes, root, Target::Class("Foo".to_string())).unwrap();
     assert_eq!(file, "Foo.uc");
     assert!(resolve(&mut classes, root, Target::Class("Nope".to_string())).is_none());
+    // A struct, named with its class.
+    let qualified = |class: &str, name: &str| Target::Type {
+        class: class.to_string(),
+        name: name.to_string(),
+    };
+    let (markdown, file, text) = resolve(&mut classes, root, qualified("Pawn", "Wound")).unwrap();
+    assert_eq!((file.as_str(), text.as_str()), ("Pawn.uc", "Wound"));
+    assert!(markdown.contains("*struct in Pawn*"), "{markdown}");
+    assert!(resolve(&mut classes, root, qualified("Pawn", "Nope")).is_none());
+    assert!(resolve(&mut classes, root, qualified("Nope", "Wound")).is_none());
     // From a document that has never parsed.
     let current = Current {
         path: root.join("Broken.uc"),

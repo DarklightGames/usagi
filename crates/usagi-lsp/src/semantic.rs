@@ -230,12 +230,24 @@ fn significant(tokens: &[Token], i: usize, back: bool) -> Option<usize> {
 /// name it declares (`var Actor A`, `local Pawn P`, `function Actor F(Pawn
 /// Other)`), after `extends`, `expands` or `within`, or in `class<...>` or
 /// `array<...>`. Two names in a row are a type and what it declares, in
-/// every declaration UnrealScript has.
+/// every declaration UnrealScript has. A struct or enum may be named with
+/// its class (`DarkestHourGame.ArtilleryResponse R`).
 fn is_type_position(text: &str, tokens: &[Token], i: usize) -> bool {
     let word = |j: usize| &text[tokens[j].span.clone()];
     let one_of = |j: usize, words: &[&str]| words.iter().any(|w| w.eq_ignore_ascii_case(word(j)));
-    if significant(tokens, i, false).is_some_and(|j| tokens[j].kind == TokenKind::Identifier) {
-        return true;
+    match significant(tokens, i, false) {
+        Some(j) if tokens[j].kind == TokenKind::Identifier => return true,
+        // `Class.Struct Name`: the class a struct or enum is declared in.
+        Some(j) if word(j) == "." => {
+            let qualified = significant(tokens, j, false)
+                .filter(|&k| tokens[k].kind == TokenKind::Identifier)
+                .and_then(|k| significant(tokens, k, false))
+                .is_some_and(|k| tokens[k].kind == TokenKind::Identifier);
+            if qualified {
+                return true;
+            }
+        }
+        _ => {}
     }
     match significant(tokens, i, true) {
         Some(j) if tokens[j].kind == TokenKind::Keyword => {
@@ -489,6 +501,7 @@ var array< /* x */ Gun> Guns;
 function Actor F(Pawn Other, int N)
 {
     local Inventory I;
+    local Game.Result R;
     Spawn(class'Gun');
     N = int(string(N));
 }
@@ -513,6 +526,8 @@ defaultproperties
             ("Pawn", 0),
             ("int", DEFAULT_LIBRARY),
             ("Inventory", 0),
+            ("Game", 0),
+            ("Result", 0),
             ("int", DEFAULT_LIBRARY),
             ("string", DEFAULT_LIBRARY),
         ];
