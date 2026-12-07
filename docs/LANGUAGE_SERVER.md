@@ -405,5 +405,14 @@ runs against, so it should say which packages it checked.
        - object literals.
 5. **The lints that need the project.** Index the workspace
    (`Project::build`, as `usagi lint` does), run them on save, and index a
-   file again when it changes.
+   file again when it changes. Two gaps in C022 (`undeclared-name`) to
+   close then:
+   - **Show it in the editor.** The lookups thread's project holds only
+     the classes it has loaded, so it can't tell an undeclared name from
+     another class's enum value; C022 needs the full index.
+   - **Check calls.** C022 skips them, since `Viewport(Player)` may be a
+     cast to a class only compiled packages declare. Give the project
+     lints the game's compiled classes (a `ClassLibrary`, in place of
+     `NoLibrary` in `usagi-cli/src/project.rs` and the server's index), and
+     report a call when no function, class or type has the name.
 6. **A tolerant grammar**, if member completion in broken code needs it.
