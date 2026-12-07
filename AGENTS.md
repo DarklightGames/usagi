@@ -15,7 +15,8 @@ static analysis on it, building mods with UCC, and reading package files:
 | `crates/usagi-io` | Exporting package data to file formats (`usagi_io`): asset models, adapters from `usagi-pkg`'s types, and writers. See [Exporting](#exporting). |
 | `crates/usagi-compiler` | `usagi_compiler`, the UnrealScript compiler, ported from UCC (`Editor/Src/UnScrCom.cpp`): a mod's packages from source (`Make::package`, behind `usagi build --compiler=usagi`; `Builder` makes a package's classes, declarations, code and defaults, and `compile_function` a function's syntax tree to the `Expr`s UCC writes), against the game's compiled packages, and `usagi-compile`, a binary for trying it out. See [`docs/COMPILER.md`](docs/COMPILER.md#progress). |
 | `crates/usagi-tui` | `usagi-tui`, a terminal UI (ratatui) for browsing a game's packages and classes: the runtime's first client. See [The TUI](#the-tui). |
-| `crates/usagi-cli` | The `usagi` binary: `parse`, `lint` (and `lint rule`), `format` (in `src/format.rs`), `build` (in `src/build/`), `pkg` (in `src/pkg/`; `pkg obj` in `obj.rs`, `pkg defaults` in `defaults.rs`, `pkg dumpint` in `dumpint.rs`, `pkg export` in `export.rs`, `pkg import-texture` in `import_texture.rs`, `pkg new` in `new.rs`, and `pkg diff` in `diff.rs`; a game's `Paths` are found by `usagi_runtime::Game`) and configuration files. Its tests are in `tests/cli.rs` (and `tests/import_texture.rs`, which builds a game with `usagi-pkg`'s test builder). |
+| `crates/usagi-cli` | The `usagi` binary: `parse`, `lint` (and `lint rule`), `format` (in `src/format.rs`), `lsp` (in `src/lsp/`; see [The language server](#the-language-server)), `build` (in `src/build/`), `pkg` (in `src/pkg/`; `pkg obj` in `obj.rs`, `pkg defaults` in `defaults.rs`, `pkg dumpint` in `dumpint.rs`, `pkg export` in `export.rs`, `pkg import-texture` in `import_texture.rs`, `pkg new` in `new.rs`, and `pkg diff` in `diff.rs`; a game's `Paths` are found by `usagi_runtime::Game`) and configuration files. Its tests are in `tests/cli.rs` (and `tests/import_texture.rs`, which builds a game with `usagi-pkg`'s test builder). |
+| `editors/vscode` | A VS Code extension that runs `usagi lsp`, for trying the language server out. See [The language server](#the-language-server). |
 
 Paths below are relative to `crates/usagi-core`.
 
@@ -233,6 +234,25 @@ and on nothing else of ours; `usagi-core` depends on it.
 | `src/ini.rs` | UE2 `.ini` files (`Ini`), and how a mod's `Default.ini` changes the game's (`apply`, `sync_arrays`). |
 | `src/game.rs` | `Game`: a game's or mod's folders and its `Paths`, from its `System/Default.ini`; `find_ci`, finding a file in any case as Windows does. |
 | `tests/` | Integration tests. Those that need packages build them with `usagi-pkg`'s `tests/common` builder, included by path. |
+
+## The language server
+
+`usagi lsp` (`crates/usagi-cli/src/lsp/`) is a language server for editors,
+built on `lsp-server` and `lsp-types`, with no async runtime. **Keep
+[`docs/LANGUAGE_SERVER.md`](docs/LANGUAGE_SERVER.md) up to date:** it
+designs the server and marks what's built.
+
+| Path | Contents |
+|---|---|
+| `mod.rs` | Initializing, the server's capabilities, and `file:` URIs as paths. |
+| `server.rs` | The main loop: the open documents, waiting for a pause after a change, publishing diagnostics, and code actions. |
+| `worker.rs` | The worker thread, with the parser's large stack: parsing and formatting, and each configuration it has loaded. |
+| `analysis.rs` | A document's problems, as `usagi lint` would report them, and where a syntax error is shown. |
+| `document.rs` | A document's text, its changes, and byte offsets as LSP positions (UTF-16). |
+| `tests.rs` | The server driven over an in-memory connection, as an editor drives it. |
+
+The extension in `editors/vscode` is plain JavaScript, with no build step
+(`npm install`, then F5 in that folder). See its README.
 
 ## The TUI
 

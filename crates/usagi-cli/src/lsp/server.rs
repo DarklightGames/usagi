@@ -1,0 +1,353 @@
+//! The main loop: the documents, what was last found in each, and the
+//! messages from the editor and the worker.
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use crossbeam_channel::{Receiver, Sender, select};
+use lsp_server::{Connection, ErrorCode, Message, Notification, Request, Response};
+use lsp_types::notification::{
+    DidChangeTextDocument, DidChangeWatchedFiles, DidCloseTextDocument, DidOpenTextDocument,
+    Notification as _, PublishDiagnostics,
+};
+use lsp_types::request::{CodeActionRequest, Formatting, Request as _};
+use lsp_types::{
+    CodeAction, CodeActionKind, CodeActionOrCommand, CodeActionParams, Diagnostic,
+    DiagnosticSeverity, DocumentFormattingParams, NumberOrString, PublishDiagnosticsParams, Range,
+    TextEdit, Uri, WorkspaceEdit,
+};
+use usagi_core::{Applicability, Fix, ProgramError, ProgramErrorSeverity, ProgramResult};
+
+use super::document::Document;
+use super::uri_to_path;
+use super::worker::{Analysed, Job};
+
+/// How long to wait after a change before parsing, so that typing doesn't
+/// parse on every key.
+const DEBOUNCE: Duration = Duration::from_millis(250);
+
+/// The kind of the action that applies every safe fix in a file, which an
+/// editor can run on save (`source.fixAll`).
+pub const FIX_ALL: &str = "source.fixAll.usagi";
+
+/// The problems last reported for a document, and the version they're for.
+struct Reported {
+    version: i32,
+    problems: Vec<ProgramError>,
+}
+
+pub struct Server {
+    client: Sender<Message>,
+    jobs: Sender<Job>,
+    results: Receiver<Analysed>,
+    documents: HashMap<Uri, Document>,
+    /// When each document with changes waiting should be parsed.
+    due: HashMap<Uri, Instant>,
+    reported: HashMap<Uri, Reported>,
+    /// Each document's last tree, from the last time it parsed. Not used yet:
+    /// it's for hover, completion and navigation while the text is broken.
+    #[allow(dead_code)]
+    trees: HashMap<Uri, ProgramResult>,
+}
+
+impl Server {
+    pub fn new(client: Sender<Message>, jobs: Sender<Job>, results: Receiver<Analysed>) -> Self {
+        Server {
+            client,
+            jobs,
+            results,
+            documents: HashMap::new(),
+            due: HashMap::new(),
+            reported: HashMap::new(),
+            trees: HashMap::new(),
+        }
+    }
+
+    /// Runs until the editor shuts the server down, or the connection
+    /// closes.
+    pub fn run(mut self, connection: &Connection) -> Result<(), String> {
+        loop {
+            let next = self.due.values().min().copied();
+            let timer = next.map_or_else(crossbeam_channel::never, crossbeam_channel::at);
+            select! {
+                recv(connection.receiver) -> message => {
+                    let Ok(message) = message else { return Ok(()) };
+                    match message {
+                        Message::Request(request) => {
+                            if connection.handle_shutdown(&request).map_err(|e| e.to_string())? {
+                                return Ok(());
+                            }
+                            self.request(request);
+                        }
+                        Message::Notification(notification) => self.notification(notification),
+                        Message::Response(_) => {}
+                    }
+                }
+                recv(self.results) -> analysed => {
+                    if let Ok(analysed) = analysed {
+                        self.analysed(analysed);
+                    }
+                }
+                recv(timer) -> _ => self.start_due(),
+            }
+        }
+    }
+
+    fn request(&mut self, request: Request) {
+        let id = request.id.clone();
+        let response = match request.method.as_str() {
+            Formatting::METHOD => {
+                let params: DocumentFormattingParams = match params(request) {
+                    Ok(params) => params,
+                    Err(response) => return self.respond(response),
+                };
+                match self.documents.get(&params.text_document.uri) {
+                    Some(document) => {
+                        let path = uri_to_path(&params.text_document.uri);
+                        let text = document.text.clone();
+                        // The worker answers.
+                        let _ = self.jobs.send(Job::Format { id, text, path });
+                        return;
+                    }
+                    None => Response::new_ok(id, None::<Vec<TextEdit>>),
+                }
+            }
+            CodeActionRequest::METHOD => match params::<CodeActionParams>(request) {
+                Ok(params) => Response::new_ok(id, self.code_actions(&params)),
+                Err(response) => response,
+            },
+            _ => Response::new_err(
+                id,
+                ErrorCode::MethodNotFound as i32,
+                format!("unsupported request: {}", request.method),
+            ),
+        };
+        self.respond(response);
+    }
+
+    fn respond(&self, response: Response) {
+        let _ = self.client.send(response.into());
+    }
+
+    fn notification(&mut self, notification: Notification) {
+        match notification.method.as_str() {
+            DidOpenTextDocument::METHOD => {
+                let Some(params) =
+                    notification_params::<lsp_types::DidOpenTextDocumentParams>(notification)
+                else {
+                    return;
+                };
+                let item = params.text_document;
+                self.documents
+                    .insert(item.uri.clone(), Document::new(item.text, item.version));
+                self.due.insert(item.uri, Instant::now());
+            }
+            DidChangeTextDocument::METHOD => {
+                let Some(params) =
+                    notification_params::<lsp_types::DidChangeTextDocumentParams>(notification)
+                else {
+                    return;
+                };
+                let uri = params.text_document.uri;
+                if let Some(document) = self.documents.get_mut(&uri) {
+                    document.apply(params.content_changes, params.text_document.version);
+                    self.due.insert(uri, Instant::now() + DEBOUNCE);
+                }
+            }
+            DidCloseTextDocument::METHOD => {
+                let Some(params) =
+                    notification_params::<lsp_types::DidCloseTextDocumentParams>(notification)
+                else {
+                    return;
+                };
+                let uri = params.text_document.uri;
+                self.documents.remove(&uri);
+                self.due.remove(&uri);
+                self.reported.remove(&uri);
+                self.trees.remove(&uri);
+                self.publish(uri, Vec::new(), None);
+            }
+            DidChangeWatchedFiles::METHOD => {
+                // The client watches only configuration files.
+                let _ = self.jobs.send(Job::Reload);
+                let now = Instant::now();
+                for uri in self.documents.keys() {
+                    self.due.insert(uri.clone(), now);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Hands the documents whose wait is over to the worker.
+    fn start_due(&mut self) {
+        let now = Instant::now();
+        let due: Vec<Uri> = (self.due.iter())
+            .filter(|(_, at)| **at <= now)
+            .map(|(uri, _)| uri.clone())
+            .collect();
+        for uri in due {
+            self.due.remove(&uri);
+            if let Some(document) = self.documents.get(&uri) {
+                let _ = self.jobs.send(Job::Analyse {
+                    path: uri_to_path(&uri),
+                    version: document.version,
+                    text: document.text.clone(),
+                    uri,
+                });
+            }
+        }
+    }
+
+    fn analysed(&mut self, analysed: Analysed) {
+        let Analysed {
+            uri,
+            version,
+            analysis,
+        } = analysed;
+        // A result for text that has changed since is dropped: its spans
+        // don't fit the text any more, and a newer parse is on its way.
+        let Some(document) = self.documents.get(&uri) else {
+            return;
+        };
+        if document.version != version {
+            return;
+        }
+        let diagnostics = analysis
+            .problems
+            .iter()
+            .map(|problem| diagnostic(document, problem))
+            .collect();
+        self.publish(uri.clone(), diagnostics, Some(version));
+        self.reported.insert(
+            uri.clone(),
+            Reported {
+                version,
+                problems: analysis.problems,
+            },
+        );
+        if let Some(tree) = analysis.tree {
+            self.trees.insert(uri, tree);
+        }
+    }
+
+    fn publish(&self, uri: Uri, diagnostics: Vec<Diagnostic>, version: Option<i32>) {
+        let params = PublishDiagnosticsParams {
+            uri,
+            diagnostics,
+            version,
+        };
+        let notification = Notification::new(PublishDiagnostics::METHOD.to_string(), params);
+        let _ = self.client.send(notification.into());
+    }
+
+    /// The fixes of the problems in `params.range`, and one action that
+    /// applies every safe fix in the file. None if the document has changed
+    /// since its problems were found, since their fixes' offsets would be
+    /// out of date.
+    fn code_actions(&self, params: &CodeActionParams) -> Vec<CodeActionOrCommand> {
+        let uri = &params.text_document.uri;
+        let (Some(document), Some(reported)) = (self.documents.get(uri), self.reported.get(uri))
+        else {
+            return Vec::new();
+        };
+        if reported.version != document.version {
+            return Vec::new();
+        }
+        let only = params.context.only.as_ref();
+        let wants = |kind: &CodeActionKind| {
+            only.is_none_or(|only| {
+                only.iter().any(|o| {
+                    kind.as_str() == o.as_str()
+                        || kind.as_str().starts_with(&format!("{}.", o.as_str()))
+                })
+            })
+        };
+        let edit = |edits: Vec<TextEdit>| WorkspaceEdit {
+            changes: Some(HashMap::from([(uri.clone(), edits)])),
+            ..WorkspaceEdit::default()
+        };
+        let mut actions = Vec::new();
+        if wants(&CodeActionKind::QUICKFIX) {
+            for problem in &reported.problems {
+                let Some(fix) = &problem.fix else { continue };
+                let diagnostic = diagnostic(document, problem);
+                if !overlaps(diagnostic.range, params.range) {
+                    continue;
+                }
+                actions.push(CodeActionOrCommand::CodeAction(CodeAction {
+                    title: fix.title.clone(),
+                    kind: Some(CodeActionKind::QUICKFIX),
+                    diagnostics: Some(vec![diagnostic]),
+                    edit: Some(edit(text_edits(document, fix))),
+                    is_preferred: Some(fix.applicability == Applicability::Safe),
+                    ..CodeAction::default()
+                }));
+            }
+        }
+        let fix_all = CodeActionKind::from(FIX_ALL);
+        if wants(&fix_all) {
+            let safe = (reported.problems.iter())
+                .filter_map(|p| p.fix.as_ref())
+                .filter(|f| f.applicability == Applicability::Safe);
+            let (fixed, count) = usagi_core::fix::apply(&document.text, safe);
+            if count > 0 {
+                actions.push(CodeActionOrCommand::CodeAction(CodeAction {
+                    title: "Fix all safe usagi problems".to_string(),
+                    kind: Some(fix_all),
+                    edit: Some(edit(vec![TextEdit::new(document.full_range(), fixed)])),
+                    ..CodeAction::default()
+                }));
+            }
+        }
+        actions
+    }
+}
+
+fn diagnostic(document: &Document, problem: &ProgramError) -> Diagnostic {
+    let span = problem.span.start..problem.span.end.max(problem.span.start);
+    Diagnostic {
+        range: document.range(span),
+        severity: Some(match problem.severity {
+            ProgramErrorSeverity::Error => DiagnosticSeverity::ERROR,
+            ProgramErrorSeverity::Warning => DiagnosticSeverity::WARNING,
+        }),
+        code: problem
+            .lint
+            .map(|lint| NumberOrString::String(lint.code().to_string())),
+        source: Some("usagi".to_string()),
+        message: match problem.lint {
+            Some(lint) => format!("{} ({})", problem.message, lint.name()),
+            None => problem.message.clone(),
+        },
+        ..Diagnostic::default()
+    }
+}
+
+fn text_edits(document: &Document, fix: &Fix) -> Vec<TextEdit> {
+    (fix.edits.iter())
+        .map(|edit| TextEdit::new(document.range(edit.range.clone()), edit.replacement.clone()))
+        .collect()
+}
+
+fn overlaps(a: Range, b: Range) -> bool {
+    a.start <= b.end && b.start <= a.end
+}
+
+/// A request's parameters, or the error response to send if they aren't
+/// what the protocol says.
+fn params<P: serde::de::DeserializeOwned>(request: Request) -> Result<P, Response> {
+    serde_json::from_value(request.params).map_err(|e| {
+        Response::new_err(
+            request.id,
+            ErrorCode::InvalidParams as i32,
+            format!("invalid parameters for {}: {e}", request.method),
+        )
+    })
+}
+
+/// A notification's parameters. A notification can't be answered, so one
+/// with parameters that aren't what the protocol says is ignored.
+fn notification_params<P: serde::de::DeserializeOwned>(notification: Notification) -> Option<P> {
+    serde_json::from_value(notification.params).ok()
+}

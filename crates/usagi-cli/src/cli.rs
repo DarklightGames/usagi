@@ -47,6 +47,16 @@ pub enum Command {
     /// Draw the project's class hierarchy, or how its packages depend on each
     /// other.
     Graph(GraphArgs),
+    /// Run the language server, for an editor, on standard input and output.
+    Lsp(LspArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct LspArgs {
+    /// Talk over standard input and output: the only transport, and the
+    /// default. Accepted because language clients pass it.
+    #[arg(long)]
+    pub stdio: bool,
 }
 
 #[derive(Debug, Args)]

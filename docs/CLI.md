@@ -31,6 +31,7 @@ usagi pkg obj Textures/UI.utx "Texture'UI.HUD.*'" --property Format,LODSet
 | [`pkg import-texture`](#usagi-pkg-import-texture-path-object-image) | Add a texture to a package from a TGA or DDS file. |
 | [`pkg diff`](#usagi-pkg-diff-rev-rev----path) | Compare two versions of a package, in git revisions or files. |
 | [`format`](#usagi-format-paths) | Format files in place, or check that they're formatted. |
+| [`lsp`](#usagi-lsp) | Run the language server, for an editor. |
 
 Every command that takes paths accepts files and directories. Directories are
 searched for `.uc` files (in any letter case). With no paths, the current
@@ -497,6 +498,30 @@ On a terminal, or with `--progress always`, it shows live progress instead:
 The glyphs and bars are Unicode when the locale is UTF-8 (`LC_ALL`,
 `LC_CTYPE` or `LANG`), or on Windows in Windows Terminal or VS Code, and
 ASCII otherwise. Colours follow `--color`.
+
+### `usagi lsp`
+
+Runs the language server, which an editor starts to get usagi's diagnostics,
+fixes and formatting as you type (see
+[LANGUAGE_SERVER.md](LANGUAGE_SERVER.md)). It speaks the Language Server
+Protocol on standard input and output until the editor shuts it down. The
+extension in `editors/vscode` starts it for VS Code.
+
+- **Configuration.** It finds the configuration for each file from the file's
+  folder, as `usagi lint` finds it from the current directory, and reloads it
+  when the editor reports that a `usagi.toml` changed. A file that isn't saved
+  takes the first workspace folder's configuration. A configuration that
+  can't be read is shown as an error, and the defaults stand in for it.
+- **Diagnostics.** It reports a file's syntax error, or its recovered
+  problems and the problems of the lints selected for it. The lints are only
+  those that look at one file: the ones that need the project aren't run yet.
+- **Fixes and formatting.** Each problem with a fix offers it as a quick fix.
+  `source.fixAll.usagi` applies every safe fix in the file. Formatting a
+  document formats it as `usagi format` would.
+
+`--stdio` is accepted and changes nothing, since language clients pass it.
+`--config` and `--no-config` don't apply. It exits with 0 after a shutdown,
+and with 2 if the connection fails.
 
 ### `usagi pkg list <PATH>`
 

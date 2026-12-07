@@ -1,0 +1,258 @@
+# Language server
+
+A design for an editor language server (LSP) for UnrealScript, built on
+usagi's crates. [Milestones](#milestones) marks what's built: the rest is a
+plan to check against the code as it's written.
+
+## Why the parser is the problem
+
+The parser (`usagi-core`, pest) is all-or-nothing. `parse_program_with_precedences`
+returns an error on the first failure, and PEG parsing has no error recovery.
+While someone types, the file is almost always broken for a moment, so the
+whole file loses its tree, and everything built on the tree (highlighting,
+symbols, lints, completion) stops with it. The error position is the furthest
+point the parser reached, which is often not where the mistake is.
+
+Fixing this is a separate question from the server itself. The options, in
+rough order of cost, are:
+
+1. **Lexer-based highlighting.** A token-level lexer never fails. Highlighting
+   always works, whatever the parser does.
+2. **Keep the last good tree per file.** Show diagnostics and symbols from the
+   last parse that succeeded, and mark them stale until the next one does.
+3. **Chunked reparsing.** UnrealScript is mostly top-level declarations and
+   brace-delimited functions. A brace-matching pass splits the file into
+   chunks, and an edit only reparses the chunk it touches with the existing
+   parser. A broken function loses only its own symbols.
+4. **Statement-level recovery in pest.** A fallback alternative for statements
+   and declarations that skips to the next `;` or matching `}` and records an
+   error node. It handles a half-typed line, but nested blocks and unbalanced
+   braces are awkward, and it changes the grammar the compiler uses, so it
+   would need a mode of its own.
+5. **A tolerant editor grammar.** A tree-sitter grammar used only by the editor,
+   with its own error nodes and incremental reparsing. This is the most robust
+   option and the most work. It would need a test that every file pest parses
+   also parses here with no error nodes, using the corpus, so the two grammars
+   can't drift apart unnoticed.
+6. **A hand-written recursive-descent parser** with a lossless tree and error
+   recovery (as rust-analyzer and Roslyn do). The best result and a rewrite of
+   the front end, so it's worth it only if the compiler is replaced anyway.
+
+Editor behaviour around these: reparse after a short pause, not on every
+keystroke; parse on save for lints; report errors at the end of the previous
+token, not at the furthest point the parser reached.
+
+**Recommendation:** 1 to 3 first, with no new parser. They fix most of the
+typing problem and reuse what exists. Add 5 only when features need a tree
+through a broken expression, such as member completion inside a half-written
+line.
+
+### What's most disruptive while typing (options 1 to 3)
+
+If the server uses only lexer highlighting, a last good tree, and chunked
+reparsing, the hardest parts to get right are these.
+
+- **Stale spans drift.** A stale tree holds byte offsets from the old text.
+  Adding or deleting a line above a function shifts every stale diagnostic,
+  symbol and span, so squiggles and go-to-definition land on the wrong lines
+  until the next successful parse. Each edit's delta must be applied to any
+  span after the edit point, on every change, not only on save. Clear the
+  stale spans when a reparse succeeds. This is the easiest part to get wrong,
+  and the easiest to test: write tests for edits above, inside and across
+  chunks.
+- **Locals vanish in the function being edited.** While a function is
+  half-written, its chunk fails to parse and the server keeps the old version.
+  That old version lacks the locals and parameters just added, so completion
+  and "undefined name" errors inside that function are wrong when they matter
+  most. Suppress diagnostics for the chunk containing the cursor, and take the
+  names it declares from a lexical scan of its text, not from the tree.
+- **Brace matching fails where the user is working.** Chunk boundaries come
+  from matching braces. An unmatched `{` shifts every later boundary, so the
+  rest of the file can become one broken chunk and lose its symbols until the
+  brace is closed. Treat a line beginning with a declaration keyword
+  (`function`, `state`, `var`, ...) as a boundary even when the braces don't
+  balance, so one missing `}` stays within its own chunk.
+
+## Object reference completion
+
+Hand-writing object references is the most common friction, for example:
+
+```
+Texture'DH_Breda30_anm.BREDA30_1ST'
+```
+
+Typing `.` after `DH_Breda30_anm` should offer the objects and groups under
+it, filtered to `Texture` objects. Typing `Texture'` should offer packages.
+
+### This doesn't need the parser
+
+The grammar already treats this as one token. `object_literal` is an
+identifier followed by a single-quoted string (`UnrealScript.pest:53`), and the
+string runs to the closing quote on the same line. So the context is lexical:
+on the current line, before the cursor, find `Identifier'`, with no closing
+quote after it. Everything after the quote up to the cursor is the path typed
+so far.
+
+That means this completion:
+
+- works in a file the parser rejects, because the parser isn't involved;
+- can ship before any tolerant parser exists;
+- doesn't depend on the AST or the symbol table at all.
+
+Pitfalls for the lexical check: `'` also starts name literals (`'Foo'`) and
+`goto` labels, and it appears inside `"` strings and `//` comments. The
+detection should use the real lexer's token boundaries, not a plain regex
+over the line, so that text inside a string or comment is never completed.
+
+### What the server offers
+
+The server reads the game's packages through `usagi-pkg`, using the game's
+`Paths` (`usagi_runtime::Game`), and a `Packages` instance that it keeps for
+the session (`Packages::get`, `Packages::add`, and `Packages::available` for
+the list of package names).
+
+Given the class and the path typed so far:
+
+- **Before the first `.`** (the package): the names of the packages on the
+  game's paths (`Packages::available`), with no reads of package contents.
+- **After the package and a `.`**: the groups and objects directly under the
+  typed path. These are the exports of the package whose `full_path` has this
+  prefix and one more segment (`Package::full_path`, `Package::class_name`).
+  Groups appear as segments and objects as items. Only the next segment is
+  offered, not the whole package, so lists stay short.
+- **The class**: an object reference's class is a class and accepts its
+  subclasses, so `Material'...'` accepts any object whose class extends
+  `Material`. Use `usagi_runtime::ClassIndex` for this. Names match ignoring
+  case, as `ObjectPattern` does, but insert the name as the package stores it.
+- **Imports** are references in another package, not objects this package
+  owns. Completion reads the target package's exports, so imports are not
+  offered.
+
+### Accepting an item
+
+The text edit replaces the partial segment after the last `.` (or after the
+quote) up to the cursor, not the whole literal. If the editor has already
+inserted a closing `'` after the cursor (many editors auto-pair quotes), the
+edit must not add a second one. The trigger characters are `.` and `'`. The
+client filters by the typed prefix, but the server also filters when a list is
+large and marks the result as incomplete, so the client asks again as the user
+types more.
+
+### Costs and caching
+
+A large package can have thousands of exports. `Package::open` reads the
+tables and leaves the data for later, so the tables are the cost to keep. A
+cache of opened packages, keyed by path and modification time, means a
+keystroke reads nothing from disk. A package that changes on disk (after a
+build) is reopened on its next use.
+
+### Limits
+
+- Packages are binary and change only when they're built. An object a mod is
+  about to write, in its own source, isn't in any package yet. Completing
+  those needs the source's declarations (`usagi-core`'s `SourceClasses`) as a
+  second source, which is a separate piece of work.
+- If the package isn't on the game's paths, there's nothing to complete. The
+  server should say which packages it searched, not show an empty list.
+
+### Related
+
+The same lookup gives hover and go-to-definition on an object literal (the
+export it names, its class and properties), and a lint could check every
+object literal against the packages (`usagi lint`), reporting a reference to
+an object that doesn't exist. That lint is only as good as the game install it
+runs against, so it should say which packages it checked.
+
+## How this shapes the server
+
+- **Two sources of context.** Completion inside an object literal uses the
+  lexer and the package index. Completion of members, locals and functions
+  uses the AST and symbols, which need a tree. The server should keep these
+  separate, so the first doesn't wait on the second.
+- **A long-lived runtime.** The package index is the start of the "persistent
+  runtime" in [WISHLIST.md](WISHLIST.md#a-persistent-runtime). The server
+  should hold one `Packages` per game for the session, not reopen the game on
+  each request.
+- **Position in the text.** Completion needs the cursor's line and the text
+  before it. The server keeps the document's text up to date from the editor's
+  change events, so it doesn't reread the file.
+
+## The server as built
+
+- **`usagi lsp`.** The server is a command of the CLI (`crates/usagi-cli/src/lsp/`),
+  so an editor needs only the `usagi` binary. It isn't a crate of its own
+  because it reads the CLI's configuration (`config.rs`) as `usagi lint` and
+  `usagi format` do.
+- **`lsp-server` and `lsp-types`**, rust-analyzer's synchronous library,
+  with no async runtime.
+  - **Threads.** The main loop (`server.rs`) waits on the connection, on the
+    worker's results and on a timer, and handles messages in the order they
+    come. Parsing and formatting run on one worker thread (`worker.rs`) with
+    the parser's large stack (`check::STACK_SIZE`).
+  - **The pause.** A change is parsed 250 ms after the last one, and a
+    document just opened is parsed at once. Of the parses waiting, the worker
+    runs only each document's latest.
+  - **Stale results.** A result for a version that has since changed is
+    dropped.
+- **Configuration.** For each file, the server finds the configuration from
+  the file's folder (`config::find`, `with_default_mod`) and keeps it by its
+  path, since loading one reads the game's `Object` for its operator
+  precedences. A document that isn't a file takes the first workspace
+  folder's. Everything is loaded again when the editor reports that a
+  `usagi.toml` changed (`workspace/didChangeWatchedFiles`, which the client
+  registers).
+- **Text and encoding.** The editor sends decoded text, so the server never
+  reads the file. The VS Code extension sets `files.encoding` to
+  `iso88591` for UnrealScript, to read files as UCC does. A UTF-16 file is
+  recognised by its byte order mark. Positions are UTF-16 code units
+  (`document.rs`).
+- **Syntax errors.** pest's position is the furthest the parser got. When
+  only whitespace and comments, over a line break, separate it from the
+  token before, the error marks that token's last character instead: the
+  usual mistake is a missing `;` at the end of the line before.
+- **The last good tree** of each document is kept, but nothing uses it yet.
+  While the text doesn't parse, only its syntax error is reported. The
+  problems found in the last good tree aren't shown, since their spans would
+  drift with the edits (see [above](#whats-most-disruptive-while-typing-options-1-to-3)).
+- **The VS Code extension** is in `editors/vscode`. It's plain JavaScript
+  using `vscode-languageclient`, and its README says how to run it from the
+  repository.
+
+## Milestones
+
+1. **Diagnostics end to end (built).** This covers:
+   - the document store;
+   - parsing after a pause;
+   - syntax errors, recovered problems, and the lints selected for the file,
+     as `usagi lint` reports them for that file;
+   - quick fixes from lints' `Fix`es, and `source.fixAll.usagi` for every
+     safe fix;
+   - document formatting;
+   - the VS Code extension.
+2. **A lexer and semantic tokens.** A lexer that never fails, in `usagi-core`
+   (`lexer.rs`), building on `source::comment_ranges`. On the corpus, every
+   file lexes, and the tokens tile the text. Highlighting comes from
+   `semanticTokens` alone: the extension has no TextMate grammar. When the
+   last good tree is current, its symbols tell classes, functions, locals,
+   parameters and properties apart.
+3. **Object literal completion**, as [designed above](#object-reference-completion).
+   Some of `usagi-pkg`'s behaviour gets in the way:
+   - `Packages` never lists a folder again, and keeps every lookup, failed
+     ones included. The server has to make a new `Packages` when the game's
+     packages change (after a build).
+   - `Package::open` panics if the file changes before an export's data is
+     first read. Completion needs only the tables, so it shouldn't read
+     exports' data.
+   - `ClassIndex` reads every `.u` file in full. To check whether a class
+     extends another, use `Packages::find_class` and `superclass`, one
+     class at a time.
+4. **Stale trees, chunked reparsing and navigation.** This covers:
+   - moving the last good tree's spans with each edit, and showing its
+     problems while the text doesn't parse;
+   - chunked reparsing;
+   - hover and go-to-definition, within the file (`SymbolTable`), then
+     across the project (`Project`), and for object literals.
+5. **The lints that need the project.** Index the workspace
+   (`Project::build`, as `usagi lint` does), run them on save, and index a
+   file again when it changes.
+6. **A tolerant grammar**, if member completion in broken code needs it.

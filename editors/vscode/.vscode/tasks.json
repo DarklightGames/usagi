@@ -1,0 +1,12 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "build usagi",
+      "type": "shell",
+      "options": { "cwd": "${workspaceFolder}/../.." },
+      "command": "cargo build -p usagi-cli",
+      "problemMatcher": ["$rustc"]
+    }
+  ]
+}

@@ -56,6 +56,14 @@ pub enum IndentStyle {
 pub fn format_options(
     config: &LoadedConfig,
 ) -> Result<usagi_core::format::FormatOptions, ConfigError> {
+    format_options_with(config, game_precedences(&game_root(config)))
+}
+
+/// [`format_options`], with the game's precedences already worked out.
+pub fn format_options_with(
+    config: &LoadedConfig,
+    precedences: Precedences,
+) -> Result<usagi_core::format::FormatOptions, ConfigError> {
     use usagi_core::format::{FormatOptions, Indent};
     let format = &config.file.format;
     let defaults = FormatOptions::default();
@@ -79,7 +87,7 @@ pub fn format_options(
         max_one_per_line_arguments: format
             .max_one_per_line_arguments
             .unwrap_or(defaults.max_one_per_line_arguments),
-        precedences: game_precedences(&game_root(config)),
+        precedences,
     })
 }
 

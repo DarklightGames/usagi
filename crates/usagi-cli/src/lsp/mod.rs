@@ -1,0 +1,118 @@
+//! `usagi lsp`: a language server, over standard input and output (see
+//! `docs/LANGUAGE_SERVER.md`).
+//!
+//! The main loop ([`server`]) keeps the documents and answers the editor; a
+//! worker thread ([`worker`]) parses and formats them, since the parser needs
+//! a large stack and takes long enough on a big file that the editor
+//! shouldn't wait on it.
+
+mod analysis;
+mod document;
+mod server;
+mod worker;
+
+use std::path::PathBuf;
+
+use lsp_server::Connection;
+use lsp_types::{
+    CodeActionKind, CodeActionOptions, CodeActionProviderCapability, InitializeParams, OneOf,
+    ServerCapabilities, ServerInfo, TextDocumentSyncCapability, TextDocumentSyncKind, Uri,
+};
+
+/// Runs the server on standard input and output until the editor shuts it
+/// down.
+pub fn run_stdio() -> Result<(), String> {
+    let (connection, io_threads) = Connection::stdio();
+    run(connection)?;
+    io_threads.join().map_err(|e| e.to_string())
+}
+
+/// Runs the server on `connection`: initializes, then answers until the
+/// editor shuts it down.
+pub fn run(connection: Connection) -> Result<(), String> {
+    let (id, params) = connection.initialize_start().map_err(|e| e.to_string())?;
+    let params: InitializeParams = serde_json::from_value(params).map_err(|e| e.to_string())?;
+    let result = serde_json::json!({
+        "capabilities": capabilities(),
+        "serverInfo": ServerInfo {
+            name: "usagi".to_string(),
+            version: Some(env!("CARGO_PKG_VERSION").to_string()),
+        },
+    });
+    connection
+        .initialize_finish(id, result)
+        .map_err(|e| e.to_string())?;
+
+    let (jobs, job_receiver) = crossbeam_channel::unbounded();
+    let (results, result_receiver) = crossbeam_channel::unbounded();
+    let worker = worker::spawn(
+        job_receiver,
+        results,
+        connection.sender.clone(),
+        roots(&params),
+    );
+    let outcome =
+        server::Server::new(connection.sender.clone(), jobs, result_receiver).run(&connection);
+    // The server has dropped the job queue, so the worker finishes.
+    let _ = worker.join();
+    outcome
+}
+
+fn capabilities() -> ServerCapabilities {
+    ServerCapabilities {
+        text_document_sync: Some(TextDocumentSyncCapability::Kind(
+            TextDocumentSyncKind::INCREMENTAL,
+        )),
+        document_formatting_provider: Some(OneOf::Left(true)),
+        code_action_provider: Some(CodeActionProviderCapability::Options(CodeActionOptions {
+            code_action_kinds: Some(vec![
+                CodeActionKind::QUICKFIX,
+                CodeActionKind::from(server::FIX_ALL),
+            ]),
+            ..CodeActionOptions::default()
+        })),
+        ..ServerCapabilities::default()
+    }
+}
+
+/// The workspace's folders, for documents that aren't files.
+fn roots(params: &InitializeParams) -> Vec<PathBuf> {
+    match &params.workspace_folders {
+        Some(folders) => folders.iter().filter_map(|f| uri_to_path(&f.uri)).collect(),
+        #[allow(deprecated)]
+        None => params.root_uri.iter().filter_map(uri_to_path).collect(),
+    }
+}
+
+/// The path of a `file:` URI, or `None` for any other (an unsaved document).
+pub fn uri_to_path(uri: &Uri) -> Option<PathBuf> {
+    let rest = uri.as_str().strip_prefix("file://")?;
+    // Past the authority, which is empty for a local file.
+    let path = percent_decode(&rest[rest.find('/')?..])?;
+    // `file:///C:/x` is `C:/x` on Windows.
+    let path = match path.as_bytes() {
+        [b'/', drive, b':', ..] if cfg!(windows) && drive.is_ascii_alphabetic() => &path[1..],
+        _ => &path,
+    };
+    Some(PathBuf::from(path))
+}
+
+fn percent_decode(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = text.get(i + 1..i + 3)?;
+            decoded.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            decoded.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(decoded).ok()
+}
+
+#[cfg(test)]
+mod tests;
