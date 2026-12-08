@@ -41,7 +41,7 @@ classes, in code only.
    rename of code only can't follow.
 4. **Phase 2, members** through the index. **Built**, except labels, which
    stay refused: other code jumps to them by name in strings.
-5. **Phase 3, classes**, with the file rename.
+5. **Phase 3, classes**, with the file rename. **Built.**
 
 ## Type names with spans
 
@@ -194,3 +194,27 @@ wrong; set its encoding for UnrealScript files (VS Code: `files.encoding`).
 members one after another in memory, checks that every changed file parses,
 that the declaration has the same uses afterwards and none uncertain, and
 that the project has no more problems than before.
+
+## Phase 3: classes
+
+A class is renamed from its declaration or any use of its name: `extends`,
+`within`, `dependson`, types, `class<...>`, casts, `Class'...'` and
+`class'Pkg.Name'` literals, `Begin Object Class=`, and `Class.Member`. Only
+the class part of a qualified name changes.
+
+The edit is `documentChanges`: the text edits of every file, in the files as
+they are, then a `RenameFile` of `Foo.uc` to `Bar.uc` in its folder. The
+editor has to say it handles `documentChanges` and the `rename` resource
+operation (`workspace.workspaceEdit`); otherwise the rename is refused, as
+a class renamed without its file doesn't compile.
+
+Refused, as well as what members are:
+
+- A `native` class.
+- A name that's a class already, or a struct or enum somewhere in the
+  project (a bare type name finds classes first, so uses of the struct would
+  become uses of the class).
+- A file not named for its class, or a file of the new name that exists.
+
+Names inside strings and name literals, `.ini` and `.int` files and saved
+packages keep the old name, as decided above.

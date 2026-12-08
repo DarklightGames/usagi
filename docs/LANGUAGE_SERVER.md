@@ -386,7 +386,8 @@ runs against, so it should say which packages it checked.
      - **Rename** (`prepareRename`, `rename`) of locals and arguments, from
        the last tree, and of class members, across files, through the
        project index (`project.rs`), with refusals for what would change
-       the code's meaning; classes are next, see [RENAME.md](RENAME.md).
+       the code's meaning; and of classes, with their files, for editors that
+       can rename files in an edit. See [RENAME.md](RENAME.md).
      - **Signature help** (`signature.rs`) shows the declaration of the
        function the cursor is calling, with the parameter it's at
        highlighted (`(` and `,` trigger it). The call is found with the

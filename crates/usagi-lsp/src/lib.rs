@@ -77,6 +77,13 @@ pub fn run(connection: Connection) -> Result<(), String> {
         .and_then(|c| c.completion_list.as_ref())
         .and_then(|l| l.item_defaults.as_ref())
         .is_some_and(|defaults| defaults.iter().any(|d| d == "editRange"));
+    let rename_files = (params.capabilities.workspace.as_ref())
+        .and_then(|w| w.workspace_edit.as_ref())
+        .is_some_and(|e| {
+            e.document_changes == Some(true)
+                && (e.resource_operations.as_ref())
+                    .is_some_and(|ops| ops.contains(&lsp_types::ResourceOperationKind::Rename))
+        });
     let outcome = server::Server::new(
         connection.sender.clone(),
         jobs,
@@ -84,6 +91,7 @@ pub fn run(connection: Connection) -> Result<(), String> {
         completions,
         refresh,
         item_defaults,
+        rename_files,
     )
     .run(&connection);
     // The server has dropped the queues, so the threads finish.

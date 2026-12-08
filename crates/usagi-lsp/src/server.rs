@@ -72,6 +72,8 @@ pub struct Server {
     /// Whether the editor takes the range completion items replace from
     /// the list's defaults.
     item_defaults: bool,
+    /// Whether the editor can rename files as part of an edit.
+    rename_files: bool,
 }
 
 impl Server {
@@ -82,6 +84,7 @@ impl Server {
         completions: Sender<completion::Job>,
         refresh: bool,
         item_defaults: bool,
+        rename_files: bool,
     ) -> Self {
         Server {
             client,
@@ -96,6 +99,7 @@ impl Server {
             refresh,
             last_request: 0,
             item_defaults,
+            rename_files,
         }
     }
 
@@ -393,6 +397,7 @@ impl Server {
             table: tree.result.symbols.clone(),
             offset,
             new_name,
+            rename_files: self.rename_files,
             open,
             workspace: Vec::new(),
             roots: Vec::new(),

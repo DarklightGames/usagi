@@ -88,6 +88,9 @@ pub struct Rename {
     pub table: SymbolTable,
     pub offset: usize,
     pub new_name: Option<String>,
+    /// Whether the editor can rename a file in the edit, as renaming a class
+    /// needs.
+    pub rename_files: bool,
     /// The other documents the editor has open, with their text.
     pub open: Vec<(PathBuf, String)>,
     /// The workspace's folders: a rename never changes a file outside them.
@@ -296,6 +299,16 @@ impl Projects {
         }
         let (subject, span) = usagi_core::project_refs::subject_at(project, class, rename.offset)
             .ok_or("there's no name to rename here")?;
+        let renaming_class = match subject {
+            usagi_core::project_refs::Subject::Class(class) => Some(class),
+            _ => None,
+        };
+        if renaming_class.is_some() && !rename.rename_files {
+            return Err(
+                "renaming a class renames its file, and the editor can't rename files in an edit"
+                    .into(),
+            );
+        }
         let uses = usagi_core::project_refs::uses(project, subject);
         let name = usagi_core::project_refs::subject_name(project, subject);
         usagi_core::project_refs::check_rename(project, subject, name.as_str(), &uses)?;
@@ -324,6 +337,22 @@ impl Projects {
                 }
             ));
         }
+        // The file is named for its class.
+        let class_file = match renaming_class {
+            Some(class) => {
+                let file = project.origin(class).path.clone();
+                let stem = file.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+                if !stem.eq_ignore_ascii_case(name.as_str()) {
+                    return Err(format!(
+                        "{} isn't named for its class `{}`",
+                        file.display(),
+                        name.as_str()
+                    ));
+                }
+                Some(file)
+            }
+            None => None,
+        };
         let files: std::collections::BTreeSet<&PathBuf> = (uses.found.iter())
             .map(|u| &project.origin(u.class).path)
             .collect();
@@ -375,8 +404,47 @@ impl Projects {
                 .collect();
             changes.insert(uri, edits);
         }
+        let Some(file) = class_file else {
+            return Ok(serde_json::to_value(lsp_types::WorkspaceEdit {
+                changes: Some(changes),
+                ..lsp_types::WorkspaceEdit::default()
+            })
+            .expect("an edit is JSON"));
+        };
+        // The text edits first, in the files as they are, then the file.
+        use lsp_types::{DocumentChangeOperation, ResourceOp};
+        let mut operations: Vec<DocumentChangeOperation> = changes
+            .into_iter()
+            .map(|(uri, edits)| {
+                DocumentChangeOperation::Edit(lsp_types::TextDocumentEdit {
+                    text_document: lsp_types::OptionalVersionedTextDocumentIdentifier {
+                        uri,
+                        version: None,
+                    },
+                    edits: edits.into_iter().map(lsp_types::OneOf::Left).collect(),
+                })
+            })
+            .collect();
+        let extension = file.extension().and_then(|e| e.to_str()).unwrap_or("uc");
+        let renamed = file.with_file_name(format!("{new_name}.{extension}"));
+        if renamed.exists() {
+            return Err(format!("{} already exists", renamed.display()));
+        }
+        let old_uri = if file == path {
+            rename.uri.clone()
+        } else {
+            crate::path_to_uri(&file).ok_or("a file has no URI")?
+        };
+        operations.push(DocumentChangeOperation::Op(ResourceOp::Rename(
+            lsp_types::RenameFile {
+                old_uri,
+                new_uri: crate::path_to_uri(&renamed).ok_or("a file has no URI")?,
+                options: None,
+                annotation_id: None,
+            },
+        )));
         Ok(serde_json::to_value(lsp_types::WorkspaceEdit {
-            changes: Some(changes),
+            document_changes: Some(lsp_types::DocumentChanges::Operations(operations)),
             ..lsp_types::WorkspaceEdit::default()
         })
         .expect("an edit is JSON"))

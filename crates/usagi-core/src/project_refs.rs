@@ -555,8 +555,9 @@ pub fn check_rename(
     new_name: &str,
     uses: &Uses,
 ) -> Result<(), String> {
-    let Subject::Declaration(declaration) = subject else {
-        return Err("renaming a class isn't supported yet".to_string());
+    let declaration = match subject {
+        Subject::Declaration(declaration) => declaration,
+        Subject::Class(class) => return check_class_rename(project, class, new_name),
     };
     let symbol = project.symbol(declaration);
     let name = symbol.name.as_str();
@@ -676,6 +677,36 @@ pub fn check_rename(
     }
     if matches!(symbol.kind, SymbolKind::EnumValue { .. }) && project.is_global_name(new_name) {
         return Err(format!("`{new_name}` is already the name of an enum value"));
+    }
+    Ok(())
+}
+
+/// Why a class can't be renamed to `new_name`: C++ names it, the project has
+/// a class of that name, or a struct or enum that the name would be taken
+/// for (UCC looks classes up first).
+fn check_class_rename(project: &Project, class: ClassId, new_name: &str) -> Result<(), String> {
+    let name = project.name(class);
+    if project.table(class).class().is_some_and(|c| c.is_native) {
+        return Err(format!("`{name}` is a native class: native code names it"));
+    }
+    if name.eq_ignore_ascii_case(new_name) {
+        return Ok(());
+    }
+    if project.class(new_name).is_some() {
+        return Err(format!("there's already a class `{new_name}`"));
+    }
+    for other in project.classes() {
+        let table = project.table(other);
+        let declared = table.iter().any(|(_, s)| {
+            matches!(s.kind, SymbolKind::Struct | SymbolKind::Enum)
+                && s.name.as_str().eq_ignore_ascii_case(new_name)
+        });
+        if declared {
+            return Err(format!(
+                "`{new_name}` is a struct or enum of {}, and would be taken for it",
+                project.name(other)
+            ));
+        }
     }
     Ok(())
 }

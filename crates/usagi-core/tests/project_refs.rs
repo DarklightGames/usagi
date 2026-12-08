@@ -631,10 +631,11 @@ fn checking_a_rename() {
     // A function is renamed with its overrides: Kiosk's collides, too.
     assert!(check("Shop", Namespace::Function, "Sell", "Hook2").is_err());
     assert_eq!(check("Shop", Namespace::Function, "Sell", "Buy"), Ok(()));
-    // Not yet: classes, locals and labels.
+    // A class is renamed too (see `checking_a_class_rename`), but not locals
+    // and labels.
     let class = Subject::Class(world.class("Shop"));
     let uses = project_refs::uses(&world.project, class);
-    assert!(project_refs::check_rename(&world.project, class, "Store", &uses).is_err());
+    assert!(project_refs::check_rename(&world.project, class, "Store", &uses).is_ok());
     let world = build(&[
         ("", OBJECT),
         (
@@ -652,4 +653,35 @@ fn checking_a_rename() {
         let error = project_refs::check_rename(&world.project, subject, "Z", &uses).unwrap_err();
         assert!(error.contains("isn't supported"), "{error}");
     }
+}
+
+#[test]
+fn checking_a_class_rename() {
+    let world = build(&[
+        ("", OBJECT),
+        (
+            "",
+            "class Shop extends Object;\nstruct Crate { var int N; };\n",
+        ),
+        ("", "class Kiosk extends Shop;\n"),
+        ("", "class Fixed extends Object native;\n"),
+    ]);
+    let check = |class: &str, new: &str| {
+        let subject = Subject::Class(world.class(class));
+        let uses = project_refs::uses(&world.project, subject);
+        project_refs::check_rename(&world.project, subject, new, &uses)
+    };
+    assert_eq!(check("Kiosk", "Stall"), Ok(()));
+    assert_eq!(check("Kiosk", "KIOSK"), Ok(()));
+    assert!(
+        check("Kiosk", "Shop")
+            .unwrap_err()
+            .contains("already a class")
+    );
+    assert!(
+        check("Kiosk", "Crate")
+            .unwrap_err()
+            .contains("struct or enum")
+    );
+    assert!(check("Fixed", "Free").unwrap_err().contains("native"));
 }

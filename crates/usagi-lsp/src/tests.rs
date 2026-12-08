@@ -1039,6 +1039,95 @@ fn renames_members_across_files() {
 }
 
 #[test]
+fn renames_a_class_and_its_file() {
+    use lsp_types::request::Rename;
+    use lsp_types::{
+        ClientCapabilities, DocumentChangeOperation, DocumentChanges, RenameParams,
+        ResourceOperationKind, TextDocumentPositionParams, WorkspaceClientCapabilities,
+        WorkspaceEdit, WorkspaceEditClientCapabilities,
+    };
+
+    let game = tempfile::tempdir().unwrap();
+    let root = game.path();
+    std::fs::create_dir_all(root.join("System")).unwrap();
+    std::fs::write(
+        root.join("System").join("Default.ini"),
+        "[Core.System]\r\nPaths=../System/*.u\r\n",
+    )
+    .unwrap();
+    let core = root.join("Core").join("Classes");
+    std::fs::create_dir_all(&core).unwrap();
+    std::fs::write(core.join("Object.uc"), "class Object;\n").unwrap();
+    let mine = root.join("Mine").join("Classes");
+    std::fs::create_dir_all(&mine).unwrap();
+    std::fs::write(mine.join("Base.uc"), "class Base extends Object;\n").unwrap();
+    let text = "class Foo extends Base;\nvar Base Other;\nfunction F() { Other = Base(Self); }\n";
+    std::fs::write(mine.join("Foo.uc"), text).unwrap();
+    let foo = uri(&mine.join("Foo.uc"));
+    let rename = |client: &mut Client, line, column, new: &str| {
+        let params = RenameParams {
+            text_document_position: TextDocumentPositionParams::new(
+                TextDocumentIdentifier::new(foo.clone()),
+                Position::new(line, column),
+            ),
+            new_name: new.to_string(),
+            work_done_progress_params: Default::default(),
+        };
+        let found = client.request(Rename::METHOD, params)?;
+        Ok::<_, i32>(serde_json::from_value::<WorkspaceEdit>(found).unwrap())
+    };
+
+    // Without file operations, the editor can't follow the file.
+    let mut client = Client::start(Some(root));
+    client.open(&foo, text);
+    client.diagnostics();
+    assert!(rename(&mut client, 1, 6, "Root").is_err());
+    client.shutdown();
+
+    let capabilities = ClientCapabilities {
+        workspace: Some(WorkspaceClientCapabilities {
+            workspace_edit: Some(WorkspaceEditClientCapabilities {
+                document_changes: Some(true),
+                resource_operations: Some(vec![ResourceOperationKind::Rename]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let mut client = Client::start_with(Some(root), capabilities);
+    client.open(&foo, text);
+    client.diagnostics();
+    // From a use of the class: its own file's edits, then the file.
+    let edit = rename(&mut client, 1, 6, "Root").unwrap();
+    let Some(DocumentChanges::Operations(operations)) = edit.document_changes else {
+        panic!("{edit:?}");
+    };
+    let base_uri = uri(&mine.join("Base.uc"));
+    let root_uri = uri(&mine.join("Root.uc"));
+    let mut edited = 0;
+    for operation in &operations[..operations.len() - 1] {
+        let DocumentChangeOperation::Edit(edit) = operation else {
+            panic!("{operation:?}");
+        };
+        edited += edit.edits.len();
+    }
+    // The class's own name, a parent, a type and a cast.
+    assert_eq!(edited, 4);
+    let DocumentChangeOperation::Op(lsp_types::ResourceOp::Rename(file)) =
+        operations.last().unwrap()
+    else {
+        panic!("{operations:?}");
+    };
+    assert_eq!((&file.old_uri, &file.new_uri), (&base_uri, &root_uri));
+    // Refused: a class that's there, and the name of a file that's there.
+    assert!(rename(&mut client, 1, 6, "Foo").is_err());
+    std::fs::write(mine.join("Taken.uc"), "").unwrap();
+    assert!(rename(&mut client, 1, 6, "Taken").is_err());
+    client.shutdown();
+}
+
+#[test]
 fn signature_help_in_calls() {
     use lsp_types::request::SignatureHelpRequest;
     use lsp_types::{
