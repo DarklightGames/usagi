@@ -21,13 +21,15 @@ use lsp_types::{
 };
 use serde_json::{Value, json};
 use usagi_core::ProgramResult;
-use usagi_core::ast::{FunctionModifierType, FunctionTypeType, Identifier, PodType};
+use usagi_core::ast::{
+    FunctionArgumentModifier, FunctionModifierType, FunctionTypeType, Identifier, PodType,
+};
 use usagi_core::lexer::{Token, TokenKind, lex};
 use usagi_core::operators::Precedences;
 use usagi_core::project::{ClassId, Declaration, Parent};
 use usagi_core::project_lint;
 use usagi_core::symbols::{
-    Namespace, Operand, ScopeId, ScopeKind, SymbolKind, SymbolTable, TypeRef,
+    ConstValue, Namespace, Operand, ScopeId, ScopeKind, SymbolKind, SymbolTable, TypeRef,
 };
 use usagi_core::typing::{self, Typed};
 
@@ -406,6 +408,8 @@ struct Item {
     kind: CompletionItemKind,
     /// The line that declares it.
     detail: Option<String>,
+    /// Its type, or what a function returns, as it's written.
+    type_: Option<String>,
     /// The class that declares it.
     owner: Option<String>,
     /// The comments above its declaration.
@@ -423,6 +427,7 @@ impl Item {
             label: label.to_string(),
             kind,
             detail: None,
+            type_: None,
             owner: None,
             documentation: None,
             order: (group, 0),
@@ -484,8 +489,17 @@ pub(crate) fn answer(
                 "sortText": format!("{group}{depth:04}"),
                 "data": [generation, i],
             });
+            // The type follows the label, after a space, as the editor
+            // shows the detail right against it; the class is on the right.
+            let mut label = serde_json::Map::new();
+            if let Some(type_) = item.type_ {
+                label.insert("detail".into(), json!(format!(" {type_}")));
+            }
             if let Some(owner) = item.owner {
-                value["labelDetails"] = json!({ "description": owner });
+                label.insert("description".into(), json!(owner));
+            }
+            if !label.is_empty() {
+                value["labelDetails"] = Value::Object(label);
             }
             if snippet.is_some() {
                 value["insertTextFormat"] = json!(InsertTextFormat::SNIPPET);
@@ -653,7 +667,10 @@ fn typed_items(session: &mut Session, typed: &Typed) -> Vec<Item> {
     }
     match &typed.type_ {
         TypeRef::Array(_) => vec![
-            Item::plain("Length", CompletionItemKind::FIELD, 1),
+            Item {
+                type_: Some("int".into()),
+                ..Item::plain("Length", CompletionItemKind::FIELD, 1)
+            },
             Item {
                 arguments: Some(true),
                 ..Item::plain("Insert", CompletionItemKind::METHOD, 1)
@@ -732,30 +749,47 @@ fn scope_items(
     scope: ScopeId,
     context: &Context,
 ) -> Vec<Item> {
-    let mut items: Vec<Item> = (context.locals.iter().rev())
-        .map(|(name, type_)| Item {
-            detail: Some(format!("local {}", type_name(type_))),
-            ..Item::plain(name.as_str(), CompletionItemKind::VARIABLE, 0)
-        })
-        .collect();
     let project = &session.project;
     let table = project.table(current);
+    // The function's declarations in the last tree, which say more than
+    // the text's (`out`, a static array's size, the declaring line).
+    let mut declared = Vec::new();
     let mut next = Some(scope);
     while let Some(id) = next {
         let s = table.scope(id);
         if s.kind == ScopeKind::Class {
             break;
         }
-        for &symbol in s.symbols() {
-            if table.symbol(symbol).kind.namespace() != Namespace::Label {
-                let declaration = Declaration {
-                    class: current,
-                    symbol,
-                };
-                items.push(declared_item(session, declaration, 0, 0));
-            }
-        }
+        declared.extend(
+            (s.symbols().iter().copied())
+                .filter(|&symbol| table.symbol(symbol).kind.namespace() != Namespace::Label),
+        );
         next = s.parent;
+    }
+    // The text's locals and arguments, which the tree may not have yet, or
+    // has with another type.
+    let in_tree = |name: &Identifier, type_: &TypeRef| {
+        declared.iter().any(|&symbol| {
+            let symbol = table.symbol(symbol);
+            symbol.name == *name
+                && matches!(&symbol.kind, SymbolKind::Argument { type_: t, .. }
+                    | SymbolKind::Local { type_: t, .. } if t == type_)
+        })
+    };
+    let mut items: Vec<Item> = (context.locals.iter().rev())
+        .filter(|(name, type_)| !in_tree(name, type_))
+        .map(|(name, type_)| Item {
+            detail: Some(format!("local {}", type_name(type_))),
+            type_: Some(type_name(type_)),
+            ..Item::plain(name.as_str(), CompletionItemKind::VARIABLE, 0)
+        })
+        .collect();
+    for symbol in declared {
+        let declaration = Declaration {
+            class: current,
+            symbol,
+        };
+        items.push(declared_item(session, declaration, 0, 0));
     }
     for (namespace, group) in [
         (Namespace::Value, 1),
@@ -799,14 +833,59 @@ fn declared_item(session: &Session, declaration: Declaration, group: u8, depth: 
     let kind = match &symbol.kind {
         SymbolKind::Const { .. } => CompletionItemKind::CONSTANT,
         SymbolKind::Variable { .. } | SymbolKind::StructMember { .. } => CompletionItemKind::FIELD,
+        SymbolKind::Argument { modifiers, .. }
+            if modifiers.contains(&FunctionArgumentModifier::Out) =>
+        {
+            CompletionItemKind::REFERENCE
+        }
         SymbolKind::Argument { .. } | SymbolKind::Local { .. } => CompletionItemKind::VARIABLE,
         SymbolKind::Enum => CompletionItemKind::ENUM,
         SymbolKind::EnumValue { .. } => CompletionItemKind::ENUM_MEMBER,
         SymbolKind::Struct => CompletionItemKind::STRUCT,
-        // States and labels aren't listed.
+        SymbolKind::Function { types, .. } if types.contains(&FunctionTypeType::Delegate) => {
+            CompletionItemKind::EVENT
+        }
+        // Operators, states and labels aren't listed.
         SymbolKind::Function { .. } | SymbolKind::State { .. } | SymbolKind::Label => {
             CompletionItemKind::METHOD
         }
+    };
+    let sized = |type_: &TypeRef, size: Option<String>| match size {
+        Some(size) => format!("{}[{size}]", type_name(type_)),
+        None => type_name(type_),
+    };
+    let type_ = match &symbol.kind {
+        SymbolKind::Variable {
+            type_,
+            array_size,
+            size_const,
+            ..
+        } => {
+            let size = array_size.map(|n| n.to_string());
+            Some(sized(
+                type_,
+                size.or(size_const.as_ref().map(|c| c.to_string())),
+            ))
+        }
+        SymbolKind::Argument {
+            type_, array_size, ..
+        }
+        | SymbolKind::Local { type_, array_size }
+        | SymbolKind::StructMember { type_, array_size } => {
+            Some(sized(type_, array_size.map(|n| n.to_string())))
+        }
+        SymbolKind::Const {
+            value: ConstValue::Integer(_),
+        } => Some("int".to_string()),
+        SymbolKind::Const {
+            value: ConstValue::Float(_),
+        } => Some("float".to_string()),
+        SymbolKind::EnumValue { enum_, .. } => {
+            let table = project.table(declaration.class);
+            Some(table.symbol(*enum_).name.to_string())
+        }
+        SymbolKind::Function { return_type, .. } => return_type.as_ref().map(type_name),
+        _ => None,
     };
     let arguments = matches!(symbol.kind, SymbolKind::Function { .. })
         .then(|| !project_lint::argument_names(project, declaration).is_empty());
@@ -817,6 +896,7 @@ fn declared_item(session: &Session, declaration: Declaration, group: u8, depth: 
         label: symbol.name.to_string(),
         kind,
         detail: text.map(|(text, _)| declaration_line(text, start).to_string()),
+        type_,
         owner: Some(project.name(declaration.class).to_string()),
         documentation: text.map(|(text, comments)| {
             let line_start = text[..start].rfind('\n').map_or(0, |i| i + 1);

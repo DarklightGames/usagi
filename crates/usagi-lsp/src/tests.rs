@@ -1094,6 +1094,7 @@ fn completes_members_and_names_in_code() {
          // How well.\n\
          var int Health;\n\
          const MaxHealth = 100;\n\
+         const Speed = 1.5;\n\
          enum EMood { M_Happy, M_Sad };\n\
          var private int Secret;\n\
          struct Hurt { var int Depth; };\n\
@@ -1104,6 +1105,7 @@ fn completes_members_and_names_in_code() {
          static function Make();\n\
          function Kill(int Damage, optional bool bGib);\n\
          function Stop();\n\
+         delegate OnHit(int Amount);\n\
          native(130) static final operator(24) bool && (bool A, skip bool B);\n",
     )
     .unwrap();
@@ -1136,10 +1138,10 @@ fn completes_members_and_names_in_code() {
     client.open(
         &foo,
         "class Foo extends Pawn;\n\
-         var int Own;\n\
-         function F(Pawn Other)\n\
+         var int Own; var int Spare[MaxHealth];\n\
+         function F(Pawn Other, out int Count)\n\
          {\n\
-         \x20   local Foo Mine;\n\
+         \x20   local Foo Mine; local int Counts[3];\n\
          \x20   \n\
          }\n",
     );
@@ -1157,7 +1159,7 @@ fn completes_members_and_names_in_code() {
     assert_eq!(
         labels(&items),
         [
-            "Friend", "Friends", "Health", "Kill", "LastHurt", "Make", "Scores", "Stop"
+            "Friend", "Friends", "Health", "Kill", "LastHurt", "Make", "OnHit", "Scores", "Stop"
         ]
     );
     let health = items.iter().find(|i| i.label == "Health").unwrap();
@@ -1168,6 +1170,29 @@ fn completes_members_and_names_in_code() {
         .description
         .as_deref();
     assert_eq!(owner, Some("Pawn"));
+    // Each one's type after it, or what it returns, a space apart, and the
+    // kind of thing it is.
+    let shown = |items: &[CompletionItem], label: &str| {
+        let item = items.iter().find(|i| i.label == label).unwrap();
+        let detail = item.label_details.as_ref().and_then(|d| d.detail.clone());
+        (detail, item.kind.unwrap())
+    };
+    use lsp_types::CompletionItemKind as K;
+    for (label, detail, kind) in [
+        ("Health", Some(" int"), K::FIELD),
+        ("Scores", Some(" int[4]"), K::FIELD),
+        ("LastHurt", Some(" Hurt"), K::FIELD),
+        ("Friends", Some(" array<Pawn>"), K::FIELD),
+        ("Friend", Some(" Pawn"), K::METHOD),
+        ("Stop", None, K::METHOD),
+        ("OnHit", None, K::EVENT),
+    ] {
+        assert_eq!(
+            shown(&items, label),
+            (detail.map(String::from), kind),
+            "{label}"
+        );
+    }
     // Its details when it's chosen.
     let resolve = |client: &mut Client, item: &CompletionItem| -> CompletionItem {
         let found = client.request(ResolveCompletionItem::METHOD, item).unwrap();
@@ -1210,7 +1235,7 @@ fn completes_members_and_names_in_code() {
 
     // A local's; the class's own first, then its parent's.
     let mine = labels(&typed(&mut client, "Mine."));
-    assert_eq!(mine[..3], ["F", "Own", "Friend"]);
+    assert_eq!(mine[..4], ["F", "Own", "Spare", "Friend"]);
     // Through members, calls, elements and casts; a struct's fields; an
     // array's own.
     for (text, expected) in [
@@ -1224,7 +1249,7 @@ fn completes_members_and_names_in_code() {
         ("Self.Ow", &["Own"]),
         (
             "default.",
-            &["Own", "Friends", "Health", "LastHurt", "Scores"],
+            &["Own", "Spare", "Friends", "Health", "LastHurt", "Scores"],
         ),
         ("Other.default.Health.", &[]),
         ("static.", &["Make"]),
@@ -1233,10 +1258,10 @@ fn completes_members_and_names_in_code() {
         ("Other.Health.default.", &[]),
         ("class'Pawn'.", &["default", "static"]),
         ("class'Nowhere'.", &["default", "static"]),
-        ("Super.", &["Friend", "Kill", "Make", "Stop"]),
-        ("Super(Pawn).", &["Friend", "Kill", "Make", "Stop"]),
+        ("Super.", &["Friend", "Kill", "Make", "OnHit", "Stop"]),
+        ("Super(Pawn).", &["Friend", "Kill", "Make", "OnHit", "Stop"]),
         ("Super(Nowhere).", &[]),
-        ("Global.", &["F", "Friend", "Kill", "Make", "Stop"]),
+        ("Global.", &["F", "Friend", "Kill", "Make", "OnHit", "Stop"]),
         ("Nowhere.", &[]),
         ("Texture'A.B'.", &[]),
         ("local Pawn.Hurt Fresh; Fresh.", &["Depth"]),
@@ -1249,9 +1274,20 @@ fn completes_members_and_names_in_code() {
         assert_eq!(found, expected, "{text}");
     }
 
+    let items = typed(&mut client, "Other.Friends.");
+    assert_eq!(shown(&items, "Length"), (Some(" int".into()), K::FIELD));
+    assert_eq!(shown(&items, "Remove"), (None, K::METHOD));
+    let items = typed(&mut client, "Other.LastHurt.");
+    assert_eq!(shown(&items, "Depth"), (Some(" int".into()), K::FIELD));
+
     // Any name: the function's locals and arguments, the class's members
     // and types, the project's classes and the language's words.
-    let items = typed(&mut client, "local array<int> Typed; local class<Pawn> K; ");
+    // Typed locals aren't in the last tree, since the statement after them
+    // isn't finished.
+    let items = typed(
+        &mut client,
+        "local array<int> Typed; local class<Pawn> K; A = ",
+    );
     let found = labels(&items);
     let expected = [
         "Typed",
@@ -1287,7 +1323,31 @@ fn completes_members_and_names_in_code() {
     assert_eq!(typed_local.detail.as_deref(), Some("local array<int>"));
     let k = resolve(&mut client, &named(&items, "K"));
     assert_eq!(k.detail.as_deref(), Some("local class<Pawn>"));
-    assert_eq!(edit(&typed_local).0, range((5, 49), (5, 49)));
+    assert_eq!(edit(&typed_local).0, range((5, 53), (5, 53)));
+    // The tree's say more than the text's: `out`, a static array's size.
+    for (label, detail, kind) in [
+        ("Typed", Some(" array<int>"), K::VARIABLE),
+        ("Count", Some(" int"), K::REFERENCE),
+        ("Counts", Some(" int[3]"), K::VARIABLE),
+        ("Other", Some(" Pawn"), K::VARIABLE),
+        ("Spare", Some(" int[MaxHealth]"), K::FIELD),
+        ("MaxHealth", Some(" int"), K::CONSTANT),
+        ("Speed", Some(" float"), K::CONSTANT),
+        ("M_Sad", Some(" EMood"), K::ENUM_MEMBER),
+        ("EMood", None, K::ENUM),
+        ("Pawn", None, K::CLASS),
+    ] {
+        assert_eq!(
+            shown(&items, label),
+            (detail.map(String::from), kind),
+            "{label}"
+        );
+    }
+    let counts = resolve(&mut client, &named(&items, "Counts"));
+    assert_eq!(
+        counts.detail.as_deref(),
+        Some("local Foo Mine; local int Counts[3];")
+    );
     // Outside a function: the class's.
     let items = complete(&mut client, 1, 12);
     assert!(labels(&items).contains(&"Own".to_string()));

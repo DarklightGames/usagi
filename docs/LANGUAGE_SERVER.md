@@ -478,15 +478,21 @@ runs against, so it should say which packages it checked.
      - `Super.`, `Super(Class).`: the parent's, or the class's, functions;
        `Global.`: the class's own;
      - a name alone: the function's locals and arguments (from the text and
-       the tree), the class's members (variables, consts, enum values and
+       the tree; the tree's when both have it with the same type, since
+       it knows `out` and a static array's size), the class's members (variables, consts, enum values and
        functions) and types, every class in the project's source (from the
        index, unparsed), and `Self`, `Super`, `Global`, `default`,
        `static`, `None`, `true` and `false`.
    - **Items.** Locals first, then members, nearest class first, then
      types, classes and words. A function is inserted with its parentheses
      (a snippet, with the cursor inside if it has arguments), unless
-     they're already written after the name. Each shows the class that
-     declares it.
+     they're already written after the name. Each shows its type after
+     its label (`labelDetails.detail`, with a space before it, as the
+     editor puts it right against the label): a variable's, with a static
+     array's size (`int[4]`), what a function returns, a const's (`int` or
+     `float`, from its value), an enum value's enum; and the class that
+     declares it on the right (`labelDetails.description`). Its kind marks
+     an `out` argument (a reference) and a delegate (an event).
    - **Size.** A name alone lists about 9,600 items on Darkest Hour, so the
      list is kept small: only items whose labels have what's typed in them,
      in order (the editor filters the rest itself, without asking again);

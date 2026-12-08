@@ -30,7 +30,9 @@ What it gives:
   `class'Pawn'.static.` (static functions), and `Super.`, `Super(Class).` and
   `Global.` (functions). Elsewhere (Ctrl+Space), every name the code can
   use: the function's locals and arguments, the class's members and types,
-  the project's classes. A function is inserted with its parentheses. It
+  the project's classes. Each shows its type (or what a function
+  returns) after its name, and the class that declares it. A function is
+  inserted with its parentheses. It
   works while the line is half typed, from the last version of the file that
   parsed and the locals the function declares in the text.
 - **Hover and Go to Definition (F12)** for names declared in the file,
