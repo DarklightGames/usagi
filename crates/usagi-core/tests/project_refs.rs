@@ -398,10 +398,30 @@ fn what_cant_be_told_is_uncertain() {
         SymbolKind::EnumValue { .. }
     ));
     let (found, uncertain) = world.uses(Subject::Declaration(calm));
+    // The only value of its name: the names written as it are it, in code
+    // and in `defaultproperties`, whichever enum is expected.
+    assert_eq!(found, ["Base:2:M_Calm", "Kid:5:M_Calm", "Kid:9:M_Calm"]);
+    assert_eq!(uncertain, Vec::<String>::new());
+    // With another enum's value of that name, they can't be told apart.
+    let again = build(&[
+        ("", OBJECT),
+        ("", "class Base extends Object;\nenum EMood { M_Calm };\n"),
+        ("", "class Other extends Object;\nenum EWish { M_Calm };\n"),
+        (
+            "",
+            "class Kid extends Object;\nvar Base.EMood Mood;\nfunction F() { if (Mood == M_Calm) Mood = M_Calm; }\n",
+        ),
+    ]);
+    let value = again
+        .project
+        .enum_values(again.declared("Base", Namespace::Type, "EMood"))[0];
+    let calm = Declaration {
+        class: again.class("Base"),
+        symbol: value,
+    };
+    let (found, uncertain) = again.uses(Subject::Declaration(calm));
     assert_eq!(found, ["Base:2:M_Calm"]);
-    // The values in code and in `defaultproperties` are an enum's, by the
-    // type expected; and `Other.Mood` is a member of an unknown type.
-    assert_eq!(uncertain, ["Kid:5:M_Calm", "Kid:9:M_Calm"]);
+    assert_eq!(uncertain, ["Kid:3:M_Calm", "Kid:3:M_Calm"]);
     // `Other.Mood` is a member of something that has none: not told apart
     // from the variable's own use.
     let mood = world.declared("Kid", Namespace::Value, "Mood");

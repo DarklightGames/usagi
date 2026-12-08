@@ -412,6 +412,10 @@ pub fn declaration_extent(text: &str, start: usize) -> (usize, usize) {
 /// The declaration with a name at `start`, as written over its lines (see
 /// [`declaration_extent`]), without the indentation they share.
 pub fn declaration_text(text: &str, start: usize) -> String {
+    // One value, not the whole enum.
+    if let Some(value) = enum_value(text, start) {
+        return value;
+    }
     // One parameter, not the whole list it's in.
     if let Some(parameter) = parameter(text, start) {
         return parameter;
@@ -430,6 +434,50 @@ pub fn declaration_text(text: &str, start: usize) -> String {
         })
         .collect();
     lines.join("\n").trim().to_string()
+}
+
+/// The value with a name at `start`, if it's in an enum's braces: its name,
+/// up to the `,` or `}` after it.
+fn enum_value(text: &str, start: usize) -> Option<String> {
+    use usagi_core::lexer::{TokenKind, lex};
+    let tokens = lex(text);
+    let significant: Vec<_> = tokens
+        .iter()
+        .filter(|t| {
+            !matches!(
+                t.kind,
+                TokenKind::Whitespace | TokenKind::LineComment | TokenKind::BlockComment
+            )
+        })
+        .collect();
+    let index = significant.iter().position(|t| t.span.start == start)?;
+    let word = |i: usize| &text[significant[i].span.clone()];
+    // The name follows the `{` or a `,`, and the braces are an enum's.
+    if !matches!(word(index.checked_sub(1)?), "{" | ",") {
+        return None;
+    }
+    let mut depth = 0;
+    let open = (0..index).rev().find(|&i| match word(i) {
+        "}" => {
+            depth += 1;
+            false
+        }
+        "{" if depth > 0 => {
+            depth -= 1;
+            false
+        }
+        "{" => true,
+        _ => false,
+    })?;
+    let header = open.checked_sub(2)?;
+    if !word(header).eq_ignore_ascii_case("enum") {
+        return None;
+    }
+    let end = (index..significant.len())
+        .find(|&i| matches!(word(i), "," | "}"))
+        .unwrap_or(significant.len());
+    let last = significant.get(end.checked_sub(1)?)?;
+    Some(text[start..last.span.end].trim().to_string())
 }
 
 /// The parameter with a name at `start`, if it's in a parentheses (a

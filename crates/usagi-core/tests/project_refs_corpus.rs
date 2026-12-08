@@ -92,6 +92,8 @@ fn corpus() {
         ("Pawn", Namespace::Function, "TakeDamage"),
         ("Actor", Namespace::Value, "Level"),
         ("Actor", Namespace::Function, "SetTimer"),
+        ("Actor", Namespace::Value, "PHYS_Falling"),
+        ("Actor", Namespace::Value, "ROLE_Authority"),
     ];
     for (class, namespace, name) in members {
         let Some(class_id) = project.class(class) else {

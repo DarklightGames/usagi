@@ -206,6 +206,10 @@ struct Search<'p> {
     /// [`subject_at`]), and what it was.
     at: Option<usize>,
     located: Option<(Resolved, Range<usize>)>,
+    /// Whether the subject is the only enum value of its name in the
+    /// project: a name nothing else declares that's written as it is can only
+    /// be it, whichever enum the code expects.
+    only_value: bool,
 }
 
 impl Search<'_> {
@@ -319,7 +323,9 @@ impl Search<'_> {
             // An enum's value, found by the type expected: the project
             // can't say which enum's.
             let value = found.is_none() && project.is_global_name(name);
-            if value && self.named(name) {
+            if value && self.named(name) && self.only_value {
+                self.add(class, &used.span, UseKind::Inherited);
+            } else if value && self.named(name) {
                 self.doubt(class, &used.span, UseKind::Inherited);
             } else {
                 self.record(class, name, &used.span, found, UseKind::Inherited);
@@ -390,7 +396,11 @@ impl Search<'_> {
                 self.record(class, name, &span, found, UseKind::Default);
             } else if self.named(name) && !matches!(self.subject, Subject::Class(_)) {
                 let span = last_part(function.name.as_str(), &function.span);
-                self.doubt(class, &span, UseKind::Default);
+                if self.only_value {
+                    self.add(class, &span, UseKind::Default);
+                } else {
+                    self.doubt(class, &span, UseKind::Default);
+                }
             }
         }
         for member in table.default_members() {
@@ -455,6 +465,18 @@ pub fn uses(project: &Project, subject: Subject) -> Uses {
         }
         Subject::Class(class) => (HashSet::new(), project.name(class).to_string()),
     };
+    let only_value = matches!(
+        subject,
+        Subject::Declaration(d) if matches!(project.symbol(d).kind, SymbolKind::EnumValue { .. })
+    ) && project
+        .classes()
+        .flat_map(|class| project.table(class).iter())
+        .filter(|(_, s)| {
+            matches!(s.kind, SymbolKind::EnumValue { .. })
+                && s.name.as_str().eq_ignore_ascii_case(&name)
+        })
+        .count()
+        == 1;
     let mut search = Search {
         project,
         subject,
@@ -464,6 +486,7 @@ pub fn uses(project: &Project, subject: Subject) -> Uses {
         uncertain: Vec::new(),
         at: None,
         located: None,
+        only_value,
     };
     for class in project.classes() {
         search.class(class);
@@ -536,6 +559,7 @@ fn subject_exactly_at(
         uncertain: Vec::new(),
         at: Some(at),
         located: None,
+        only_value: false,
     };
     search.class(class);
     let (resolved, span) = search.located?;

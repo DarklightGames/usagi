@@ -109,7 +109,9 @@ Where the names come from, all recorded by the symbol table:
 These are `uncertain`, so a rename refuses rather than miss them:
 
 - An enum's value written where its enum is known only by the type expected
-  (`Mood == M_Calm`, `Mood=M_Calm` in `defaultproperties`), as UCC finds it.
+  (`Mood == M_Calm`, `Mood=M_Calm` in `defaultproperties`), as UCC finds it,
+  when another enum has a value of the same name. If the subject is the only
+  value of its name in the project, those names are it.
 - A member of something whose type isn't known, such as `default.X.Member`
   (the table doesn't give a `default.X` access a type yet).
 - A member through a name that isn't a function's, an object's or a
