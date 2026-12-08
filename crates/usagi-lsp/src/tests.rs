@@ -891,3 +891,84 @@ fn names_from_other_classes_are_coloured_once_looked_up() {
     assert!(types.contains(&(Kind::EnumMember as u32)), "{types:?}");
     client.shutdown();
 }
+
+#[test]
+fn the_project_lints_run_after_each_parse() {
+    let game = tempfile::tempdir().unwrap();
+    let root = game.path();
+    std::fs::create_dir_all(root.join("System")).unwrap();
+    std::fs::write(
+        root.join("System").join("Default.ini"),
+        "[Core.System]\r\nPaths=../System/*.u\r\n",
+    )
+    .unwrap();
+    let core = root.join("Core").join("Classes");
+    std::fs::create_dir_all(&core).unwrap();
+    let object = core.join("Object.uc");
+    std::fs::write(&object, "class Object;\nvar int Flags;\n").unwrap();
+    let mine = root.join("Mine").join("Classes");
+    std::fs::create_dir_all(&mine).unwrap();
+    let text = "class Foo extends Object;\nfunction F() { A = Flags; Gone(); }\n";
+    std::fs::write(mine.join("Foo.uc"), text).unwrap();
+    let foo = uri(&mine.join("Foo.uc"));
+    let mut client = Client::start(None);
+    // The names nothing declares, and where, in the next diagnostics.
+    let undeclared = |client: &mut Client| {
+        let published = client.diagnostics();
+        (published.diagnostics.iter())
+            .filter(|d| code(d) == Some("C022"))
+            .map(|d| {
+                (
+                    d.range.start.line,
+                    d.message.split('`').nth(1).unwrap().to_string(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let both = |line| vec![(line, "A".to_string()), (line, "Gone".to_string())];
+
+    client.open(&foo, text);
+    // First the file's own problems, then those of the project lints.
+    assert_eq!(undeclared(&mut client), []);
+    assert_eq!(undeclared(&mut client), both(1));
+    // After an edit, the last ones stay, moved, until the lints run again.
+    client.change(&foo, 2, range((0, 0), (0, 0)), "\n");
+    assert_eq!(undeclared(&mut client), both(2));
+    assert_eq!(undeclared(&mut client), both(2));
+
+    // A class that changes on disk is read again; a file that doesn't
+    // parse is left out, and one that goes away is dropped.
+    std::fs::write(&object, "class Object;\nvar int Flags, A;\n").unwrap();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+    let file = std::fs::File::options().write(true).open(&object).unwrap();
+    file.set_modified(later).unwrap();
+    std::fs::write(core.join("Broken.uc"), "class {").unwrap();
+    client.change(&foo, 3, range((0, 0), (0, 0)), "\n");
+    let _ = undeclared(&mut client);
+    assert_eq!(undeclared(&mut client), [(3, "Gone".to_string())]);
+    // Another parent: the project is built again, and what `Foo` may
+    // inherit from `Missing` isn't known.
+    client.change(&foo, 4, range((2, 18), (2, 24)), "Missing");
+    let _ = undeclared(&mut client);
+    assert_eq!(undeclared(&mut client), []);
+    std::fs::remove_file(core.join("Broken.uc")).unwrap();
+
+    // A document that isn't on disk is a class of the project too.
+    let fresh = uri(&mine.join("Fresh.uc"));
+    client.open(
+        &fresh,
+        "class Fresh extends Object;\nfunction G() { Nope = 1; }\n",
+    );
+    let _ = undeclared(&mut client);
+    assert_eq!(undeclared(&mut client), [(1, "Nope".to_string())]);
+    let other = uri(&mine.join("Other.uc"));
+    // Only what's on disk and the document itself are in the project, so
+    // what a class may inherit from another unsaved one isn't known.
+    client.open(
+        &other,
+        "class Other extends Fresh;\nfunction H() { Nope = 2; }\n",
+    );
+    let _ = undeclared(&mut client);
+    assert_eq!(undeclared(&mut client), []);
+    client.shutdown();
+}

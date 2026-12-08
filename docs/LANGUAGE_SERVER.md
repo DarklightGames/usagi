@@ -403,18 +403,35 @@ runs against, so it should say which packages it checked.
        - references across the project, which needs every class (a
          background index, as `usagi lint` builds);
        - object literals.
-5. **The lints that need the project.** Index the workspace
-   (`Project::build`, as `usagi lint` does), run them on save, and index a
-   file again when it changes. Two gaps in C022 (`undeclared-name`) to
-   close then:
-   - **Show it in the editor.** The lookups thread's project holds only
-     the classes it has loaded, so it can't tell an undeclared name from
-     another class's enum value; C022 needs the full index.
-   - **Check calls (built in `usagi lint`).** C022 checks them when the
-     game's packages give it their classes' names
-     (`usagi_runtime::class_names`, `Context::with_compiled`), since
-     `Viewport(Player)` may be a cast to a class only they declare. The
-     server's index should give them too.
+5. **The lints that need the project (built)** (`project.rs`). They run
+   after each parse, on a thread of their own, against an index of every
+   class in the game's source, as `usagi lint` would run them.
+   - **The index** is every class file under the source roots (the mod's
+     first; `<root>/<Package>/Classes/*.uc`), each parsed for its symbol
+     table, in parallel, the first time a document asks: 1.3 s for Red
+     Orchestra with Darkest Hour. Before each run, the files are checked:
+     one that changed on disk is parsed again, and the folders are listed
+     again when they change; then the project is built again.
+   - **The document's own table** replaces its file's
+     (`Project::replace_table`), so the problems are those of the text in
+     the editor; a document not on disk is added. The project is built
+     again only when files changed on disk, or the document's class or
+     parent changed. A run after an edit takes about 60 ms on Darkest Hour.
+     Other open documents count as they were last linted, or as they are on
+     disk once the project is built again.
+   - **Only the lints enabled** for the file run
+     (`project_lint::lint_selected`): C022 by default, the others when the
+     configuration selects them.
+   - **C022 checks calls** with the names of the classes in the game's
+     compiled packages (`usagi_runtime::class_names`, read once per game,
+     from `Settings::game_dir`), as `usagi lint` does.
+   - **Publishing.** A document's problems are published twice: its own
+     after the parse, then with the project lints' once they've run. Until
+     they have, the last run's stay, moved with the edits, so they don't
+     flicker.
+   - **Not yet:** a class's packages read again after a build (the class
+     names are read once), and other documents linted again when a class
+     they use changes.
    Inlay hints come with the index (see the [wishlist](WISHLIST.md#language-server)):
    arguments' names at calls first, from the function's declaration, found
    as go-to-definition finds it; then enum values' numbers, constants'

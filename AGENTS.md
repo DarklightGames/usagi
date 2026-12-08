@@ -260,6 +260,7 @@ designs the server and marks what's built.
 | `classes.rs` | Names a document's table can't resolve, looked up in the project's source on a thread of its own: an index of class files by name, classes parsed when a lookup walks into them, and a small `Project` of them. |
 | `navigation.rs` | A document's last tree (`Tree`), and hover, go-to-definition and references within it, through the edits since. |
 | `edits.rs` | The edits made to a document since its last tree, to move the tree's spans to the text as it is now. |
+| `project.rs` | The lints that need the project, run on a document after each parse on a thread of their own, against an index of every class in the game's source, with the document's own table in its file's place. |
 | `completion.rs` | Where completion applies (the object reference the cursor is in, found with the lexer), and the thread that answers it. |
 | `library.rs` | The games' packages for completion: each game's `Packages`, made again when its packages change, the groups and objects under a path, and which classes extend which. |
 | `semantic.rs` | Highlighting: the lexer's tokens, with names coloured from the last tree's symbol table (`Names`). |

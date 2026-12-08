@@ -15,7 +15,9 @@
 //! rather than guess.
 
 use crate::ast::Identifier;
-use crate::symbols::{Access, Namespace, ScopeId, ScopeKind, SymbolId, SymbolKind, SymbolTable};
+use crate::symbols::{
+    Access, ClassInfo, Namespace, ScopeId, ScopeKind, SymbolId, SymbolKind, SymbolTable,
+};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -280,6 +282,38 @@ impl Project {
     /// Every class, in the order of their origins.
     pub fn classes(&self) -> impl Iterator<Item = ClassId> + use<> {
         (0..self.classes.len()).map(ClassId)
+    }
+
+    /// Puts `table` in place of `class`'s, as [`Project::build`] would have
+    /// indexed it, if it declares the same class with the same parent, so
+    /// that the classes stay linked as they are. Gives `table` back if it
+    /// doesn't: the project has to be built again. An enum or enum value
+    /// the old table declared and the new one doesn't still counts as
+    /// declared somewhere ([`Project::is_global_name`]).
+    pub fn replace_table(&mut self, class: ClassId, table: SymbolTable) -> Result<(), SymbolTable> {
+        let same = |info: Option<&ClassInfo>| {
+            info.map(|c| {
+                (
+                    c.name.to_lowercase(),
+                    c.parent.as_ref().map(|p| p.to_lowercase()),
+                )
+            })
+        };
+        if same(table.class()) != same(self.classes[class.0].table.class()) {
+            return Err(table);
+        }
+        let (members, states) = declarations(&table, &mut self.names);
+        for (_, symbol) in table.iter() {
+            if matches!(symbol.kind, SymbolKind::Enum | SymbolKind::EnumValue { .. }) {
+                let name = self.names.intern(&symbol.name);
+                self.global_names.insert(name);
+            }
+        }
+        let entry = &mut self.classes[class.0];
+        entry.table = table;
+        entry.members = members;
+        entry.states = states;
+        Ok(())
     }
 
     /// Cycles and duplicate classes.

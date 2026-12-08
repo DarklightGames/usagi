@@ -11,8 +11,8 @@ use crossbeam_channel::{Receiver, Sender};
 use lsp_server::{Message, Notification, RequestId, Response};
 use lsp_types::notification::{Notification as _, ShowMessage};
 use lsp_types::{MessageType, ShowMessageParams, TextEdit, Uri};
-use usagi_core::ProgramResult;
 use usagi_core::format::{FormatError, FormatOptions, format_text};
+use usagi_core::{Lint, ProgramResult};
 
 use crate::analysis::{Analysis, analyse};
 use crate::classes::{Ask, Target};
@@ -65,6 +65,7 @@ pub struct Resolve {
 pub enum Done {
     Analysed(Analysed),
     Classified(Classified),
+    Linted(crate::project::Linted),
 }
 
 /// What the names a document uses but doesn't declare are, by where each
@@ -95,11 +96,14 @@ pub fn spawn(
         .spawn(move || {
             let (lookups, asked) = crossbeam_channel::unbounded();
             let classes = crate::classes::spawn(asked, client.clone(), results.clone());
+            let (projects, linting) = crossbeam_channel::unbounded();
+            let project = crate::project::spawn(linting, results.clone());
             let mut worker = Worker {
                 client,
                 roots,
                 configs: HashMap::new(),
                 lookups,
+                projects,
                 warmed: HashSet::new(),
             };
             while let Ok(job) = jobs.recv() {
@@ -122,6 +126,7 @@ pub fn spawn(
             // Closing its queue finishes the lookups thread.
             drop(worker);
             let _ = classes.join();
+            let _ = project.join();
         })
         .expect("the worker thread starts")
 }
@@ -141,6 +146,8 @@ struct Worker {
     configs: HashMap<PathBuf, Arc<Config>>,
     /// The thread that looks names up in the project's classes.
     lookups: Sender<Ask>,
+    /// The thread that runs the project lints.
+    projects: Sender<crate::project::Request>,
     /// The classes whose parents have been read, by the source roots.
     warmed: HashSet<(Vec<PathBuf>, String)>,
 }
@@ -179,6 +186,32 @@ impl Worker {
                     precedences: config.settings.precedences.clone(),
                     table: Box::new(tree.symbols.clone()),
                 });
+                // And the project lints enabled for the file, if any.
+                let lints: Vec<Lint> = match (&path, &analysis.tree) {
+                    (Some(path), Some(_)) => (Lint::ALL.iter().copied())
+                        .filter(|&lint| {
+                            lint.needs_project() && config.settings.is_enabled(path, lint)
+                        })
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                let roots = self.source_roots(path.as_deref());
+                let lint = match (&path, &analysis.tree) {
+                    (Some(path), Some(tree)) if !lints.is_empty() && !roots.is_empty() => {
+                        Some(crate::project::Request {
+                            uri: uri.clone(),
+                            version,
+                            path: path.clone(),
+                            text: text.clone(),
+                            table: tree.symbols.clone(),
+                            roots,
+                            precedences: config.settings.precedences.clone(),
+                            game_dir: config.settings.game_dir.clone(),
+                            lints,
+                        })
+                    }
+                    _ => None,
+                };
                 let _ = results.send(Done::Analysed(Analysed {
                     uri,
                     version,
@@ -186,6 +219,9 @@ impl Worker {
                 }));
                 if let Some(classify) = classify {
                     let _ = self.lookups.send(classify);
+                }
+                if let Some(request) = lint {
+                    let _ = self.projects.send(request);
                 }
             }
             Job::Format { id, text, path } => {

@@ -22,7 +22,7 @@ use lsp_types::{
     PublishDiagnosticsParams, Range, ReferenceParams, SemanticTokens, SemanticTokensParams,
     TextDocumentPositionParams, TextEdit, Uri, WorkspaceEdit,
 };
-use usagi_core::{Applicability, Fix, ProgramError, ProgramErrorSeverity};
+use usagi_core::{Applicability, Fix, Lint, ProgramError, ProgramErrorSeverity};
 
 use crate::completion;
 use crate::document::Document;
@@ -114,6 +114,7 @@ impl Server {
                 recv(self.results) -> done => match done {
                     Ok(Done::Analysed(analysed)) => self.analysed(analysed),
                     Ok(Done::Classified(classified)) => self.classified(classified),
+                    Ok(Done::Linted(linted)) => self.linted(linted),
                     Err(_) => {}
                 },
                 recv(timer) -> _ => self.start_due(),
@@ -381,9 +382,13 @@ impl Server {
             .map(|problem| diagnostic(document, problem))
             .collect();
         // While the text doesn't parse, the problems the last tree had stay,
-        // where their text is now, unless it was edited.
-        if let (None, Some(tree)) = (&analysis.tree, self.trees.get(&uri)) {
-            diagnostics.extend(tree.problems.iter().filter_map(|problem| {
+        // where their text is now, unless it was edited; and when it does,
+        // the project lints' stay until they've run on the new tree.
+        let stays = |problem: &&ProgramError| {
+            analysis.tree.is_none() || problem.lint.is_some_and(Lint::needs_project)
+        };
+        if let Some(tree) = self.trees.get(&uri) {
+            diagnostics.extend(tree.problems.iter().filter(stays).filter_map(|problem| {
                 let span = problem.span.start..problem.span.end.max(problem.span.start);
                 let span = tree.edits.forward_span(span)?;
                 let mut moved = problem.clone();
@@ -411,6 +416,29 @@ impl Server {
         }
         // Only the problems of this version have fixes that fit the text.
         self.reported.insert(uri, Reported { version, problems });
+    }
+
+    /// The project lints' problems in a version of a document. They come
+    /// after that version's analysis, on the same queue; if the document
+    /// has changed since, they're dropped, and the next ones are on their
+    /// way.
+    fn linted(&mut self, linted: crate::project::Linted) {
+        let Some(document) = self.documents.get(&linted.uri) else {
+            return;
+        };
+        let Some(reported) = (self.reported.get_mut(&linted.uri))
+            .filter(|r| r.version == linted.version && document.version == linted.version)
+        else {
+            return;
+        };
+        reported.problems.extend(linted.problems.iter().cloned());
+        let diagnostics = (reported.problems.iter())
+            .map(|problem| diagnostic(document, problem))
+            .collect();
+        if let Some(tree) = self.trees.get_mut(&linted.uri) {
+            tree.problems.extend(linted.problems);
+        }
+        self.publish(linted.uri, diagnostics, Some(linted.version));
     }
 
     /// What the lookups found the names from other classes in a version of

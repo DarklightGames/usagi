@@ -166,17 +166,17 @@ pub struct Found {
 
 /// The class files under some source roots, by class name in lowercase,
 /// with the index of their root.
-struct Index {
+pub(crate) struct Index {
     watched: Vec<(PathBuf, Option<SystemTime>)>,
     by_name: HashMap<String, Vec<(usize, PathBuf)>>,
 }
 
-fn modified(path: &Path) -> Option<SystemTime> {
+pub(crate) fn modified(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
 impl Index {
-    fn new(roots: &[PathBuf]) -> Index {
+    pub(crate) fn new(roots: &[PathBuf]) -> Index {
         let mut index = Index {
             watched: Vec::new(),
             by_name: HashMap::new(),
@@ -208,7 +208,12 @@ impl Index {
         index
     }
 
-    fn is_current(&self) -> bool {
+    /// Every class file, with the index of its root.
+    pub(crate) fn files(&self) -> impl Iterator<Item = (usize, &PathBuf)> {
+        (self.by_name.values().flatten()).map(|(root, path)| (*root, path))
+    }
+
+    pub(crate) fn is_current(&self) -> bool {
         self.watched
             .iter()
             .all(|(path, time)| modified(path) == *time)
@@ -216,7 +221,7 @@ impl Index {
 }
 
 /// The package a class file is in: the folder above its `Classes` folder.
-fn package_of(path: &Path) -> Option<String> {
+pub(crate) fn package_of(path: &Path) -> Option<String> {
     let package = path.parent()?.parent()?;
     Some(package.file_name()?.to_string_lossy().into_owned())
 }

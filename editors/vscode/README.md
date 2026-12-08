@@ -9,7 +9,10 @@ What it gives:
 
 - **Diagnostics.** Syntax errors, recovered problems, and the lints that
   `usagi lint` would report for the file. They come from the same
-  configuration (`usagi.toml`), found from the file's folder.
+  configuration (`usagi.toml`), found from the file's folder. That
+  includes the lints that look at other classes, such as C022 (a name
+  nothing declares): they run against every class in the game's source,
+  indexed in the background the first time (a second or two).
 - **Quick fixes** for problems whose lint has a fix. A safe fix is the
   preferred one.
 - **A "Fix all safe usagi problems" action** (`source.fixAll.usagi`).

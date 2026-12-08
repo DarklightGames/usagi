@@ -517,3 +517,31 @@ fn types_qualified_by_a_class_in_a_package() {
         Some(class(&p, "Object"))
     );
 }
+
+#[test]
+fn a_class_s_table_is_replaced_in_place() {
+    let mut p = project(&[OBJECT, ACTOR, PAWN]);
+    let pawn = p.class("Pawn").unwrap();
+    let table = |source: &str| parse_program(source).unwrap().symbols;
+    assert!(p.lookup(pawn, Namespace::Value, "Added").found().is_none());
+    assert!(!p.is_global_name("MODE_New"));
+    let changed = "class Pawn extends Actor;\nvar int Added;\nenum EMode { MODE_New };\n";
+    assert!(p.replace_table(pawn, table(changed)).is_ok());
+    assert!(p.lookup(pawn, Namespace::Value, "Added").found().is_some());
+    assert!(p.lookup(pawn, Namespace::Value, "Health").found().is_some());
+    assert!(
+        p.lookup(pawn, Namespace::Value, "Current")
+            .found()
+            .is_none()
+    );
+    assert!(p.is_global_name("MODE_New") && p.is_global_name("EMode"));
+    // Another parent, or another class, needs the project built again.
+    assert!(
+        p.replace_table(pawn, table("class Pawn extends Object;\n"))
+            .is_err()
+    );
+    assert!(
+        p.replace_table(pawn, table("class Other extends Actor;\n"))
+            .is_err()
+    );
+}

@@ -13,6 +13,7 @@ mod document;
 mod edits;
 mod library;
 mod navigation;
+mod project;
 mod semantic;
 mod server;
 mod worker;
