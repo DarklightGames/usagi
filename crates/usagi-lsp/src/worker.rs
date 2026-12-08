@@ -40,6 +40,9 @@ pub enum Job {
     /// Inlay hints, from the project's source. The worker fills in the
     /// roots and precedences.
     Hints(Box<crate::project::Hints>),
+    /// A rename of a class member, from the project's source. The worker
+    /// fills in the roots, precedences and workspace.
+    Rename(Box<crate::project::Rename>),
     /// Completion of a name in code, from the project's source.
     Complete(Box<crate::members::Complete>),
     /// The details of an item of the last completion of a name in code.
@@ -256,6 +259,13 @@ impl Worker {
                 hints.roots = self.source_roots(hints.path.as_deref());
                 hints.precedences = config.settings.precedences.clone();
                 let _ = self.projects.send(crate::project::Ask::Hints(hints));
+            }
+            Job::Rename(mut rename) => {
+                let config = self.config(rename.path.as_deref());
+                rename.roots = self.source_roots(rename.path.as_deref());
+                rename.precedences = config.settings.precedences.clone();
+                rename.workspace = self.roots.clone();
+                let _ = self.projects.send(crate::project::Ask::Rename(rename));
             }
             Job::Complete(job) => {
                 let config = self.config(job.path.as_deref());

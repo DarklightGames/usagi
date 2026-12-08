@@ -244,6 +244,9 @@ impl Server {
             },
             PrepareRenameRequest::METHOD => match params::<TextDocumentPositionParams>(request) {
                 Ok(position) => {
+                    if let Some(sent) = self.rename_in_project(&id, &position, None) {
+                        return sent;
+                    }
                     let found = match self.at(&position) {
                         Some((document, tree, offset)) => {
                             tree.prepare_rename(offset).map(|(placeholder, name)| {
@@ -268,6 +271,11 @@ impl Server {
                 Ok(params) => {
                     let position = &params.text_document_position;
                     let uri = &position.text_document.uri;
+                    if let Some(sent) =
+                        self.rename_in_project(&id, position, Some(params.new_name.clone()))
+                    {
+                        return sent;
+                    }
                     let found = match self.at(position) {
                         Some((document, tree, offset)) => {
                             tree.rename(offset, &params.new_name).map(|spans| {
@@ -349,6 +357,49 @@ impl Server {
             ),
         };
         self.respond(response);
+    }
+
+    /// Sends a rename of something other than a local or argument to the
+    /// project thread, which answers. `None` if it's the tree's to answer.
+    fn rename_in_project(
+        &self,
+        id: &RequestId,
+        position: &TextDocumentPositionParams,
+        new_name: Option<String>,
+    ) -> Option<()> {
+        let (document, tree, offset) = self.at(position)?;
+        if tree.is_local_at(offset) {
+            return None;
+        }
+        let uri = &position.text_document.uri;
+        if !tree.edits.is_empty() {
+            self.respond(Response::new_err(
+                id.clone(),
+                ErrorCode::RequestFailed as i32,
+                "the document has changes the last parse hasn't seen: try again in a moment"
+                    .to_string(),
+            ));
+            return Some(());
+        }
+        let open = (self.documents.iter())
+            .filter(|(other, _)| *other != uri)
+            .filter_map(|(other, document)| Some((uri_to_path(other)?, document.text.clone())))
+            .collect();
+        let rename = crate::project::Rename {
+            id: id.clone(),
+            uri: uri.clone(),
+            path: uri_to_path(uri),
+            text: document.text.clone(),
+            table: tree.result.symbols.clone(),
+            offset,
+            new_name,
+            open,
+            workspace: Vec::new(),
+            roots: Vec::new(),
+            precedences: Default::default(),
+        };
+        let _ = self.jobs.send(Job::Rename(Box::new(rename)));
+        Some(())
     }
 
     /// The document at `position`, its last tree, and the position's

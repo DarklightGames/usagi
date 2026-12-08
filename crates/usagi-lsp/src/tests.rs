@@ -940,6 +940,105 @@ fn renames_locals_and_arguments() {
 }
 
 #[test]
+fn renames_members_across_files() {
+    use lsp_types::request::{PrepareRenameRequest, Rename};
+    use lsp_types::{
+        PrepareRenameResponse, RenameParams, TextDocumentPositionParams, WorkspaceEdit,
+    };
+
+    let game = tempfile::tempdir().unwrap();
+    let root = game.path();
+    std::fs::create_dir_all(root.join("System")).unwrap();
+    std::fs::write(
+        root.join("System").join("Default.ini"),
+        "[Core.System]\r\nPaths=../System/*.u\r\n",
+    )
+    .unwrap();
+    let core = root.join("Core").join("Classes");
+    std::fs::create_dir_all(&core).unwrap();
+    std::fs::write(core.join("Object.uc"), "class Object;\nvar int Flags;\n").unwrap();
+    let mine = root.join("Mine").join("Classes");
+    std::fs::create_dir_all(&mine).unwrap();
+    let base = "class Base extends Object;\nvar int Stock;\nfunction Sell() {}\n";
+    std::fs::write(mine.join("Base.uc"), base).unwrap();
+    let text = "class Foo extends Base;\nfunction F() { Stock = Flags; Sell(); }\n";
+    std::fs::write(mine.join("Foo.uc"), text).unwrap();
+    let foo = uri(&mine.join("Foo.uc"));
+    let base_uri = uri(&mine.join("Base.uc"));
+
+    let position = |line, column| {
+        TextDocumentPositionParams::new(
+            TextDocumentIdentifier::new(foo.clone()),
+            Position::new(line, column),
+        )
+    };
+    let prepare = |client: &mut Client, line, column| {
+        let found = client.request(PrepareRenameRequest::METHOD, position(line, column))?;
+        Ok::<_, i32>(serde_json::from_value::<Option<PrepareRenameResponse>>(found).unwrap())
+    };
+    let rename = |client: &mut Client, line, column, new: &str| {
+        let params = RenameParams {
+            text_document_position: position(line, column),
+            new_name: new.to_string(),
+            work_done_progress_params: Default::default(),
+        };
+        let found = client.request(Rename::METHOD, params)?;
+        Ok::<_, i32>(serde_json::from_value::<Option<WorkspaceEdit>>(found).unwrap())
+    };
+    let failed = lsp_server::ErrorCode::RequestFailed as i32;
+
+    let mut client = Client::start(Some(root));
+    client.open(&foo, text);
+    client.diagnostics();
+    // An inherited variable, used here and declared in another file.
+    assert_eq!(
+        prepare(&mut client, 1, 16).unwrap().unwrap(),
+        PrepareRenameResponse::RangeWithPlaceholder {
+            range: range((1, 15), (1, 20)),
+            placeholder: "Stock".into()
+        }
+    );
+    let edit = rename(&mut client, 1, 16, "Goods").unwrap().unwrap();
+    let changes = edit.changes.unwrap();
+    assert_eq!(changes.len(), 2);
+    assert_eq!(
+        changes[&foo].iter().map(|e| e.range).collect::<Vec<_>>(),
+        [range((1, 15), (1, 20))]
+    );
+    assert_eq!(
+        changes[&base_uri]
+            .iter()
+            .map(|e| e.range)
+            .collect::<Vec<_>>(),
+        [range((1, 8), (1, 13))]
+    );
+    assert!(changes.values().flatten().all(|e| e.new_text == "Goods"));
+    // A function, from a call.
+    let edit = rename(&mut client, 1, 31, "Buy").unwrap().unwrap();
+    assert_eq!(edit.changes.unwrap().len(), 2);
+    // Refused: a name that's taken, the engine's own source's name (outside
+    // the workspace when only `Mine` is), nothing, and a file that has changes
+    // elsewhere.
+    assert_eq!(rename(&mut client, 1, 16, "Sell").unwrap_err(), failed);
+    assert_eq!(rename(&mut client, 1, 16, "int").unwrap_err(), failed);
+    assert_eq!(prepare(&mut client, 0, 0).unwrap_err(), failed);
+    client.open(
+        &base_uri,
+        "class Base extends Object;\nvar int Stock, More;\nfunction Sell() {}\n",
+    );
+    client.diagnostics();
+    assert_eq!(rename(&mut client, 1, 16, "Goods").unwrap_err(), failed);
+    client.shutdown();
+
+    let mut client = Client::start(Some(&root.join("Mine")));
+    client.open(&foo, text);
+    client.diagnostics();
+    assert_eq!(rename(&mut client, 1, 24, "Marks").unwrap_err(), failed);
+    assert_eq!(prepare(&mut client, 1, 24).unwrap_err(), failed);
+    client.shutdown();
+}
+
+#[test]
 fn signature_help_in_calls() {
     use lsp_types::request::SignatureHelpRequest;
     use lsp_types::{

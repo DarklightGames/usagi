@@ -157,3 +157,116 @@ fn corpus() {
         assert!(bad.is_empty(), "{label}");
     }
 }
+
+/// Members of sampled classes renamed one after another, in memory: after
+/// each, the changed files parse, and the same declaration has the same uses,
+/// none uncertain, with no problems the project didn't have before. Run it
+/// like `corpus`, with `rename_members` for the test.
+#[test]
+#[ignore]
+fn rename_members() {
+    use usagi_core::symbols::{ScopeKind, SymbolKind};
+    use usagi_core::{Declaration, Project};
+
+    let root = std::env::var("USAGI_REFS_CORPUS").expect("USAGI_REFS_CORPUS is set");
+    let mut paths = Vec::new();
+    files(Path::new(&root), &mut paths);
+    paths.sort();
+    let mut texts = HashMap::new();
+    let mut built = Vec::new();
+    for path in &paths {
+        let text = usagi_core::decode(&std::fs::read(path).unwrap());
+        let Ok(result) = parse_program(&text) else {
+            continue;
+        };
+        let package = path
+            .parent()
+            .and_then(|p| p.parent())
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().to_string());
+        let origin = Origin {
+            root: 0,
+            package,
+            path: path.clone(),
+        };
+        texts.insert(path.clone(), text);
+        built.push((origin, result.symbols));
+    }
+    let mut project = Project::build(built);
+    let problems = project.problems().len();
+    let mut classes: Vec<_> = project.classes().collect();
+    classes.sort_by_key(|&c| project.origin(c).path.clone());
+    let (mut renamed, mut skipped) = (0, HashMap::<String, usize>::new());
+    for (n, class) in classes.into_iter().enumerate().step_by(37) {
+        let table = project.table(class);
+        let members: Vec<Declaration> = table
+            .iter()
+            .filter(|(_, s)| {
+                matches!(
+                    s.kind,
+                    SymbolKind::Variable { .. }
+                        | SymbolKind::Function { .. }
+                        | SymbolKind::Const { .. }
+                        | SymbolKind::State { .. }
+                        | SymbolKind::Struct
+                        | SymbolKind::Enum
+                        | SymbolKind::EnumValue { .. }
+                        | SymbolKind::StructMember { .. }
+                ) && !matches!(table.scope(s.scope).kind, ScopeKind::Function(_))
+            })
+            .map(|(symbol, _)| Declaration { class, symbol })
+            .collect();
+        if members.is_empty() {
+            continue;
+        }
+        let declaration = members[n % members.len()];
+        let subject = Subject::Declaration(declaration);
+        let label = format!(
+            "{}.{}",
+            project.name(class),
+            project.symbol(declaration).name.as_str()
+        );
+        let uses = project_refs::uses(&project, subject);
+        if !uses.uncertain.is_empty() {
+            *skipped.entry("uncertain".into()).or_default() += 1;
+            continue;
+        }
+        if let Err(why) = project_refs::check_rename(&project, subject, "Zq_Renamed", &uses) {
+            let why = why.split('`').next().unwrap_or("").to_string();
+            *skipped.entry(why).or_default() += 1;
+            continue;
+        }
+        let mut by_file: HashMap<PathBuf, Vec<std::ops::Range<usize>>> = HashMap::new();
+        for found in &uses.found {
+            let path = project.origin(found.class).path.clone();
+            by_file.entry(path).or_default().push(found.span.clone());
+        }
+        let mut changed = Vec::new();
+        for (path, mut spans) in by_file {
+            let mut text = texts[&path].clone();
+            spans.sort_by_key(|s| std::cmp::Reverse(s.start));
+            for span in spans {
+                text.replace_range(span, "Zq_Renamed");
+            }
+            let result = parse_program(&text).unwrap_or_else(|e| panic!("{label}: {e:?}"));
+            let target = (project.classes())
+                .find(|&c| project.origin(c).path == path)
+                .unwrap();
+            if project.replace_table(target, result.symbols).is_err() {
+                panic!(
+                    "{label}: {} changed its place in the project",
+                    path.display()
+                );
+            }
+            changed.push((path, text));
+        }
+        texts.extend(changed);
+        let after = project_refs::uses(&project, subject);
+        assert_eq!(after.found.len(), uses.found.len(), "{label}");
+        assert!(after.uncertain.is_empty(), "{label}");
+        assert_eq!(project.problems().len(), problems, "{label}");
+        renamed += 1;
+        eprintln!("{label}: {} uses", uses.found.len());
+    }
+    eprintln!("{renamed} renamed; not: {skipped:#?}");
+}

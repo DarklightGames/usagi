@@ -501,3 +501,155 @@ fn states_structs_and_the_outer_class() {
         "Held"
     );
 }
+
+const SHOP: &[(&str, &str)] = &[
+    ("", OBJECT),
+    (
+        "",
+        "class Shop extends Object;\n\
+         var int Stock;\n\
+         var native int Cached;\n\
+         const Limit = 3;\n\
+         struct Item { var int Price; };\n\
+         var Item Best;\n\
+         state Open {}\n\
+         native function Hook();\n\
+         function Sell() { Stock = Limit; Best.Price = 1; }\n",
+    ),
+    (
+        "",
+        "class Kiosk extends Shop;\n\
+         var int Queue;\n\
+         function Sell() { local int Stock2; Super.Sell(); Stock = 2; }\n\
+         function Hook2() { local int Taken; Taken = Stock; }\n",
+    ),
+];
+
+/// The subject at the first `needle` of `class`'s file, and its name.
+fn at(
+    world: &World,
+    file: usize,
+    class: &str,
+    needle: &str,
+    nth: usize,
+) -> Option<(Subject, String)> {
+    let source = &world.sources[file];
+    let offset = source.match_indices(needle).nth(nth).unwrap().0;
+    let found = project_refs::subject_at(&world.project, world.class(class), offset + 1)?;
+    Some((found.0, source[found.1].to_string()))
+}
+
+#[test]
+fn the_subject_at_an_offset() {
+    let world = build(SHOP);
+    let stock = Subject::Declaration(world.declared("Shop", Namespace::Value, "Stock"));
+    // Its declaration, a use in its file, and an inherited use.
+    assert_eq!(
+        at(&world, 1, "Shop", "Stock", 0),
+        Some((stock, "Stock".into()))
+    );
+    assert_eq!(
+        at(&world, 1, "Shop", "Stock", 1),
+        Some((stock, "Stock".into()))
+    );
+    assert_eq!(
+        at(&world, 2, "Kiosk", "Stock =", 0),
+        Some((stock, "Stock".into()))
+    );
+    // A member through a struct, and the class's own name.
+    let price = world
+        .project
+        .lookup(world.class("Shop"), Namespace::Type, "Item");
+    assert!(price.found().is_some());
+    let (subject, name) = at(&world, 1, "Shop", "Price = 1", 0).unwrap();
+    assert_eq!(name, "Price");
+    assert!(matches!(subject, Subject::Declaration(_)));
+    assert_eq!(
+        at(&world, 2, "Kiosk", "Kiosk", 0),
+        Some((Subject::Class(world.class("Kiosk")), "Kiosk".into()))
+    );
+    // A class written as a parent, and a type.
+    assert_eq!(
+        at(&world, 2, "Kiosk", "Shop", 0),
+        Some((Subject::Class(world.class("Shop")), "Shop".into()))
+    );
+    // Just after a name is the name; whitespace and keywords aren't.
+    let source = &world.sources[1];
+    let after = source.find("Stock;").unwrap() + "Stock".len();
+    assert!(project_refs::subject_at(&world.project, world.class("Shop"), after).is_some());
+    assert!(project_refs::subject_at(&world.project, world.class("Shop"), 0).is_none());
+    assert!(project_refs::subject_at(&world.project, world.class("Shop"), 5).is_none());
+}
+
+#[test]
+fn checking_a_rename() {
+    let world = build(SHOP);
+    let check = |class: &str, namespace, name: &str, new: &str| {
+        let subject = Subject::Declaration(world.declared(class, namespace, name));
+        let uses = project_refs::uses(&world.project, subject);
+        project_refs::check_rename(&world.project, subject, new, &uses)
+    };
+    let value = Namespace::Value;
+    assert_eq!(check("Shop", value, "Stock", "Goods"), Ok(()));
+    // The same name, in any case, only checks that it can be renamed.
+    assert_eq!(check("Shop", value, "Stock", "STOCK"), Ok(()));
+    assert_eq!(check("Shop", value, "Limit", "Cap"), Ok(()));
+    assert_eq!(check("Shop", Namespace::State, "Open", "Closed"), Ok(()));
+    assert_eq!(check("Shop", Namespace::Type, "Item", "Thing"), Ok(()));
+    // Declared where it'd collide: in the class, in a subclass, in a parent.
+    assert!(
+        check("Shop", value, "Stock", "Cached")
+            .unwrap_err()
+            .contains("already declared")
+    );
+    assert!(
+        check("Shop", value, "Stock", "Queue")
+            .unwrap_err()
+            .contains("in Kiosk")
+    );
+    assert!(
+        check("Kiosk", value, "Queue", "Stock")
+            .unwrap_err()
+            .contains("in Shop")
+    );
+    // A variable and a function share their names.
+    assert!(check("Shop", value, "Stock", "Sell").is_err());
+    // A local the new name would be taken for, where the old is used.
+    let error = check("Shop", value, "Stock", "Taken").unwrap_err();
+    assert!(error.contains("where `Stock` is used"), "{error}");
+    // Native names stay.
+    assert!(
+        check("Shop", value, "Cached", "Fresh")
+            .unwrap_err()
+            .contains("native")
+    );
+    assert!(
+        check("Shop", Namespace::Function, "Hook", "Link")
+            .unwrap_err()
+            .contains("native")
+    );
+    // A function is renamed with its overrides: Kiosk's collides, too.
+    assert!(check("Shop", Namespace::Function, "Sell", "Hook2").is_err());
+    assert_eq!(check("Shop", Namespace::Function, "Sell", "Buy"), Ok(()));
+    // Not yet: classes, locals and labels.
+    let class = Subject::Class(world.class("Shop"));
+    let uses = project_refs::uses(&world.project, class);
+    assert!(project_refs::check_rename(&world.project, class, "Store", &uses).is_err());
+    let world = build(&[
+        ("", OBJECT),
+        (
+            "",
+            "class A;\nfunction F() { local int L; L = 1; }\nstate S { Begin: }\n",
+        ),
+    ]);
+    let class = world.class("A");
+    for name in ["L", "Begin"] {
+        let (symbol, _) = (world.project.table(class).iter())
+            .find(|(_, s)| s.name.as_str() == name)
+            .unwrap();
+        let subject = Subject::Declaration(Declaration { class, symbol });
+        let uses = project_refs::uses(&world.project, subject);
+        let error = project_refs::check_rename(&world.project, subject, "Z", &uses).unwrap_err();
+        assert!(error.contains("isn't supported"), "{error}");
+    }
+}

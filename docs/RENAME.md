@@ -39,7 +39,8 @@ classes, in code only.
    `rename` through the last tree. **Built.** Labels wait for phase 2: code
    elsewhere jumps to them by name (`GotoState('Busy', 'Begin')`), which a
    rename of code only can't follow.
-4. **Phase 2, members** through the index.
+4. **Phase 2, members** through the index. **Built**, except labels, which
+   stay refused: other code jumps to them by name in strings.
 5. **Phase 3, classes**, with the file rename.
 
 ## Type names with spans
@@ -152,3 +153,44 @@ collision checks, as UnrealScript names compare without case.
 `rename_corpus` (ignored; `USAGI_RENAME_CORPUS=<folder>`) renames sampled
 files' locals and arguments one at a time, and checks that the text still
 parses and has the same references.
+
+## Phase 2: members
+
+Variables, consts, functions (with their overrides), states, structs, enums,
+enum values and struct members, from their declaration or from any use the
+index finds: in the file, inherited, through another object, in
+`defaultproperties` or written in a type. The name at the cursor is found by
+`project_refs::subject_at`, which runs the same resolution as `uses` on the
+one class.
+
+The language server answers from its project thread (`project.rs`,
+`Projects::rename`), against the index of the game's source with the
+document's last tree in its file's place (as the project lints do), and
+sends one `WorkspaceEdit` with the edits of every file.
+
+Refused, with the reason as the error's message, as well as phase 1's:
+
+- Text the last tree hasn't seen, in the document renamed from; and an
+  open document, affected by the rename, whose text isn't what's on disk
+  (its uses were found in the file as saved).
+- A file of the project that doesn't parse: uses in it can't be found.
+- Any name in `uncertain` (see above): the message gives where.
+- A use in a file outside the workspace folders, or no workspace folders.
+- A `native` function or variable, or an operator, in the function's
+  overrides too (`check_rename`). An `event` that nothing native declares is
+  renamed: only script calls it.
+- A new name declared in the scope, in a class the declaration's class
+  extends, or in one that extends it (variables and functions share
+  names), or one that a use would be taken for (a local or argument of that
+  name where it's used). Another case of the same name is a rename.
+- A new enum value that's already the name of one.
+
+The Latin-1 source UCC reads isn't what an editor assumes: the edits' ranges
+count characters of the file as `usagi_core::source::decode` reads it. An
+editor that opens such a file as UTF-8 may write the other characters back
+wrong; set its encoding for UnrealScript files (VS Code: `files.encoding`).
+
+`rename_members` in `tests/project_refs_corpus.rs` (ignored) renames sampled
+members one after another in memory, checks that every changed file parses,
+that the declaration has the same uses afterwards and none uncertain, and
+that the project has no more problems than before.

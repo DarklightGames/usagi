@@ -14,7 +14,7 @@
 use std::collections::HashSet;
 use std::ops::Range;
 
-use crate::ast::{AstSpan, Identifier};
+use crate::ast::{AstSpan, FunctionModifierType, FunctionTypeType, Identifier, VarModifier};
 use crate::project::{ClassId, Declaration, Lookup, Project};
 use crate::project_lint::{Used, family, in_within, inherited_lookup, member_used};
 use crate::symbols::{
@@ -202,6 +202,10 @@ struct Search<'p> {
     name: String,
     found: Vec<Use>,
     uncertain: Vec<Use>,
+    /// An offset to find the meaning of, in the class searched (see
+    /// [`subject_at`]), and what it was.
+    at: Option<usize>,
+    located: Option<(Resolved, Range<usize>)>,
 }
 
 impl Search<'_> {
@@ -243,6 +247,11 @@ impl Search<'_> {
         resolved: Option<Resolved>,
         kind: UseKind,
     ) {
+        if let (Some(at), Some(resolved)) = (self.at, resolved) {
+            if span.start <= at && at < span.end && self.located.is_none() {
+                self.located = Some((resolved, range(span)));
+            }
+        }
         if self.matches(resolved) {
             self.add(class, span, kind);
         } else if resolved.is_none() && self.named(name) {
@@ -453,6 +462,8 @@ pub fn uses(project: &Project, subject: Subject) -> Uses {
         name,
         found: Vec::new(),
         uncertain: Vec::new(),
+        at: None,
+        located: None,
     };
     for class in project.classes() {
         search.class(class);
@@ -481,4 +492,190 @@ pub fn subject_name(project: &Project, subject: Subject) -> Identifier {
         Subject::Declaration(declaration) => project.symbol(declaration).name.clone(),
         Subject::Class(class) => Identifier::new(project.name(class)),
     }
+}
+
+/// What the name at `offset` in `class`'s file is, and the name's span: its
+/// own declaration, or any use of it that [`uses`] would find, in code, in
+/// `defaultproperties` or written in a declaration. `None` if the offset
+/// isn't in a name, or the name isn't one the project can resolve. The
+/// cursor may be just after the name.
+pub fn subject_at(
+    project: &Project,
+    class: ClassId,
+    offset: usize,
+) -> Option<(Subject, Range<usize>)> {
+    subject_exactly_at(project, class, offset)
+        .or_else(|| subject_exactly_at(project, class, offset.checked_sub(1)?))
+}
+
+fn subject_exactly_at(
+    project: &Project,
+    class: ClassId,
+    at: usize,
+) -> Option<(Subject, Range<usize>)> {
+    let table = project.table(class);
+    let hit = |span: &AstSpan| span.start <= at && at < span.end;
+    if let Some(info) = table.class() {
+        if hit(&info.span) {
+            return Some((Subject::Class(class), range(&info.span)));
+        }
+    }
+    let declaration = |symbol| Subject::Declaration(Declaration { class, symbol });
+    if let Some((id, symbol)) = table.iter().find(|(_, s)| hit(&s.span)) {
+        return Some((declaration(id), range(&symbol.span)));
+    }
+    if let Some(reference) = table.references().iter().find(|r| hit(&r.span)) {
+        return Some((declaration(reference.symbol), range(&reference.span)));
+    }
+    let mut search = Search {
+        project,
+        subject: Subject::Class(class),
+        targets: HashSet::new(),
+        name: String::new(),
+        found: Vec::new(),
+        uncertain: Vec::new(),
+        at: Some(at),
+        located: None,
+    };
+    search.class(class);
+    let (resolved, span) = search.located?;
+    let subject = match resolved {
+        Resolved::Class(class) => Subject::Class(class),
+        Resolved::Declaration(declaration) => Subject::Declaration(declaration),
+    };
+    Some((subject, span))
+}
+
+/// Why `subject` can't be renamed to `new_name`, a valid name, given its
+/// `uses`: the classes the engine's C++ names, and the names the new one
+/// would be taken for. See `docs/RENAME.md`.
+pub fn check_rename(
+    project: &Project,
+    subject: Subject,
+    new_name: &str,
+    uses: &Uses,
+) -> Result<(), String> {
+    let Subject::Declaration(declaration) = subject else {
+        return Err("renaming a class isn't supported yet".to_string());
+    };
+    let symbol = project.symbol(declaration);
+    let name = symbol.name.as_str();
+    let (namespaces, targets): (&[Namespace], HashSet<Declaration>) = match &symbol.kind {
+        SymbolKind::Function { .. } if is_class_member(project, declaration) => (
+            &[Namespace::Function, Namespace::Value],
+            family_members(project, family(project, declaration)),
+        ),
+        SymbolKind::Variable { .. } | SymbolKind::Const { .. } => (
+            &[Namespace::Value, Namespace::Function],
+            HashSet::from([declaration]),
+        ),
+        SymbolKind::State { .. } => (&[Namespace::State], HashSet::from([declaration])),
+        SymbolKind::Struct | SymbolKind::Enum => (&[Namespace::Type], HashSet::from([declaration])),
+        SymbolKind::EnumValue { .. } | SymbolKind::StructMember { .. } => {
+            (&[Namespace::Value], HashSet::from([declaration]))
+        }
+        other => {
+            let kind = match other {
+                SymbolKind::Label => "label",
+                SymbolKind::Function { .. } => "function",
+                _ => "local or argument",
+            };
+            return Err(format!("renaming a {kind} isn't supported here"));
+        }
+    };
+    for target in &targets {
+        let symbol = project.symbol(*target);
+        let native = match &symbol.kind {
+            SymbolKind::Function {
+                modifiers, types, ..
+            } => {
+                modifiers.contains(&FunctionModifierType::Native)
+                    || modifiers.contains(&FunctionModifierType::Intrinsic)
+                    || types.iter().any(|t| {
+                        matches!(
+                            t,
+                            FunctionTypeType::Operator
+                                | FunctionTypeType::PreOperator
+                                | FunctionTypeType::PostOperator
+                        )
+                    })
+            }
+            SymbolKind::Variable { modifiers, .. } => modifiers.contains(&VarModifier::Native),
+            _ => false,
+        };
+        if native {
+            return Err(format!(
+                "`{name}` is declared native or as an operator in {}: native code names it",
+                project.name(target.class)
+            ));
+        }
+    }
+    if name.eq_ignore_ascii_case(new_name) {
+        return Ok(());
+    }
+    let new = Identifier::new(new_name);
+    for target in &targets {
+        let table = project.table(target.class);
+        let scope = table.scope(project.symbol(*target).scope);
+        let taken = namespaces
+            .iter()
+            .any(|&ns| !scope.declarations(ns, &new).is_empty());
+        if taken {
+            return Err(format!(
+                "`{new_name}` is already declared in {}",
+                project.name(target.class)
+            ));
+        }
+        // A member of a class collides with a name of the classes it
+        // extends, and of those that extend it.
+        if matches!(scope.kind, ScopeKind::Class) {
+            for class in project.classes() {
+                if !project.is_subclass(class, target.class) {
+                    continue;
+                }
+                for &ns in namespaces {
+                    if let Lookup::Found(found) = project.lookup(class, ns, new_name) {
+                        return Err(format!(
+                            "`{new_name}` is already declared in {}",
+                            project.name(found.class)
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    // Where the name is used as itself, the new one mustn't mean something
+    // else: a local or argument of that name, or a member the class has.
+    for used in &uses.found {
+        if !matches!(used.kind, UseKind::Reference | UseKind::Inherited) {
+            continue;
+        }
+        let table = project.table(used.class);
+        let at = used.span.start;
+        let mut scope = (table.references().iter())
+            .find(|r| r.span.start == at)
+            .map(|r| r.scope)
+            .or_else(|| {
+                (table.unresolved_uses().iter())
+                    .find(|u| u.span.start == at)
+                    .map(|u| u.scope)
+            });
+        while let Some(id) = scope {
+            let declared = table.scope(id);
+            if namespaces
+                .iter()
+                .any(|&ns| !declared.declarations(ns, &new).is_empty())
+            {
+                return Err(format!(
+                    "`{new_name}` is declared where `{name}` is used, in {}",
+                    project.name(used.class)
+                ));
+            }
+            scope = declared.parent;
+        }
+    }
+    if matches!(symbol.kind, SymbolKind::EnumValue { .. }) && project.is_global_name(new_name) {
+        return Err(format!("`{new_name}` is already the name of an enum value"));
+    }
+    Ok(())
 }

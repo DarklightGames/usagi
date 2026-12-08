@@ -106,6 +106,17 @@ impl Tree {
         }
     }
 
+    /// Whether the name at `offset` is a local or an argument, which the
+    /// tree alone can rename.
+    pub fn is_local_at(&self, offset: usize) -> bool {
+        self.symbol_at(offset).is_some_and(|(id, _)| {
+            matches!(
+                self.result.symbols.symbol(id).kind,
+                SymbolKind::Local { .. } | SymbolKind::Argument { .. }
+            )
+        })
+    }
+
     /// The name at `offset` that can be renamed, with its span.
     pub fn prepare_rename(&self, offset: usize) -> Result<(String, Range<usize>), String> {
         let (_, name) = self.renamable(offset)?;
@@ -206,7 +217,7 @@ impl Tree {
 
 /// Whether `name` can be a name to rename to: a word that isn't one the
 /// language gives a meaning to.
-fn check_name(name: &str) -> Result<(), String> {
+pub fn check_name(name: &str) -> Result<(), String> {
     let mut chars = name.chars();
     let valid = chars
         .next()
