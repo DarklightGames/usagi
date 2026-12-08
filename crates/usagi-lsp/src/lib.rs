@@ -17,6 +17,7 @@ mod navigation;
 mod project;
 mod semantic;
 mod server;
+mod signature;
 mod worker;
 
 use std::path::{Path, PathBuf};
@@ -24,8 +25,9 @@ use std::path::{Path, PathBuf};
 use lsp_server::Connection;
 use lsp_types::{
     CodeActionKind, CodeActionOptions, CodeActionProviderCapability, CompletionOptions,
-    InitializeParams, OneOf, SemanticTokensFullOptions, SemanticTokensOptions, ServerCapabilities,
-    ServerInfo, TextDocumentSyncCapability, TextDocumentSyncKind, Uri,
+    InitializeParams, OneOf, RenameOptions, SemanticTokensFullOptions, SemanticTokensOptions,
+    ServerCapabilities, ServerInfo, SignatureHelpOptions, TextDocumentSyncCapability,
+    TextDocumentSyncKind, Uri,
 };
 
 /// Runs the server on standard input and output until the editor shuts it
@@ -111,6 +113,15 @@ fn capabilities() -> ServerCapabilities {
             trigger_characters: Some(vec!["'".to_string(), ".".to_string()]),
             resolve_provider: Some(true),
             ..CompletionOptions::default()
+        }),
+        rename_provider: Some(OneOf::Right(RenameOptions {
+            prepare_provider: Some(true),
+            work_done_progress_options: Default::default(),
+        })),
+        signature_help_provider: Some(SignatureHelpOptions {
+            trigger_characters: Some(vec!["(".to_string(), ",".to_string()]),
+            retrigger_characters: Some(vec![",".to_string()]),
+            work_done_progress_options: Default::default(),
         }),
         semantic_tokens_provider: Some(
             SemanticTokensOptions {

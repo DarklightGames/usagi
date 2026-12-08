@@ -53,6 +53,9 @@ pub enum Job {
 pub enum Want {
     Hover,
     Definition,
+    /// The signature of the function called, with the argument the cursor
+    /// is at.
+    Signature(usize),
 }
 
 pub struct Resolve {

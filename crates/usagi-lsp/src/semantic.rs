@@ -133,7 +133,19 @@ impl Names {
         // or written: what's called is a function, and the rest a variable.
         let uses = (symbols.unresolved_uses().iter())
             .map(|u| (u.span.start, u.kind))
-            .chain(symbols.member_uses().iter().map(|u| (u.span.start, u.kind)));
+            .chain(symbols.member_uses().iter().map(|u| (u.span.start, u.kind)))
+            .chain(
+                symbols
+                    .default_members()
+                    .iter()
+                    .map(|u| (u.span.start, ReferenceKind::DefaultProperty)),
+            )
+            .chain(
+                symbols
+                    .unresolved_default_properties()
+                    .iter()
+                    .map(|u| (u.span.start, ReferenceKind::DefaultProperty)),
+            );
         for (start, kind) in uses {
             let class = match kind {
                 ReferenceKind::Call => (Kind::Function, 0),

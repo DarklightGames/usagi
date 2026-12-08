@@ -110,8 +110,9 @@ pub fn spawn(
                             path,
                             tree: Some((&table, &[], "")),
                         };
-                        let uses = table.unresolved_uses();
-                        let classes = classes.classify(&roots, &precedences, &current, uses);
+                        let mut uses = table.unresolved_uses().to_vec();
+                        uses.extend(crate::navigation::default_uses(&table));
+                        let classes = classes.classify(&roots, &precedences, &current, &uses);
                         let _ = done.send(Done::Classified(Classified {
                             uri,
                             version,
@@ -155,6 +156,8 @@ pub enum Target {
     Use(UnresolvedUse),
     /// A member of something other than `Self`.
     Member(MemberUse),
+    /// A name `defaultproperties` assigns inside another value.
+    Default(usagi_core::symbols::DefaultMember),
     /// A word that may name a class.
     Class(String),
     /// A struct or enum named with its class (`Class.Name`).
@@ -183,6 +186,8 @@ pub enum Place {
 }
 
 pub struct Found {
+    /// A function's declaration on one line, for signature help.
+    pub signature: Option<String>,
     pub place: Place,
     /// What it is, as Markdown.
     pub markdown: String,
@@ -311,6 +316,12 @@ impl Classes {
                     }),
                     range: Some(now.range(job.name)),
                 },
+            ),
+            Want::Signature(active) => Response::new_ok(
+                job.id,
+                found
+                    .signature
+                    .map(|label| crate::signature::help(label, active)),
             ),
             Want::Definition => {
                 let location = match found.place {
@@ -561,6 +572,7 @@ impl Session<'_> {
                 Some(found) => found,
                 None => return self.class_found(&used.name),
             },
+            Target::Default(member) => return self.default_member(member),
             Target::Member(member) => {
                 let namespace = match (&member.of, member.kind) {
                     (MemberOf::Default(_), _) => Namespace::Value,
@@ -603,6 +615,31 @@ impl Session<'_> {
     /// The declaration a name the document uses but doesn't declare refers
     /// to: in the class's chain (a state's own functions first), or a
     /// value of another class's enum.
+    /// A struct's member, or an object's property, that `defaultproperties`
+    /// assigns: found through the types of the values it's inside.
+    fn default_member(&mut self, member: &usagi_core::symbols::DefaultMember) -> Option<Found> {
+        use usagi_core::symbols::ScopeId;
+        let class = match &member.class {
+            Some(name) => self.class(name)?,
+            None => self.current_chain()?,
+        };
+        if member.path.is_empty() {
+            let found = self.project.lookup(class, Namespace::Value, &member.name);
+            return self.found(found.found()?);
+        }
+        // Each value's type, with the classes it names loaded, down to the
+        // struct the name is a member of.
+        let mut typed = None;
+        for steps in 1..=member.path.len() {
+            let operand = member.operand(steps)?;
+            let found = type_of(&self.project, class, ScopeId::CLASS, &operand)?;
+            self.load_type(&found);
+            typed = type_of(&self.project, class, ScopeId::CLASS, &operand);
+        }
+        let declaration = self.member_of(&typed?, Namespace::Value, &member.name)?;
+        self.found(declaration)
+    }
+
     fn use_declaration(&mut self, used: &UnresolvedUse) -> Option<Declaration> {
         let current = self.current_chain()?;
         let state = self.state_of(current, used.scope);
@@ -720,7 +757,11 @@ impl Session<'_> {
         let path = &self.project.origin(declaration.class).path;
         let (text, comments) = self.text(path)?;
         let span = symbol.span.start..symbol.span.end.max(symbol.span.start);
+        let signature = matches!(symbol.kind, SymbolKind::Function { .. }).then(|| {
+            crate::signature::label(&crate::navigation::declaration_line(text, span.start))
+        });
         Some(Found {
+            signature,
             markdown: describe(text, comments, span.start, &symbol.kind, Some(owner)),
             place: self.place(path, span),
         })
@@ -734,6 +775,7 @@ impl Session<'_> {
         let (text, comments) = self.text(&path)?;
         let span = info.span.start..info.span.end.max(info.span.start);
         Some(Found {
+            signature: None,
             markdown: crate::navigation::describe_line(text, comments, span.start, "class"),
             place: self.place(&path, span),
         })

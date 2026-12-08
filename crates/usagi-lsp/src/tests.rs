@@ -762,7 +762,7 @@ fn hover_and_definition_through_the_projects_source() {
     std::fs::create_dir_all(&classes).unwrap();
     std::fs::write(
         classes.join("Pawn.uc"),
-        "class Pawn extends Object;\n// How well.\nvar int Health;\nstruct Hurt { var int Depth; };\n",
+        "class Pawn extends Object;\n// How well.\nvar int Health;\nstruct Hurt { var int Depth; };\nvar Hurt Wound;\n",
     )
     .unwrap();
     let foo = uri(&root.join("Mine").join("Classes").join("Foo.uc"));
@@ -827,18 +827,195 @@ fn hover_and_definition_through_the_projects_source() {
     // A struct named with its class.
     let found = definition(&mut client, 8, 10).unwrap();
     assert_eq!(found.range, range((3, 7), (3, 11)));
+    // A property assigned in `defaultproperties` that a parent declares.
+    client.change(
+        &foo,
+        2,
+        range((9, 0), (9, 0)),
+        "defaultproperties\n{\n    Health=5\n    Wound=(Depth=3)\n    Begin Object Class=Pawn Name=P\n        Health=4\n        Wound=(Depth=1)\n    End Object\n}\n",
+    );
+    // Past what was published for the text before.
+    while client.diagnostics().version != Some(2) {}
+    let found = definition(&mut client, 11, 5).unwrap();
+    assert_eq!(found.range, range((2, 8), (2, 14)));
+    let found = hover(&mut client, 11, 5).unwrap();
+    assert_eq!(found.range, Some(range((11, 4), (11, 10))));
+    // Inside a struct's value, and in a `Begin Object` block, of its class.
+    let depth = range((3, 22), (3, 27));
+    assert_eq!(definition(&mut client, 12, 12).unwrap().range, depth);
+    assert_eq!(definition(&mut client, 15, 17).unwrap().range, depth);
+    assert_eq!(
+        definition(&mut client, 14, 9).unwrap().range,
+        range((2, 8), (2, 14))
+    );
+    assert_eq!(
+        definition(&mut client, 15, 9).unwrap().range,
+        range((4, 9), (4, 14))
+    );
+    let found = hover(&mut client, 12, 12).unwrap();
+    assert_eq!(found.range, Some(range((12, 11), (12, 16))));
     // Class literals, closed or not, with a package or not; not another
     // object's path. They need no tree.
-    client.change(&foo, 2, range((9, 0), (9, 0)), "var class C = class'Engine.Pawn'; var Object O = Texture'Pawn';\nvar class D = Class 'Pawn\n");
-    let found = definition(&mut client, 9, 28).unwrap();
+    client.change(&foo, 3, range((18, 0), (18, 0)), "var class C = class'Engine.Pawn'; var Object O = Texture'Pawn';\nvar class D = Class 'Pawn\n");
+    let found = definition(&mut client, 18, 28).unwrap();
     assert_eq!(found.range, range((0, 6), (0, 10)));
-    let found = hover(&mut client, 10, 22).unwrap();
-    assert_eq!(found.range, Some(range((10, 21), (10, 25))));
-    assert_eq!(definition(&mut client, 9, 58), None);
+    let found = hover(&mut client, 19, 22).unwrap();
+    assert_eq!(found.range, Some(range((19, 21), (19, 25))));
+    assert_eq!(definition(&mut client, 18, 58), None);
     // A name found nowhere, a keyword, and no word.
     assert_eq!(definition(&mut client, 6, 5), None);
     assert_eq!(definition(&mut client, 2, 2), None);
     assert_eq!(hover(&mut client, 3, 0), None);
+    client.shutdown();
+}
+
+#[test]
+fn renames_locals_and_arguments() {
+    use lsp_types::request::{PrepareRenameRequest, Rename};
+    use lsp_types::{
+        PrepareRenameResponse, RenameParams, TextDocumentPositionParams, WorkspaceEdit,
+    };
+
+    let foo = uri(&std::env::temp_dir()
+        .join("Mine")
+        .join("Classes")
+        .join("Foo.uc"));
+    let mut client = Client::start(None);
+    client.open(
+        &foo,
+        "class Foo extends Actor;\nvar int Pain;\nfunction F(int Amount)\n{\n    local int Left;\n    Left = Pain - Amount;\n    Pain = Left;\n}\n",
+    );
+    client.diagnostics();
+    let position = |line, column| {
+        TextDocumentPositionParams::new(
+            TextDocumentIdentifier::new(foo.clone()),
+            Position::new(line, column),
+        )
+    };
+    let prepare = |client: &mut Client, line, column| {
+        let found = client.request(PrepareRenameRequest::METHOD, position(line, column))?;
+        Ok::<_, i32>(serde_json::from_value::<Option<PrepareRenameResponse>>(found).unwrap())
+    };
+    let rename = |client: &mut Client, line, column, new: &str| {
+        let params = RenameParams {
+            text_document_position: position(line, column),
+            new_name: new.to_string(),
+            work_done_progress_params: Default::default(),
+        };
+        let found = client.request(Rename::METHOD, params)?;
+        Ok::<_, i32>(serde_json::from_value::<Option<WorkspaceEdit>>(found).unwrap())
+    };
+
+    // The name, and the text to start from.
+    let found = prepare(&mut client, 5, 5).unwrap().unwrap();
+    assert_eq!(
+        found,
+        PrepareRenameResponse::RangeWithPlaceholder {
+            range: range((5, 4), (5, 8)),
+            placeholder: "Left".into()
+        }
+    );
+    // Every use, in the declaration and in the code.
+    let edit = rename(&mut client, 5, 5, "Remaining").unwrap().unwrap();
+    let edits = &edit.changes.unwrap()[&foo];
+    let ranges: Vec<_> = edits.iter().map(|e| e.range).collect();
+    assert_eq!(
+        ranges,
+        [
+            range((4, 14), (4, 18)),
+            range((5, 4), (5, 8)),
+            range((6, 11), (6, 15))
+        ]
+    );
+    assert!(edits.iter().all(|e| e.new_text == "Remaining"));
+    let edit = rename(&mut client, 2, 19, "Dose").unwrap().unwrap();
+    assert_eq!(edit.changes.unwrap()[&foo].len(), 2);
+    // What's refused is an error, with a reason, not an empty edit.
+    let failed = lsp_server::ErrorCode::RequestFailed as i32;
+    assert_eq!(rename(&mut client, 5, 5, "Pain").unwrap_err(), failed);
+    assert_eq!(rename(&mut client, 5, 5, "local").unwrap_err(), failed);
+    assert_eq!(prepare(&mut client, 1, 9).unwrap_err(), failed);
+    assert_eq!(prepare(&mut client, 0, 0).unwrap_err(), failed);
+    client.shutdown();
+}
+
+#[test]
+fn signature_help_in_calls() {
+    use lsp_types::request::SignatureHelpRequest;
+    use lsp_types::{
+        ParameterLabel, SignatureHelp, SignatureHelpParams, TextDocumentPositionParams,
+    };
+
+    let game = tempfile::tempdir().unwrap();
+    let root = game.path();
+    std::fs::create_dir_all(root.join("System")).unwrap();
+    std::fs::write(root.join("System").join("Default.ini"), "[Core.System]\r\n").unwrap();
+    let classes = root.join("Engine").join("Classes");
+    std::fs::create_dir_all(&classes).unwrap();
+    std::fs::write(
+        classes.join("Pawn.uc"),
+        "class Pawn extends Object;\nfunction Hurt(int Amount,\n    optional float Scale);\n",
+    )
+    .unwrap();
+    let foo = uri(&root.join("Mine").join("Classes").join("Foo.uc"));
+    let mut client = Client::start(None);
+    let help = |client: &mut Client, line, column| {
+        let params = SignatureHelpParams {
+            context: None,
+            text_document_position_params: TextDocumentPositionParams::new(
+                TextDocumentIdentifier::new(foo.clone()),
+                Position::new(line, column),
+            ),
+            work_done_progress_params: Default::default(),
+        };
+        let found = client
+            .request(SignatureHelpRequest::METHOD, params)
+            .unwrap();
+        serde_json::from_value::<Option<SignatureHelp>>(found).unwrap()
+    };
+    // The parameter the signature highlights, and which it is.
+    let active = |help: &SignatureHelp| {
+        let signature = &help.signatures[0];
+        let ParameterLabel::LabelOffsets([start, end]) =
+            signature.parameters.as_ref().unwrap()[help.active_parameter.unwrap() as usize].label
+        else {
+            panic!("{help:?}");
+        };
+        signature.label[start as usize..end as usize].to_string()
+    };
+    assert_eq!(help(&mut client, 0, 0), None);
+
+    // While a call is being typed, so the text doesn't parse: an inherited
+    // function, found in the project's source.
+    client.open(
+        &foo,
+        "class Foo extends Pawn;\nfunction Own(int A, int B) {}\nfunction F()\n{\n    Own(1, 2);\n}\n",
+    );
+    client.diagnostics();
+    client.change(
+        &foo,
+        2,
+        range((5, 0), (5, 0)),
+        "    Hurt(1, \n    Own(\n    Nope(\n    if (\n",
+    );
+    let found = help(&mut client, 5, 12).unwrap();
+    assert_eq!(
+        found.signatures[0].label,
+        "function Hurt(int Amount, optional float Scale);"
+    );
+    assert_eq!(active(&found), "optional float Scale");
+    let found = help(&mut client, 5, 9).unwrap();
+    assert_eq!(active(&found), "int Amount");
+    // Declared in the file, without its body.
+    let found = help(&mut client, 6, 8).unwrap();
+    assert_eq!(found.signatures[0].label, "function Own(int A, int B)");
+    assert_eq!(active(&found), "int A");
+    let found = help(&mut client, 4, 11).unwrap();
+    assert_eq!(active(&found), "int B");
+    // Not a call of anything known, or not a call.
+    assert_eq!(help(&mut client, 7, 9), None);
+    assert_eq!(help(&mut client, 8, 8), None);
+    assert_eq!(help(&mut client, 3, 1), None);
     client.shutdown();
 }
 

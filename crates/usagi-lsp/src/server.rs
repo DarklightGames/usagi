@@ -13,18 +13,20 @@ use lsp_types::notification::{
 };
 use lsp_types::request::{
     CodeActionRequest, Completion, Formatting, GotoDefinition, HoverRequest, InlayHintRequest,
-    References, Request as _, ResolveCompletionItem, SemanticTokensFullRequest,
-    SemanticTokensRefresh,
+    PrepareRenameRequest, References, Rename, Request as _, ResolveCompletionItem,
+    SemanticTokensFullRequest, SemanticTokensRefresh, SignatureHelpRequest,
 };
 use lsp_types::{
     CodeAction, CodeActionKind, CodeActionOrCommand, CodeActionParams, CompletionItem,
     CompletionParams, Diagnostic, DiagnosticSeverity, DocumentFormattingParams,
     GotoDefinitionParams, Hover, HoverContents, HoverParams, InlayHintParams, Location,
-    MarkupContent, MarkupKind, NumberOrString, PublishDiagnosticsParams, Range, ReferenceParams,
-    SemanticTokens, SemanticTokensParams, TextDocumentPositionParams, TextEdit, Uri, WorkspaceEdit,
+    MarkupContent, MarkupKind, NumberOrString, PrepareRenameResponse, PublishDiagnosticsParams,
+    Range, ReferenceParams, RenameParams, SemanticTokens, SemanticTokensParams,
+    SignatureHelpParams, TextDocumentPositionParams, TextEdit, Uri, WorkspaceEdit,
 };
 use usagi_core::{Applicability, Fix, Lint, ProgramError, ProgramErrorSeverity};
 
+use crate::classes::Target;
 use crate::completion;
 use crate::document::Document;
 use crate::edits::Edits;
@@ -240,6 +242,70 @@ impl Server {
                 }
                 Err(response) => response,
             },
+            PrepareRenameRequest::METHOD => match params::<TextDocumentPositionParams>(request) {
+                Ok(position) => {
+                    let found = match self.at(&position) {
+                        Some((document, tree, offset)) => {
+                            tree.prepare_rename(offset).map(|(placeholder, name)| {
+                                PrepareRenameResponse::RangeWithPlaceholder {
+                                    range: document.range(name),
+                                    placeholder,
+                                }
+                            })
+                        }
+                        None => Err("nothing has been parsed yet".to_string()),
+                    };
+                    match found {
+                        Ok(found) => Response::new_ok(id, found),
+                        Err(message) => {
+                            Response::new_err(id, ErrorCode::RequestFailed as i32, message)
+                        }
+                    }
+                }
+                Err(response) => response,
+            },
+            Rename::METHOD => match params::<RenameParams>(request) {
+                Ok(params) => {
+                    let position = &params.text_document_position;
+                    let uri = &position.text_document.uri;
+                    let found = match self.at(position) {
+                        Some((document, tree, offset)) => {
+                            tree.rename(offset, &params.new_name).map(|spans| {
+                                spans
+                                    .into_iter()
+                                    .map(|span| {
+                                        TextEdit::new(document.range(span), params.new_name.clone())
+                                    })
+                                    .collect::<Vec<_>>()
+                            })
+                        }
+                        None => Err("nothing has been parsed yet".to_string()),
+                    };
+                    match found {
+                        Ok(edits) => Response::new_ok(
+                            id,
+                            WorkspaceEdit {
+                                changes: Some(HashMap::from([(uri.clone(), edits)])),
+                                ..WorkspaceEdit::default()
+                            },
+                        ),
+                        Err(message) => {
+                            Response::new_err(id, ErrorCode::RequestFailed as i32, message)
+                        }
+                    }
+                }
+                Err(response) => response,
+            },
+            SignatureHelpRequest::METHOD => match params::<SignatureHelpParams>(request) {
+                Ok(params) => {
+                    let position = &params.text_document_position_params;
+                    match self.signature(id.clone(), position) {
+                        Some(response) => response,
+                        None => return,
+                    }
+                }
+                Err(response) => response,
+            },
             InlayHintRequest::METHOD => {
                 let params: InlayHintParams = match params(request) {
                     Ok(params) => params,
@@ -292,6 +358,59 @@ impl Server {
         let document = self.documents.get(uri)?;
         let tree = self.trees.get(uri)?;
         Some((document, tree, document.offset(position.position)))
+    }
+
+    /// The help for the call the cursor is in the arguments of: from the
+    /// last tree if the file declares the function, or else the worker looks
+    /// for it in the project's source. `None` once it's the worker's to
+    /// answer.
+    fn signature(&self, id: RequestId, position: &TextDocumentPositionParams) -> Option<Response> {
+        let uri = &position.text_document.uri;
+        let nothing = |id| Some(Response::new_ok(id, None::<lsp_types::SignatureHelp>));
+        let Some(document) = self.documents.get(uri) else {
+            return nothing(id);
+        };
+        let offset = document.offset(position.position);
+        let Some(site) = crate::signature::call_at(&document.text, offset) else {
+            return nothing(id);
+        };
+        let tree = self.trees.get(uri);
+        if let Some(label) = tree.and_then(|tree| tree.signature(site.name.start)) {
+            let help = crate::signature::help(label, site.active);
+            return Some(Response::new_ok(id, help));
+        }
+        // What the tree doesn't resolve, or what's been typed since: the
+        // name as an inherited function, unless the tree knows what else.
+        let target = (tree.and_then(|tree| tree.target_at(site.name.start)))
+            .map(|(target, _)| target)
+            .unwrap_or_else(|| {
+                let name = &document.text[site.name.clone()];
+                Target::Use(usagi_core::symbols::UnresolvedUse {
+                    name: usagi_core::ast::Identifier::new(name),
+                    span: usagi_core::ast::AstSpan {
+                        start: site.name.start,
+                        end: site.name.end,
+                        line: None,
+                    },
+                    scope: usagi_core::symbols::ScopeId::CLASS,
+                    namespaces: vec![usagi_core::symbols::Namespace::Function],
+                    kind: usagi_core::symbols::ReferenceKind::Call,
+                    instance: true,
+                })
+            });
+        let job = Resolve {
+            id,
+            want: Want::Signature(site.active),
+            uri: uri.clone(),
+            path: uri_to_path(uri),
+            tree: tree.map(|tree| (tree.result.clone(), tree.text.clone())),
+            edits: tree.map(|tree| tree.edits.clone()).unwrap_or_default(),
+            text: document.text.clone(),
+            target,
+            name: site.name,
+        };
+        let _ = self.jobs.send(Job::Resolve(Box::new(job)));
+        None
     }
 
     /// Hands a name the document's own table can't resolve to the worker,

@@ -26,6 +26,11 @@ pub struct Edits {
 }
 
 impl Edits {
+    /// Whether the text is as the tree has it.
+    pub fn is_empty(&self) -> bool {
+        self.edits.is_empty()
+    }
+
     /// Records that `old` (bytes of the text as it is) was replaced by
     /// `new_len` bytes.
     pub fn push(&mut self, old: Range<usize>, new_len: usize) {

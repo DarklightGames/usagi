@@ -184,6 +184,18 @@ across the hierarchy. Things to settle first:
     disk plus the document being linted, so a class that exists only in
     another editor tab is unknown, and problems in the classes that extend
     it aren't reported.
+* Signature help for a call on another object's member (`Other.F(`), which
+  is a common thing to type. Signature help ([LANGUAGE_SERVER.md](LANGUAGE_SERVER.md))
+  finds a function the file declares, or an inherited one by its name, but
+  `Other.F(` needs the type of `Other`, which only the last good tree's
+  recorded member uses give. A call typed since that tree, as it always is
+  while it's being typed, gets nothing. To do:
+  * Work out the operand's type from the text, as completion after a dot
+    does (`members.rs` finds the expression before the dot with the lexer,
+    and types it with `typing::type_of` against the last tree's table), and
+    look the function up in that class.
+  * Cover `Super.F(`, `Super(Class).F(`, `Global.F(` and `Static.F(` too.
+  * A function declared in a state, found through the state the call is in.
 * More inlay hints (`textDocument/inlayHint`). Arguments' names at calls
   are built ([LANGUAGE_SERVER.md](LANGUAGE_SERVER.md)); still to do:
   * `optional` arguments left out of a call, and calls through `Super`,

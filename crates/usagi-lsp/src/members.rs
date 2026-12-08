@@ -36,7 +36,7 @@ use usagi_core::typing::{self, Typed};
 use crate::classes::{Classes, Current, Session};
 use crate::document::Document;
 use crate::edits::Edits;
-use crate::navigation::{comment_above, declaration_line};
+use crate::navigation::{comment_above, declaration_extent, declaration_line};
 
 /// A step from one value to another.
 #[derive(Debug, Clone, PartialEq)]
@@ -895,12 +895,11 @@ fn declared_item(session: &Session, declaration: Declaration, group: u8, depth: 
     Item {
         label: symbol.name.to_string(),
         kind,
-        detail: text.map(|(text, _)| declaration_line(text, start).to_string()),
+        detail: text.map(|(text, _)| declaration_line(text, start)),
         type_,
         owner: Some(project.name(declaration.class).to_string()),
         documentation: text.map(|(text, comments)| {
-            let line_start = text[..start].rfind('\n').map_or(0, |i| i + 1);
-            comment_above(text, comments, line_start)
+            comment_above(text, comments, declaration_extent(text, start).0)
         }),
         order: (group, depth),
         arguments,

@@ -155,7 +155,8 @@ build) is reopened on its next use.
 
 ### Related
 
-The same lookup gives hover and go-to-definition on an object literal (the
+On `class'Pkg.Name'`, only the last segment is the class: hover and
+go-to-definition on `Pkg` give nothing. The same lookup gives hover and go-to-definition on an object literal (the
 export it names, its class and properties), and a lint could check every
 object literal against the packages (`usagi lint`), reporting a reference to
 an object that doesn't exist. That lint is only as good as the game install it
@@ -240,8 +241,10 @@ runs against, so it should say which packages it checked.
    - **Highlighting** comes from `semanticTokens/full` (`semantic.rs`).
      Keywords, comments, strings, numbers, directives and the compiler's
      own types (as keywords) come from the lexer. The extension's TextMate
-     grammar (`syntaxes/`) only marks comments and strings, so that the
-     editor's bracket pair colouring skips the brackets in them.
+     grammar (`syntaxes/`) marks comments, strings, directives, numbers,
+     keywords and the built-in types: it colours the declarations in
+     hovers, which semantic tokens don't reach, and makes the editor's
+     bracket pair colouring skip the brackets in comments and strings.
    - **Colours follow** EliotVU's UnrealScript language service
      (`server/src/UC/documentSemanticsBuilder.ts`): classes are `class`,
      structs `struct`, enums `enum`, a `const` a `readOnly` property, a
@@ -346,8 +349,11 @@ runs against, so it should say which packages it checked.
      `navigation.rs`, from the last tree's `SymbolTable`: the name at the
      cursor (or just before it) is a reference (`reference_at`) or a
      declaration (`symbol_at`).
-     - **Hover** shows the line the symbol is declared on, what kind of
-       symbol it is, and the comments just above the declaration.
+     - **Hover** shows the declaration as written, over all its lines
+       (from its modifiers to the `;` or the `{` that opens its body, found
+       with the lexer), what kind of symbol it is, and the comments just
+       above the declaration. A blank line between a comment and the
+       declaration makes the comment not its documentation.
      - **References** are the declaration and `references_to`.
      - **While the file is broken,** the cursor's offset is moved back
        through the edits since the tree (`Edits::backward`) and the spans
@@ -377,9 +383,31 @@ runs against, so it should say which packages it checked.
        the parent's chain, once per class. On Darkest Hour, reading
        `DHPawn`'s chain takes about 1.2 s (release build); afterwards a
        lookup takes 10 to 20 ms.
-     - **Hover** shows the declaration's line, its kind and the class
+     - **Rename** (`prepareRename`, `rename`) of locals and arguments, from
+       the last tree, with refusals for what would change the code's
+       meaning; the plan for the rest is in [RENAME.md](RENAME.md).
+     - **Signature help** (`signature.rs`) shows the declaration of the
+       function the cursor is calling, with the parameter it's at
+       highlighted (`(` and `,` trigger it). The call is found with the
+       lexer, so it works while the text doesn't parse: the nearest open
+       `(` after a name that isn't a declaration's or a keyword's, and the
+       commas since in its own parentheses. The function is the file's own
+       (from the last tree), or else looked up in the parents as a name
+       used in code is; one the tree doesn't know of and whose class isn't
+       in the project gives nothing. A call on another object's member
+       (`Other.F(`) is found only when the last tree had that call (a
+       [wishlist](WISHLIST.md#language-server) item).
+     - **`defaultproperties`.** A property assigned there that the file
+       doesn't declare is looked up in the parents like a name used in
+       code: hover, go-to-definition and highlighting work on it. So do
+       the names inside a value: a struct's member (`Hurt=(Depth=3)`, also
+       in arrays and nested), found through the property's type, and a
+       property assigned in a `Begin Object` block, found in the block's
+       `Class=`.
+     - **Hover** shows the declaration, its kind and the class
        that declares it, and the comments above it. A comment counts only
-       if it starts its own line, and rules (`-----`, `=====`) are left
+       if it starts its own line and no blank line comes between it and
+       the declaration, and rules (`-----`, `=====`) are left
        out.
      - **Structs.** A member of a struct (`Response.Type`) is found in the
        struct's own scope, as `typing` finds it, whether the struct is
@@ -420,8 +448,8 @@ runs against, so it should say which packages it checked.
      Other open documents count as they were last linted, or as they are on
      disk once the project is built again.
    - **Only the lints enabled** for the file run
-     (`project_lint::lint_selected`): C022 by default, the others when the
-     configuration selects them.
+     (`project_lint::lint_selected`): C022, C023 and C024 by default, the
+     others when the configuration selects them.
    - **C022 checks calls** with the names of the classes in the game's
      compiled packages (`usagi_runtime::class_names`, read once per game,
      from `Settings::game_dir`), as `usagi lint` does.
