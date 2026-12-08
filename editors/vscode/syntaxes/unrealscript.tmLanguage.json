@@ -4,8 +4,21 @@
   "scopeName": "source.unrealscript",
   "comment": "Only what tells brackets in comments, strings and names apart from code, for bracket pair colourisation. The language server colours everything (semantic tokens).",
   "patterns": [
-    { "include": "#comments" },
-    { "include": "#strings" }
+    {
+      "include": "#comments"
+    },
+    {
+      "include": "#strings"
+    },
+    {
+      "include": "#directives"
+    },
+    {
+      "include": "#numbers"
+    },
+    {
+      "include": "#keywords"
+    }
   ],
   "repository": {
     "comments": {
@@ -27,12 +40,60 @@
           "name": "string.quoted.double.unrealscript",
           "begin": "\"",
           "end": "\"|$",
-          "patterns": [{ "match": "\\\\." }]
+          "patterns": [
+            {
+              "match": "\\\\."
+            }
+          ]
         },
         {
           "name": "string.quoted.single.unrealscript",
           "begin": "'",
           "end": "'|$"
+        }
+      ]
+    },
+    "directives": {
+      "patterns": [
+        {
+          "name": "meta.preprocessor.unrealscript",
+          "match": "^\\s*#\\w+.*?(?=//|$)"
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.unrealscript",
+          "match": "(?i)\\b(0x[0-9a-f]+|(\\d+\\.?\\d*|\\.\\d+)(e[+-]?\\d+)?f?)\\b"
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "constant.language.unrealscript",
+          "match": "(?i)\\b(false|none|true)\\b"
+        },
+        {
+          "name": "keyword.control.unrealscript",
+          "match": "(?i)\\b(break|case|continue|default|do|else|for|foreach|goto|if|ignores|new|return|skip|switch|until|while)\\b"
+        },
+        {
+          "name": "storage.type.unrealscript",
+          "match": "(?i)\\b(class|const|cppstruct|cpptext|defaultproperties|delegate|enum|event|extends|function|local|operator|postoperator|preoperator|replication|state|struct|var|within)\\b"
+        },
+        {
+          "name": "storage.type.builtin.unrealscript",
+          "match": "(?i)\\b(array|bool|byte|float|int|map|name|pointer|string)\\b"
+        },
+        {
+          "name": "storage.modifier.unrealscript",
+          "match": "(?i)\\b(abstract|auto|automated|cache|cacheexempt|coerce|collapsecategories|config|dependson|deprecated|dontcollapsecategories|edfindable|editconst|editconstarray|editinline|editinlinenew|editinlinenotify|editinlineuse|exec|export|exportstructs|final|global|globalconfig|guid|hidecategories|hidedropdown|init|input|instanced|intrinsic|iterator|latent|localized|long|native|nativereplication|noexport|noteditinlinenew|notplaceable|optional|out|parseconfig|perobjectconfig|placeable|private|protected|public|reliable|rot|safereplace|showcategories|simulated|singular|static|super|transient|travel|unreliable|vect)\\b"
+        },
+        {
+          "name": "variable.language.unrealscript",
+          "match": "(?i)\\bself\\b"
         }
       ]
     }
