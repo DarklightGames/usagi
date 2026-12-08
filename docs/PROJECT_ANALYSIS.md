@@ -367,3 +367,8 @@ Corpus timings are too noisy on shared CI runners to gate on.
 - **Coverage.** `visitor.rs` and `parser.rs` keep 100% coverage, so each
   new branch needs a multi-file test fixture; add a small helper to
   `tests/lints.rs` for them first.
+
+## The index of uses
+
+`usagi_core::project_refs` finds every use of a declaration or a class in a
+project, for rename. See [RENAME.md](RENAME.md).

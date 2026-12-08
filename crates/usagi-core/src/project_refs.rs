@@ -1,0 +1,484 @@
+//! The uses of a declaration, or of a class, across a project: what a rename
+//! has to change. See `docs/RENAME.md`.
+//!
+//! Every name a file's [`SymbolTable`] records is looked up as the compiler
+//! would find it, in each class of the project, and kept if it's the
+//! subject. A name that matches the subject's but can't be told apart from a
+//! use of it (an enum value written where its type isn't known, a member of
+//! something whose type isn't) is [`Uses::uncertain`], so that a rename can
+//! refuse rather than miss one or change another's.
+//!
+//! A name is resolved by what it's written as (see [`resolve_written`]):
+//! `Name`, `Class.Name`, `Package.Class` and `Package.Class.Name`.
+
+use std::collections::HashSet;
+use std::ops::Range;
+
+use crate::ast::{AstSpan, Identifier};
+use crate::project::{ClassId, Declaration, Lookup, Project};
+use crate::project_lint::{Used, family, in_within, inherited_lookup, member_used};
+use crate::symbols::{
+    DefaultMember, MemberOf, NameRole, Namespace, ReferenceKind, ScopeKind, SymbolKind,
+    SymbolTable, WrittenName,
+};
+use crate::typing::{self, Typed};
+
+/// What's renamed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Subject {
+    /// A declaration: a variable, function, state, const, struct, enum and
+    /// the like, or a local or argument. A function stands for its whole
+    /// family, the functions that override each other (see [`family`]).
+    Declaration(Declaration),
+    /// A class.
+    Class(ClassId),
+}
+
+/// How a name uses the subject.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UseKind {
+    /// Its own declaration.
+    Declaration,
+    /// A name in the file that declares it.
+    Reference,
+    /// A name another class uses, found in the classes it extends (or the
+    /// one it's `within`).
+    Inherited,
+    /// A member of another object, class or struct (`Other.Name`).
+    Member,
+    /// A name in `defaultproperties`.
+    Default,
+    /// A name written in a declaration or a literal: a type, `extends`, a
+    /// class literal and the like.
+    Written,
+}
+
+/// A use of the subject: the span of its name, in the file of `class`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Use {
+    pub class: ClassId,
+    pub span: Range<usize>,
+    pub kind: UseKind,
+}
+
+/// The uses of a subject, in order of class, then position.
+#[derive(Debug, Default)]
+pub struct Uses {
+    /// The names that are the subject's.
+    pub found: Vec<Use>,
+    /// Names written as the subject's is that can't be told from uses of it,
+    /// or from another's.
+    pub uncertain: Vec<Use>,
+}
+
+/// What a name, or a part of one, means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Resolved {
+    Class(ClassId),
+    Declaration(Declaration),
+}
+
+/// What the parts of `written`, a type's name as written in `from` (`Name`,
+/// `Class.Name`, `Package.Class` or `Package.Class.Name`), are: a part that's
+/// a package, or that the project doesn't have, is `None`.
+///
+/// A bare name is a class if there's one, as UCC looks classes up first, and
+/// otherwise a struct or enum of the class or its parents
+/// (`GetVarType`, `Editor/Src/UnScrCom.cpp`). Of two parts, a class and a
+/// type it declares come first; then a package and a class.
+pub fn resolve_written(project: &Project, from: ClassId, written: &str) -> Vec<Option<Resolved>> {
+    let parts: Vec<&str> = written.split('.').collect();
+    let type_of = |owner: ClassId, name: &str| {
+        project
+            .lookup(owner, Namespace::Type, name)
+            .found()
+            .map(Resolved::Declaration)
+    };
+    match parts.as_slice() {
+        [name] => vec![
+            project
+                .class_from(from, name)
+                .map(Resolved::Class)
+                .or_else(|| {
+                    project
+                        .resolve_type(from, name)
+                        .found()
+                        .map(Resolved::Declaration)
+                }),
+        ],
+        [first, second] => {
+            if let Some(owner) = project.class_from(from, first) {
+                if let Some(member) = type_of(owner, second) {
+                    return vec![Some(Resolved::Class(owner)), Some(member)];
+                }
+            }
+            match project.class_from(from, written) {
+                Some(class) => vec![None, Some(Resolved::Class(class))],
+                None => vec![project.class_from(from, first).map(Resolved::Class), None],
+            }
+        }
+        [package, class, name] => {
+            let owner = project.class_from(from, &format!("{package}.{class}"));
+            vec![
+                None,
+                owner.map(Resolved::Class),
+                owner.and_then(|owner| type_of(owner, name)),
+            ]
+        }
+        _ => vec![None; parts.len()],
+    }
+}
+
+/// What the written name `written`, in `from`, means for each of its parts.
+fn resolve_name(project: &Project, from: ClassId, written: &WrittenName) -> Vec<Option<Resolved>> {
+    let name = written.name.as_str();
+    let class = |name: &str| {
+        let class = project.class_from(from, name);
+        // A package, then the class, or the class alone.
+        let mut parts = vec![None; name.split('.').count()];
+        *parts.last_mut().expect("a name has a part") = class.map(Resolved::Class);
+        parts
+    };
+    match written.role {
+        NameRole::Type => resolve_written(project, from, name),
+        NameRole::ClassLimit
+        | NameRole::Parent
+        | NameRole::Within
+        | NameRole::DependsOn
+        | NameRole::ObjectClass
+        | NameRole::ClassPath => class(name),
+        NameRole::StructParent => vec![
+            project
+                .resolve_type(from, name)
+                .found()
+                .map(Resolved::Declaration),
+        ],
+        NameRole::StateParent => vec![
+            project
+                .lookup(from, Namespace::State, name)
+                .found()
+                .map(Resolved::Declaration),
+        ],
+        NameRole::Ignores => vec![
+            project
+                .lookup(from, Namespace::Function, name)
+                .found()
+                .map(Resolved::Declaration),
+        ],
+    }
+}
+
+/// The function declarations of `head`'s family: the functions whose family
+/// has that head, `head` among them.
+fn family_members(project: &Project, head: Declaration) -> HashSet<Declaration> {
+    let name = project.symbol(head).name.as_str().to_string();
+    let mut members = HashSet::from([head]);
+    for class in project.classes() {
+        for (id, symbol) in project.table(class).iter() {
+            let named = symbol.name.as_str().eq_ignore_ascii_case(&name);
+            if named && matches!(symbol.kind, SymbolKind::Function { .. }) {
+                let declaration = Declaration { class, symbol: id };
+                if family(project, declaration) == head {
+                    members.insert(declaration);
+                }
+            }
+        }
+    }
+    members
+}
+
+/// The span of a use, as a range.
+fn range(span: &AstSpan) -> Range<usize> {
+    span.start..span.end
+}
+
+/// What's looked for, with what's worked out once about it.
+struct Search<'p> {
+    project: &'p Project,
+    subject: Subject,
+    /// The declarations that count: a function's family, or the one.
+    targets: HashSet<Declaration>,
+    /// The subject's name, in any case.
+    name: String,
+    found: Vec<Use>,
+    uncertain: Vec<Use>,
+}
+
+impl Search<'_> {
+    fn matches(&self, resolved: Option<Resolved>) -> bool {
+        match (resolved, self.subject) {
+            (Some(Resolved::Class(class)), Subject::Class(subject)) => class == subject,
+            (Some(Resolved::Declaration(declaration)), _) => self.targets.contains(&declaration),
+            _ => false,
+        }
+    }
+
+    fn named(&self, name: &str) -> bool {
+        name.eq_ignore_ascii_case(&self.name)
+    }
+
+    fn add(&mut self, class: ClassId, span: &AstSpan, kind: UseKind) {
+        self.found.push(Use {
+            class,
+            span: range(span),
+            kind,
+        });
+    }
+
+    fn doubt(&mut self, class: ClassId, span: &AstSpan, kind: UseKind) {
+        self.uncertain.push(Use {
+            class,
+            span: range(span),
+            kind,
+        });
+    }
+
+    /// Records a name that resolved to `resolved`, if it's the subject's, or
+    /// as uncertain if it didn't resolve and is named as the subject is.
+    fn record(
+        &mut self,
+        class: ClassId,
+        name: &str,
+        span: &AstSpan,
+        resolved: Option<Resolved>,
+        kind: UseKind,
+    ) {
+        if self.matches(resolved) {
+            self.add(class, span, kind);
+        } else if resolved.is_none() && self.named(name) {
+            self.doubt(class, span, kind);
+        }
+    }
+
+    fn class(&mut self, class: ClassId) {
+        let project = self.project;
+        let table = project.table(class);
+        self.declarations(class, table);
+        self.unresolved(class, table);
+        self.members(class, table);
+        self.defaults(class, table);
+        for written in table.written_names() {
+            self.written(class, written);
+        }
+    }
+
+    /// The declaration and the references in its own file.
+    fn declarations(&mut self, class: ClassId, table: &SymbolTable) {
+        match self.subject {
+            Subject::Class(subject) if subject == class => {
+                let info = table.class().expect("an indexed class has one");
+                self.add(class, &info.span, UseKind::Declaration);
+            }
+            _ => {}
+        }
+        let mut targets: Vec<Declaration> = (self.targets.iter())
+            .filter(|d| d.class == class)
+            .copied()
+            .collect();
+        targets.sort_by_key(|d| d.symbol.index());
+        for declaration in targets {
+            let symbol = table.symbol(declaration.symbol);
+            self.add(class, &symbol.span, UseKind::Declaration);
+            for reference in table.references_to(declaration.symbol) {
+                self.add(class, &reference.span, UseKind::Reference);
+            }
+        }
+    }
+
+    /// Names the file doesn't declare, which its parents may, or which
+    /// may be a class or a type, or an enum's value.
+    fn unresolved(&mut self, class: ClassId, table: &SymbolTable) {
+        let project = self.project;
+        for used in table.unresolved_uses() {
+            let name = used.name.as_str();
+            let lookup = inherited_lookup(project, class, used.scope, &used.namespaces, name);
+            let found = match lookup {
+                Lookup::Found(declaration) => Some(Resolved::Declaration(declaration)),
+                _ => match in_within(project, class, &used.namespaces, name) {
+                    Lookup::Found(declaration) => Some(Resolved::Declaration(declaration)),
+                    _ => project
+                        .class_from(class, name)
+                        .map(Resolved::Class)
+                        .or_else(|| {
+                            project
+                                .resolve_type(class, name)
+                                .found()
+                                .map(Resolved::Declaration)
+                        }),
+                },
+            };
+            // An enum's value, found by the type expected: the project
+            // can't say which enum's.
+            let value = found.is_none() && project.is_global_name(name);
+            if value && self.named(name) {
+                self.doubt(class, &used.span, UseKind::Inherited);
+            } else {
+                self.record(class, name, &used.span, found, UseKind::Inherited);
+            }
+        }
+    }
+
+    /// Members of other objects, classes and structs.
+    fn members(&mut self, class: ClassId, table: &SymbolTable) {
+        let project = self.project;
+        for member in table.member_uses() {
+            // Of an object or a struct: its type's member.
+            if let MemberOf::Object(base) = &member.of {
+                let typed = typing::type_of(project, class, member.scope, base);
+                let namespaces = match member.kind {
+                    ReferenceKind::Call => [Namespace::Function, Namespace::Value],
+                    _ => [Namespace::Value, Namespace::Function],
+                };
+                let found = typed.and_then(|typed| {
+                    (namespaces.iter()).find_map(|&ns| {
+                        typing::member_declaration(project, &typed, ns, &member.name)
+                    })
+                });
+                if let Some(declaration) = found {
+                    let resolved = Some(Resolved::Declaration(declaration));
+                    self.record(class, &member.name, &member.span, resolved, UseKind::Member);
+                    continue;
+                }
+            }
+            let resolved = match member_used(project, class, member) {
+                Used::Declared(declaration) => Some(Resolved::Declaration(declaration)),
+                _ => None,
+            };
+            self.record(class, &member.name, &member.span, resolved, UseKind::Member);
+        }
+    }
+
+    /// Names in `defaultproperties`.
+    fn defaults(&mut self, class: ClassId, table: &SymbolTable) {
+        let project = self.project;
+        for property in table.unresolved_default_properties() {
+            let found = project
+                .lookup(class, Namespace::Value, &property.name)
+                .found()
+                .map(Resolved::Declaration);
+            self.record(
+                class,
+                &property.name,
+                &property.span,
+                found,
+                UseKind::Default,
+            );
+        }
+        for function in table.unresolved_default_functions() {
+            let (owner, name) = match function.name.as_str().rsplit_once('.') {
+                None => (Some(class), function.name.as_str()),
+                Some((qualifier, name)) => (project.class_from(class, qualifier), name),
+            };
+            let found = owner.and_then(|owner| {
+                let found = project.lookup(owner, Namespace::Function, name);
+                found.found().map(Resolved::Declaration)
+            });
+            // Any identifier given as a value may be a function; an enum's
+            // value, or a name, the property's type says which. A value that
+            // isn't a function of the subject's name, only maybe an enum's.
+            if found.is_some() {
+                let span = last_part(function.name.as_str(), &function.span);
+                self.record(class, name, &span, found, UseKind::Default);
+            } else if self.named(name) && !matches!(self.subject, Subject::Class(_)) {
+                let span = last_part(function.name.as_str(), &function.span);
+                self.doubt(class, &span, UseKind::Default);
+            }
+        }
+        for member in table.default_members() {
+            let found = default_member(project, class, member);
+            self.record(class, &member.name, &member.span, found, UseKind::Default);
+        }
+    }
+
+    /// A name written in a declaration or a literal.
+    fn written(&mut self, class: ClassId, written: &WrittenName) {
+        let resolved = resolve_name(self.project, class, written);
+        for ((part, span), resolved) in written.parts().into_iter().zip(resolved) {
+            self.record(class, part, &span, resolved, UseKind::Written);
+        }
+    }
+}
+
+/// The span of the part of `name` after its last dot, in `span`.
+fn last_part(name: &str, span: &AstSpan) -> AstSpan {
+    let start = match name.rfind('.') {
+        Some(dot) => span.start + dot + 1,
+        None => span.start,
+    };
+    AstSpan {
+        start,
+        end: span.end,
+        line: span.line,
+    }
+}
+
+/// What a name `defaultproperties` assigns inside another value is: a
+/// property of a `Begin Object` block's class, or a member of the struct the
+/// value is, found through the types of the values it's in.
+fn default_member(project: &Project, from: ClassId, member: &DefaultMember) -> Option<Resolved> {
+    let class = match &member.class {
+        Some(name) => project.class_from(from, name)?,
+        None => from,
+    };
+    let scope = crate::symbols::ScopeId::CLASS;
+    if member.path.is_empty() {
+        let found = project.lookup(class, Namespace::Value, &member.name);
+        return found.found().map(Resolved::Declaration);
+    }
+    let operand = member.operand(member.path.len())?;
+    let typed: Typed = typing::type_of(project, class, scope, &operand)?;
+    let declaration = typing::member_declaration(project, &typed, Namespace::Value, &member.name)?;
+    Some(Resolved::Declaration(declaration))
+}
+
+/// Every use of `subject` in `project`.
+pub fn uses(project: &Project, subject: Subject) -> Uses {
+    let (targets, name) = match subject {
+        Subject::Declaration(declaration) => {
+            let symbol = project.symbol(declaration);
+            let targets = match symbol.kind {
+                SymbolKind::Function { .. } if is_class_member(project, declaration) => {
+                    family_members(project, family(project, declaration))
+                }
+                _ => HashSet::from([declaration]),
+            };
+            (targets, symbol.name.as_str().to_string())
+        }
+        Subject::Class(class) => (HashSet::new(), project.name(class).to_string()),
+    };
+    let mut search = Search {
+        project,
+        subject,
+        targets,
+        name,
+        found: Vec::new(),
+        uncertain: Vec::new(),
+    };
+    for class in project.classes() {
+        search.class(class);
+    }
+    let order = |u: &Use| (u.class, u.span.start, u.span.end);
+    let mut found = search.found;
+    found.sort_by_key(order);
+    found.dedup_by_key(|u| order(u));
+    let mut uncertain = search.uncertain;
+    uncertain.sort_by_key(order);
+    uncertain.dedup_by_key(|u| order(u));
+    Uses { found, uncertain }
+}
+
+/// Whether `declaration` is declared in a class's or a state's scope, where
+/// another class's function can override it.
+fn is_class_member(project: &Project, declaration: Declaration) -> bool {
+    let table = project.table(declaration.class);
+    let scope = table.scope(project.symbol(declaration).scope);
+    matches!(scope.kind, ScopeKind::Class | ScopeKind::State(_))
+}
+
+/// The name of the subject of a rename, as it's declared.
+pub fn subject_name(project: &Project, subject: Subject) -> Identifier {
+    match subject {
+        Subject::Declaration(declaration) => project.symbol(declaration).name.clone(),
+        Subject::Class(class) => Identifier::new(project.name(class)),
+    }
+}

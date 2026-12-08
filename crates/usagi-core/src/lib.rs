@@ -9,6 +9,7 @@ pub mod operators;
 pub mod parser;
 pub mod project;
 pub mod project_lint;
+pub mod project_refs;
 pub mod source;
 pub mod suppression;
 pub mod symbols;

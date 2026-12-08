@@ -6,6 +6,7 @@
 
 use crate::ast::Identifier;
 use crate::project::{ClassId, Declaration, Lookup, Project};
+use crate::project_lint::in_within;
 use crate::symbols::{Namespace, Operand, ScopeId, ScopeKind, SymbolKind, TypeRef};
 
 /// The type of an expression.
@@ -31,7 +32,14 @@ pub fn type_of(
             let table = project.table(class);
             match table.lookup(scope, Namespace::Value, name) {
                 Some(symbol) => typed(&table.symbol(symbol).kind, class),
-                None => declared(project, project.lookup(class, Namespace::Value, name)),
+                None => {
+                    declared(project, project.lookup(class, Namespace::Value, name)).or_else(|| {
+                        // A class's members are visible in a class that's
+                        // `within` it.
+                        let within = in_within(project, class, &[Namespace::Value], name);
+                        declared(project, within)
+                    })
+                }
             }
         }
         Operand::This => Some(Typed {
@@ -123,6 +131,18 @@ pub fn member(
     namespace: Namespace,
     name: &Identifier,
 ) -> Option<Typed> {
+    let declaration = member_declaration(project, base, namespace, name)?;
+    typed(&project.symbol(declaration).kind, declaration.class)
+}
+
+/// The declaration of `name`, a member of the type of `base`, in
+/// `namespace`: a class's, or a struct's member.
+pub fn member_declaration(
+    project: &Project,
+    base: &Typed,
+    namespace: Namespace,
+    name: &Identifier,
+) -> Option<Declaration> {
     if base.static_array {
         return None;
     }
@@ -130,7 +150,7 @@ pub fn member(
         return None;
     };
     if let Some(class) = project.class_from(base.class, type_name) {
-        return declared(project, project.lookup(class, namespace, name));
+        return project.lookup(class, namespace, name).found();
     }
     if namespace != Namespace::Value {
         return None;
@@ -149,7 +169,10 @@ pub fn member(
         .scope(scope)
         .declarations(Namespace::Value, name)
         .first()?;
-    typed(&table.symbol(symbol).kind, struct_.class)
+    Some(Declaration {
+        class: struct_.class,
+        symbol,
+    })
 }
 
 /// The enum a type is, if it is one.

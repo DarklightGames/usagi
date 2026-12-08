@@ -78,7 +78,7 @@ impl From<&Type> for TypeRef {
             Type::Class(name) => TypeRef::Class(name.data.clone()),
             Type::Struct(s) => TypeRef::Named(s.name.data.clone()),
             Type::Enum(e) => TypeRef::Named(e.name.data.clone()),
-            Type::Identifier(name) => TypeRef::Named(name.clone()),
+            Type::Identifier(name) => TypeRef::Named(name.data.clone()),
         }
     }
 }
@@ -355,6 +355,8 @@ pub struct SwitchRecord {
 /// with its arguments.
 #[derive(Debug, Clone)]
 pub struct Call {
+    /// The whole call, from the callee to the closing parenthesis.
+    pub span: AstSpan,
     /// The scope the call is in, to look the callee's name up in.
     pub scope: ScopeId,
     /// The function called (a name or a member, `Obj.F`).
@@ -429,6 +431,14 @@ pub struct SymbolTable {
     /// The names assigned in the `Begin Object` blocks of `defaultproperties`,
     /// at any depth: properties of the objects' classes, not of this one.
     object_defaults: Vec<Identifier>,
+    /// The names assigned inside other values in `defaultproperties`.
+    default_members: Vec<DefaultMember>,
+    /// The names of types, classes and the like written in declarations
+    /// and literals.
+    written: Vec<WrittenName>,
+    /// The functions `defaultproperties` assigns (to delegates) that the
+    /// class doesn't declare, which a parent class may.
+    unresolved_default_functions: Vec<UnresolvedName>,
     /// The functions whose body does nothing, or only returns a literal.
     stubs: std::collections::HashSet<SymbolId>,
     /// The structs that extend another, and the one each extends.
@@ -460,6 +470,102 @@ pub struct UnresolvedUse {
     /// Whether it needs an object: false for `Default.X` and `Static.F()`,
     /// which a `static` function may use.
     pub instance: bool,
+}
+
+/// A step from a property of `defaultproperties` to a value inside it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DefaultStep {
+    /// A member of a struct.
+    Member(Identifier),
+    /// An element of an array.
+    Index,
+}
+
+/// A name `defaultproperties` assigns inside another value: a member of a
+/// struct (`Hurt=(Depth=3)`), or a property of the class of a `Begin Object`
+/// block's object.
+#[derive(Debug, Clone)]
+pub struct DefaultMember {
+    /// The class the object is of, for a name in a `Begin Object` block; the
+    /// file's class otherwise.
+    pub class: Option<Identifier>,
+    /// The way down from a property of the class to the struct the name is a
+    /// member of; empty for a property of an object's class.
+    pub path: Vec<DefaultStep>,
+    pub name: Identifier,
+    pub span: AstSpan,
+}
+
+impl DefaultMember {
+    /// The first `steps` steps of the path, as an operand: what the value
+    /// the name is assigned in is.
+    pub fn operand(&self, steps: usize) -> Option<Operand> {
+        let mut steps = self.path[..steps].iter();
+        let Some(DefaultStep::Member(first)) = steps.next() else {
+            return None;
+        };
+        Some(
+            steps.fold(Operand::Name(first.clone()), |operand, step| match step {
+                DefaultStep::Member(name) => Operand::Member(Box::new(operand), name.clone()),
+                DefaultStep::Index => Operand::Index(Box::new(operand)),
+            }),
+        )
+    }
+}
+
+/// What a name written in a declaration, or in a literal, is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameRole {
+    /// A type: a class, or a struct or enum (`Name`, `Class.Name`).
+    Type,
+    /// The class in `class<Name>`.
+    ClassLimit,
+    /// The class a class `extends`.
+    Parent,
+    /// The class a class is `within`.
+    Within,
+    /// A class named in `dependson(...)`.
+    DependsOn,
+    /// The struct a struct `extends`.
+    StructParent,
+    /// The state a state `extends`.
+    StateParent,
+    /// A function in a state's `ignores` list.
+    Ignores,
+    /// The class in an object literal's `Class'...'`, or a `Begin Object`
+    /// block's `Class=`.
+    ObjectClass,
+    /// The class a class literal, `class'Name'` or `class'Package.Name'`,
+    /// names by its path.
+    ClassPath,
+}
+
+/// A name written in a declaration or a literal, with where.
+#[derive(Debug, Clone)]
+pub struct WrittenName {
+    /// As written: a name, `Class.Name` or `Package.Class`.
+    pub name: Identifier,
+    /// The span of the whole name.
+    pub span: AstSpan,
+    pub role: NameRole,
+}
+
+impl WrittenName {
+    /// The parts of the name, split at its dots, each with its span.
+    pub fn parts(&self) -> Vec<(&str, AstSpan)> {
+        let mut start = self.span.start;
+        (self.name.as_str().split('.'))
+            .map(|part| {
+                let span = AstSpan {
+                    start,
+                    end: start + part.len(),
+                    line: self.span.line,
+                };
+                start += part.len() + 1;
+                (part, span)
+            })
+            .collect()
+    }
 }
 
 /// What a [`MemberUse`] is a member of.
@@ -517,6 +623,9 @@ impl SymbolTable {
             flow_problems: Vec::new(),
             default_value_names: Vec::new(),
             object_defaults: Vec::new(),
+            default_members: Vec::new(),
+            written: Vec::new(),
+            unresolved_default_functions: Vec::new(),
             stubs: std::collections::HashSet::new(),
             struct_parents: HashMap::new(),
             default_properties: None,
@@ -681,6 +790,25 @@ impl SymbolTable {
         &self.object_defaults
     }
 
+    /// The names of types, classes and the like written in declarations and
+    /// literals, in order.
+    pub fn written_names(&self) -> &[WrittenName] {
+        &self.written
+    }
+
+    /// The functions `defaultproperties` assigns to delegates that the class
+    /// doesn't declare, in order.
+    pub fn unresolved_default_functions(&self) -> &[UnresolvedName] {
+        &self.unresolved_default_functions
+    }
+
+    /// The names `defaultproperties` assigns inside other values, in order:
+    /// members of structs, and properties of the classes of `Begin Object`
+    /// blocks' objects.
+    pub fn default_members(&self) -> &[DefaultMember] {
+        &self.default_members
+    }
+
     /// The bare names given as values in `defaultproperties`, at any depth:
     /// functions assigned to delegates, among others (`ROLE_None`).
     pub fn default_value_names(&self) -> &[Identifier] {
@@ -830,6 +958,25 @@ impl SymbolTable {
         self.add(scope, &c.name, SymbolKind::Const { value }, Access::Public);
     }
 
+    /// Records a name written in a declaration.
+    fn write_name(&mut self, name: &AstNode<Identifier>, role: NameRole) {
+        self.written.push(WrittenName {
+            name: name.data.clone(),
+            span: name.span,
+            role,
+        });
+    }
+
+    /// Records the names a declared type writes.
+    fn write_type(&mut self, type_: &Type) {
+        match type_ {
+            Type::Identifier(name) => self.write_name(name, NameRole::Type),
+            Type::Class(name) => self.write_name(name, NameRole::ClassLimit),
+            Type::Array(inner) => self.write_type(inner),
+            Type::Pod(_) | Type::Struct(_) | Type::Enum(_) => {}
+        }
+    }
+
     /// Declares the structs and enums declared inline in `type_`.
     fn declare_inline_types(&mut self, type_: &Type) {
         match type_ {
@@ -856,10 +1003,12 @@ impl SymbolTable {
         let id = self.add(ScopeId::CLASS, &s.name, SymbolKind::Struct, Access::Public);
         if let Some(parent) = &s.parent {
             self.struct_parents.insert(id, parent.data.clone());
+            self.write_name(parent, NameRole::StructParent);
         }
         let scope = self.add_scope(ScopeKind::Struct(id), Some(ScopeId::CLASS));
         for member in &s.members {
             self.declare_inline_types(&member.type_);
+            self.write_type(&member.type_);
             let access = struct_member_access(&member.modifiers);
             for name in &member.names {
                 let kind = SymbolKind::StructMember {
@@ -885,6 +1034,9 @@ impl SymbolTable {
             has_body: f.body.is_some(),
             return_type: f.return_type.as_ref().map(TypeRef::from),
         };
+        if let Some(return_type) = &f.return_type {
+            self.write_type(return_type);
+        }
         let id = self.add(scope, &f.name, kind, access);
         self.function_spans.insert(id, f.span);
         let function_scope = self.add_scope(ScopeKind::Function(id), Some(scope));
@@ -892,6 +1044,7 @@ impl SymbolTable {
             .insert(f.name.span.start, function_scope);
 
         for argument in &f.arguments {
+            self.write_type(&argument.type_);
             let kind = SymbolKind::Argument {
                 type_: (&argument.type_).into(),
                 array_size: self.resolve_size(function_scope, &argument.name.size),
@@ -914,6 +1067,7 @@ impl SymbolTable {
             match statement {
                 FunctionBodyStatement::ConstDeclaration(c) => self.declare_const(function_scope, c),
                 FunctionBodyStatement::LocalDeclaration(l) => {
+                    self.write_type(&l.type_);
                     for name in &l.names {
                         let kind = SymbolKind::Local {
                             type_: (&l.type_).into(),
@@ -937,6 +1091,12 @@ impl SymbolTable {
             },
             Access::Public,
         );
+        if let Some(parent) = &state.parent {
+            self.write_name(parent, NameRole::StateParent);
+        }
+        for ignored in &state.ignores {
+            self.write_name(ignored, NameRole::Ignores);
+        }
         let scope = self.add_scope(ScopeKind::State(id), Some(ScopeId::CLASS));
         self.scopes_by_declaration
             .insert(state.name.span.start, scope);
@@ -1004,6 +1164,23 @@ impl SymbolTable {
                             ClassModifierType::Native | ClassModifierType::Intrinsic
                         )
                     });
+                    if let Some(parent) = &c.parent_class {
+                        self.write_name(parent, NameRole::Parent);
+                    }
+                    if let Some(within) = &c.within {
+                        self.write_name(within, NameRole::Within);
+                    }
+                    for modifier in &c.modifiers {
+                        let depends = modifier.type_.data == ClassModifierType::DependsOn;
+                        let arguments = modifier.arguments.as_ref().filter(|_| depends);
+                        for argument in arguments.iter().flat_map(|a| a.expressions.iter()) {
+                            if let Some(Expression::Identifier(name)) =
+                                argument.as_deref().map(|a| &a.data)
+                            {
+                                self.write_name(name, NameRole::DependsOn);
+                            }
+                        }
+                    }
                     self.class = Some(ClassInfo {
                         name: c.name.data.clone(),
                         span: c.name.span,
@@ -1022,6 +1199,7 @@ impl SymbolTable {
             match &statement.data {
                 ProgramStatement::VarDeclaration(v) => {
                     self.declare_inline_types(&v.type_);
+                    self.write_type(&v.type_);
                     let modifiers: Vec<VarModifier> = v.modifiers.iter().map(|m| m.data).collect();
                     let access = access_of(modifiers.iter().map(|m| match m {
                         VarModifier::Private => Some(Access::Private),
@@ -1391,6 +1569,17 @@ impl Resolver<'_> {
                         span,
                         ReferenceKind::DefaultProperty,
                     );
+                    if (self.table)
+                        .lookup(ScopeId::CLASS, Namespace::Function, &name.data)
+                        .is_none()
+                    {
+                        self.table
+                            .unresolved_default_functions
+                            .push(UnresolvedName {
+                                name: name.data,
+                                span,
+                            });
+                    }
                 }
                 StatementKind::Object(object) => self.delegate_values(&object.statements),
                 StatementKind::Vector(_) | StatementKind::InlineStruct(_) => {}
@@ -1413,8 +1602,180 @@ impl Resolver<'_> {
         }
     }
 
+    /// Records the names assigned in the struct or array `value`, that is
+    /// at the end of `path` from a property of `class` (the file's, if
+    /// `None`).
+    fn value_members(
+        &mut self,
+        class: Option<&Identifier>,
+        path: &mut Vec<DefaultStep>,
+        value: &t3d::syntax::Value,
+    ) {
+        use t3d::syntax::ValueKind;
+        match &value.kind {
+            ValueKind::Struct(assignments) => {
+                for a in assignments {
+                    self.default_member(class, path, a);
+                }
+            }
+            ValueKind::Array(items) => {
+                for item in items.iter().flatten() {
+                    path.push(DefaultStep::Index);
+                    self.value_members(class, path, item);
+                    path.pop();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Records the name `a` assigns at the end of `path`, and the names it
+    /// assigns inside its value.
+    fn default_member(
+        &mut self,
+        class: Option<&Identifier>,
+        path: &mut Vec<DefaultStep>,
+        a: &t3d::syntax::Assignment,
+    ) {
+        let name = Identifier::new(&a.name);
+        self.table.default_members.push(DefaultMember {
+            class: class.cloned(),
+            path: path.clone(),
+            name: name.clone(),
+            span: AstSpan {
+                start: a.span.start,
+                end: a.span.start + a.name.len(),
+                line: None,
+            },
+        });
+        self.inside(class, path, a);
+    }
+
+    /// Records the names assigned inside the value of `a`.
+    fn inside(
+        &mut self,
+        class: Option<&Identifier>,
+        path: &mut Vec<DefaultStep>,
+        a: &t3d::syntax::Assignment,
+    ) {
+        let depth = path.len();
+        path.push(DefaultStep::Member(Identifier::new(&a.name)));
+        if a.index.is_some() {
+            path.push(DefaultStep::Index);
+        }
+        if let Some(value) = &a.value {
+            self.value_members(class, path, value);
+        }
+        path.truncate(depth);
+    }
+
+    /// Records the names assigned in the `Begin Object` blocks of
+    /// `statements`, as properties of the blocks' classes.
+    fn object_members(&mut self, statements: &[t3d::syntax::Statement]) {
+        use t3d::syntax::{StatementKind, ValueKind};
+        for statement in statements {
+            let StatementKind::Object(object) = &statement.kind else {
+                continue;
+            };
+            let class = object
+                .attribute("Class")
+                .and_then(|value| match &value.kind {
+                    ValueKind::Identifier(name) => name.rsplit('.').next(),
+                    _ => None,
+                });
+            if let Some(class) = class.map(Identifier::new) {
+                for statement in &object.statements {
+                    if let StatementKind::Assignment(a) = &statement.kind {
+                        self.default_member(Some(&class), &mut Vec::new(), a);
+                    }
+                }
+            }
+            self.object_members(&object.statements);
+        }
+    }
+
+    /// Records the class names `defaultproperties` writes in object
+    /// references (`Class'Pkg.Name'`) and in `Begin Object` blocks' `Class=`,
+    /// at any depth.
+    fn default_references(&mut self, statements: &[t3d::syntax::Statement]) {
+        use t3d::syntax::StatementKind;
+        for statement in statements {
+            match &statement.kind {
+                StatementKind::Assignment(a) => {
+                    if let Some(value) = &a.value {
+                        self.value_references(value);
+                    }
+                }
+                StatementKind::Object(object) => {
+                    if let Some(class) = object.attribute("Class") {
+                        if let t3d::syntax::ValueKind::Identifier(name) = &class.kind {
+                            self.table.written.push(WrittenName {
+                                name: Identifier::new(name),
+                                span: AstSpan {
+                                    start: class.span.start,
+                                    end: class.span.end,
+                                    line: None,
+                                },
+                                role: NameRole::ObjectClass,
+                            });
+                        }
+                        self.value_references(class);
+                    }
+                    self.default_references(&object.statements);
+                }
+                StatementKind::Vector(_) | StatementKind::InlineStruct(_) => {}
+            }
+        }
+    }
+
+    fn value_references(&mut self, value: &t3d::syntax::Value) {
+        use t3d::syntax::ValueKind;
+        match &value.kind {
+            ValueKind::Reference(reference) => {
+                let type_span = AstSpan {
+                    start: value.span.start,
+                    end: value.span.start + reference.type_.len(),
+                    line: None,
+                };
+                self.table.written.push(WrittenName {
+                    name: Identifier::new(&reference.type_),
+                    span: type_span,
+                    role: NameRole::ObjectClass,
+                });
+                if reference.type_.eq_ignore_ascii_case("class") {
+                    // After the quote.
+                    let start = type_span.end + 1;
+                    self.table.written.push(WrittenName {
+                        name: Identifier::new(&reference.path),
+                        span: AstSpan {
+                            start,
+                            end: start + reference.path.len(),
+                            line: None,
+                        },
+                        role: NameRole::ClassPath,
+                    });
+                }
+            }
+            ValueKind::Struct(assignments) => {
+                for a in assignments {
+                    if let Some(value) = &a.value {
+                        self.value_references(value);
+                    }
+                }
+            }
+            ValueKind::Array(items) => {
+                for item in items.iter().flatten() {
+                    self.value_references(item);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn default_properties(&mut self, d: &AstNode<DefaultProperties>) {
         use t3d::syntax::StatementKind;
+        self.object_members(&d.statements);
+        self.default_references(&d.statements);
         self.table.default_properties = Some((d.body.span.start, d.body.data.clone()));
         self.delegate_values(&d.statements);
         self.object_assignments(&d.statements, false);
@@ -1430,6 +1791,7 @@ impl Resolver<'_> {
                     data: Identifier::new(&a.name),
                     span,
                 };
+                self.inside(None, &mut Vec::new(), a);
                 let declared = self
                     .table
                     .lookup(ScopeId::CLASS, Namespace::Value, &name.data)
@@ -1761,7 +2123,7 @@ impl Resolver<'_> {
         }
     }
 
-    fn arguments(&mut self, callee: Operand, arguments: &AstNode<ExpressionList>) {
+    fn arguments(&mut self, callee: Operand, arguments: &AstNode<ExpressionList>, call: AstSpan) {
         if matches!(callee, Operand::Name(_) | Operand::Member(..)) {
             let spans = (arguments.expressions.iter())
                 .map(|argument| {
@@ -1774,6 +2136,7 @@ impl Resolver<'_> {
                 })
                 .collect();
             self.table.calls.push(Call {
+                span: call,
                 scope: self.scope,
                 callee: callee.clone(),
                 arguments: spans,
@@ -1799,6 +2162,34 @@ impl Resolver<'_> {
         }
     }
 
+    /// Records the class names an object literal writes: the class it's an
+    /// object of, and for `class'...'` the class its path names.
+    fn object_literal(&mut self, literal: &AstNode<Literal>) {
+        let Literal::Object { type_, reference } = &literal.data else {
+            return;
+        };
+        self.table.written.push(WrittenName {
+            name: type_.data.clone(),
+            span: type_.span,
+            role: NameRole::ObjectClass,
+        });
+        if type_.eq_ignore_ascii_case("class") {
+            // The reference is quoted, and ends the literal.
+            let path = reference.trim_matches(['\'', '"']);
+            let closed = reference.ends_with(['\'', '"']) && reference.len() > 1;
+            let end = literal.span.end - usize::from(closed);
+            self.table.written.push(WrittenName {
+                name: Identifier::new(path),
+                span: AstSpan {
+                    start: end - path.len(),
+                    end,
+                    line: None,
+                },
+                role: NameRole::ClassPath,
+            });
+        }
+    }
+
     fn expression(&mut self, expression: &AstNode<Expression>) {
         match &expression.data {
             Expression::Identifier(name) => self.refer_here(
@@ -1806,10 +2197,10 @@ impl Resolver<'_> {
                 name,
                 ReferenceKind::Read,
             ),
-            Expression::Literal(_) => {}
+            Expression::Literal(literal) => self.object_literal(literal),
             Expression::New { arguments, type_ } => {
                 if let Some(arguments) = arguments {
-                    self.arguments(Operand::Unknown, arguments);
+                    self.arguments(Operand::Unknown, arguments, expression.span);
                 }
                 self.expression(type_);
             }
@@ -1825,7 +2216,7 @@ impl Resolver<'_> {
             }
             Expression::Call { operand, arguments } => {
                 self.callee(operand);
-                self.arguments(Operand::of(&operand.data), arguments);
+                self.arguments(Operand::of(&operand.data), arguments, expression.span);
                 self.state_transition(operand, arguments);
             }
             Expression::GlobalCall { name, arguments } => {
@@ -1837,7 +2228,7 @@ impl Resolver<'_> {
                     name.span,
                     ReferenceKind::Call,
                 );
-                self.arguments(Operand::Name(name.data.clone()), arguments);
+                self.arguments(Operand::Name(name.data.clone()), arguments, expression.span);
             }
             Expression::ArrayAccess { operand, argument } => {
                 self.expression(operand);
@@ -1881,7 +2272,10 @@ impl Resolver<'_> {
                     self.member(Via::Object, operand, target, ReferenceKind::Read);
                 }
             }
-            Expression::Cast { operand, .. } => self.expression(operand),
+            Expression::Cast { type_, operand } => {
+                self.table.write_type(type_);
+                self.expression(operand);
+            }
             Expression::ParentheticalExpression(inner) => self.expression(inner),
         }
     }

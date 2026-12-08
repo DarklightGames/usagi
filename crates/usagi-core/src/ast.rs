@@ -374,11 +374,13 @@ pub enum Type {
     Class(AstNode<Identifier>),
     Struct(AstNode<StructDeclaration>),
     Enum(AstNode<EnumDeclaration>),
-    Identifier(Identifier),
+    /// A name: a class, or a struct or enum, written as `Name` or
+    /// `Class.Name`, with the span of the whole.
+    Identifier(AstNode<Identifier>),
 }
 
-impl From<Identifier> for Type {
-    fn from(identifier: Identifier) -> Self {
+impl From<AstNode<Identifier>> for Type {
+    fn from(identifier: AstNode<Identifier>) -> Self {
         if identifier.string.eq_ignore_ascii_case("int") {
             Type::Pod(PodType::Int)
         } else if identifier.string.eq_ignore_ascii_case("byte") {

@@ -32,6 +32,7 @@ Paths below are relative to `crates/usagi-core`.
 | `src/lint.rs` | The lint registry (codes, names, categories, severities) and `LintSelection`. |
 | `src/operators.rs` | `Precedences`: how loosely each binary operator binds, from the operators a class can use (`usagi_runtime::OperatorTable`) or the stock `Object` table; the parser groups expressions by it (`parse_program_with_precedences`). |
 | `src/defaults.rs` | Classes' defaults from source: `SourceClasses`, the project as a `usagi_runtime::ClassSource`, with a `ClassLibrary` for the classes it extends but doesn't have. |
+| `src/project_refs.rs` | The index of uses a rename needs (`uses`, `Subject`, `Uses`): every use in the project of a declaration or a class, and what can't be told apart. See [`docs/RENAME.md`](docs/RENAME.md). |
 | `src/project_lint.rs` | The lints that look at other classes, run on the project once it's indexed (`lint_in` with a `Context` they share). |
 | `src/suppression.rs` | Suppression comments (`// usagi: ignore[S008]`, `// usagi: ignore-file[...]`), applied in `parse_program_with`. |
 | `src/lexer.rs` | A lexer that never fails (`lex`, `is_keyword`), for highlighting text the parser may reject. |
@@ -264,6 +265,7 @@ designs the server and marks what's built.
 | `members.rs` | Completion of names in code: what the name being typed is of (after a dot, the expression before it), and the function's locals, found with the lexer; and the items, from the last tree and the project's source, on the lookups thread, with their details for `completionItem/resolve`. |
 | `completion.rs` | Where completion applies (the object reference the cursor is in, found with the lexer), and the thread that answers it. |
 | `library.rs` | The games' packages for completion: each game's `Packages`, made again when its packages change, the groups and objects under a path, and which classes extend which. |
+| `signature.rs` | Signature help: the call the cursor is in, found with the lexer, and the function's declaration as the signature, with its parameters' ranges. |
 | `semantic.rs` | Highlighting: the lexer's tokens, with names coloured from the last tree's symbol table (`Names`). |
 | `tests.rs` | The server driven over an in-memory connection, as an editor drives it. |
 
