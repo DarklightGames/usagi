@@ -173,6 +173,17 @@ across the hierarchy. Things to settle first:
   (`PngWriter`). Check that VS Code shows `data:` images in completion
   tooltips. If it doesn't, write the PNG to a cache folder and link it as a
   `file:` URI. The same preview would suit hover on an object reference.
+* Finish the project lints in the editor (milestone 5,
+  [LANGUAGE_SERVER.md](LANGUAGE_SERVER.md#milestones)):
+  * Read the game's packages again after a build. C022's class names
+    (`usagi_runtime::class_names`) are read once per game, so a class a
+    build adds is unknown until the server restarts.
+  * Lint the other open documents again when a class they use changes.
+    Only the edited document is linted now.
+  * Use the other open documents' unsaved text. The project has what's on
+    disk plus the document being linted, so a class that exists only in
+    another editor tab is unknown, and problems in the classes that extend
+    it aren't reported.
 * More inlay hints (`textDocument/inlayHint`). Arguments' names at calls
   are built ([LANGUAGE_SERVER.md](LANGUAGE_SERVER.md)); still to do:
   * `optional` arguments left out of a call, and calls through `Super`,

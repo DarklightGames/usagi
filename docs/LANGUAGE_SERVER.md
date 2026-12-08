@@ -429,9 +429,11 @@ runs against, so it should say which packages it checked.
      after the parse, then with the project lints' once they've run. Until
      they have, the last run's stay, moved with the edits, so they don't
      flicker.
-   - **Not yet:** a class's packages read again after a build (the class
-     names are read once), and other documents linted again when a class
-     they use changes.
+   - **Not yet** (on the [wishlist](WISHLIST.md#language-server)): a
+     class's packages read again after a build (the class names are read
+     once), other documents linted again when a class they use changes,
+     and other documents' unsaved text (a class only in another editor tab
+     is unknown).
    - **Inlay hints (built, `textDocument/inlayHint`):** each argument's
      name before it at a call (`Hit(Damage: 3, bFatal: true)`), from the
      function's declaration, found through the index as S023 finds it
