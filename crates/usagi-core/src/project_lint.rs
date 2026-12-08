@@ -174,6 +174,9 @@ fn checks(
     if any(&[Lint::UnassignedOutArgument]) {
         unused_out_arguments(project, class, &mut errors);
     }
+    if any(&[Lint::MissingArgument, Lint::TooManyArguments]) {
+        call_arguments(context, class, &mut errors);
+    }
     if any(&[Lint::DefaultAsOutArgument]) {
         default_out_arguments(project, class, &mut errors);
     }
@@ -370,7 +373,12 @@ const COMPILER_NAMES: &[&str] = &[
 /// A name looked up in the class a class is `within` (its own or its
 /// parents'), and the classes that extends, as UCC does when the class's
 /// own chain doesn't have it (`bUseOuter` in `FScriptCompiler::CompileExpr`).
-fn in_within(project: &Project, class: ClassId, namespaces: &[Namespace], name: &str) -> Lookup {
+pub(crate) fn in_within(
+    project: &Project,
+    class: ClassId,
+    namespaces: &[Namespace],
+    name: &str,
+) -> Lookup {
     let mut within = None;
     for c in project.chain(class) {
         if let Some(w) = project
@@ -855,6 +863,109 @@ fn out_argument(project: &Project, function: Declaration, index: usize) -> Optio
         .nth(index)
 }
 
+/// C023 and C024: a call of a function it can find, with an argument left
+/// out that the function requires, or more arguments than it has. UCC reads
+/// the arguments in order, one for each parameter: a parameter with no
+/// expression is an error unless it's `optional`, and what follows the last
+/// parameter must be the closing parenthesis
+/// (`FScriptCompiler::CompileExpr`, `Editor/Src/UnScrCom.cpp`). Each
+/// comma-separated slot counts, an empty one too (`F(A,,)`).
+///
+/// A function that can't be found isn't checked: it may be inherited from
+/// a class outside the project, or the call a cast. Nor is an operator, nor
+/// a call of one argument of a name that's also a class, a struct or an
+/// enum (`Trigger(Other)` in a class with a function `Trigger`): UCC tries
+/// a cast first, and a function call only when it isn't one
+/// (`CompileDynamicCast`, `Editor/Src/UnScrCom.cpp`).
+fn call_arguments(context: &Context, class: ClassId, errors: &mut Vec<ProgramError>) {
+    let project = context.project;
+    let table = project.table(class);
+    for call in table.calls() {
+        if let (Operand::Name(name), [_]) = (&call.callee, call.arguments.as_slice())
+            && (project.class_from(class, name).is_some()
+                || project.resolve_type(class, name).found().is_some()
+                || context.compiled.is_some_and(|compiled| compiled(name)))
+        {
+            continue;
+        }
+        let Some(function) = called_function(project, class, call.scope, &call.callee) else {
+            continue;
+        };
+        let is_operator = matches!(
+            &project.symbol(function).kind,
+            SymbolKind::Function { types, .. } if types.iter().any(|t| matches!(
+                t,
+                FunctionTypeType::Operator
+                    | FunctionTypeType::PreOperator
+                    | FunctionTypeType::PostOperator
+            ))
+        );
+        if is_operator {
+            continue;
+        }
+        let parameters = parameters(project, function);
+        let name = project.symbol(function).name.as_str();
+        let missing: Vec<&str> = (parameters.iter().enumerate())
+            .filter(|(i, (_, modifiers))| {
+                !modifiers.contains(&FunctionArgumentModifier::Optional)
+                    && !matches!(call.arguments.get(*i), Some(Some(_)))
+            })
+            .map(|(_, (name, _))| *name)
+            .collect();
+        if !missing.is_empty() {
+            let lint = Lint::MissingArgument;
+            let names: Vec<String> = missing.iter().map(|m| format!("`{m}`")).collect();
+            errors.push(ProgramError {
+                message: format!(
+                    "call of `{name}` leaves out the argument{} {}",
+                    if missing.len() == 1 { "" } else { "s" },
+                    names.join(", ")
+                ),
+                span: call.span,
+                severity: lint.severity(),
+                lint: Some(lint),
+                fix: None,
+            });
+        }
+        if call.arguments.len() > parameters.len() {
+            let lint = Lint::TooManyArguments;
+            let span = match &call.arguments[parameters.len()] {
+                Some((span, _)) => *span,
+                None => call.span,
+            };
+            errors.push(ProgramError {
+                message: format!(
+                    "call of `{name}` has {} arguments, but it takes {}",
+                    call.arguments.len(),
+                    parameters.len()
+                ),
+                span,
+                severity: lint.severity(),
+                lint: Some(lint),
+                fix: None,
+            });
+        }
+    }
+}
+
+/// `function`'s parameters, in order: each one's name and modifiers.
+fn parameters(
+    project: &Project,
+    function: Declaration,
+) -> Vec<(&str, &[FunctionArgumentModifier])> {
+    let table = project.table(function.class);
+    let scope =
+        (table.scope_of(project.symbol(function).span.start)).expect("a function has a scope");
+    (table.scope(scope).symbols().iter())
+        .filter_map(|&s| match &table.symbol(s).kind {
+            SymbolKind::Argument { modifiers, .. } => {
+                Some((table.symbol(s).name.as_str(), modifiers.as_slice()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// S023: a `default` access given as an `out` argument, which the function
 /// may assign: that changes the class's default, not an object's value.
 fn default_out_arguments(project: &Project, class: ClassId, errors: &mut Vec<ProgramError>) {
@@ -1027,7 +1138,7 @@ impl Callers {
 
 /// What a use of a name uses.
 #[derive(Debug, PartialEq)]
-enum Used {
+pub(crate) enum Used {
     /// This declaration, of any kind.
     Declared(Declaration),
     /// Not a use of anything that's looked at.
@@ -1212,7 +1323,7 @@ fn inherited(
 }
 
 /// [`inherited`]'s lookup: `NotFound` only if no namespace may have it.
-fn inherited_lookup(
+pub(crate) fn inherited_lookup(
     project: &Project,
     class: ClassId,
     scope: ScopeId,
@@ -1240,7 +1351,7 @@ fn inherited_lookup(
 
 /// What a member of another object or class is: looked up in the class of
 /// the type of what it's a member of, when that's known.
-fn member_used(project: &Project, class: ClassId, member: &MemberUse) -> Used {
+pub(crate) fn member_used(project: &Project, class: ClassId, member: &MemberUse) -> Used {
     let namespaces: &[Namespace] = match (&member.of, member.kind) {
         // A default value is a variable's.
         (MemberOf::Default(_), _) => &[Namespace::Value],
@@ -1290,7 +1401,7 @@ fn member_used(project: &Project, class: ClassId, member: &MemberUse) -> Used {
 /// the state of the same name in the class's parent, or the class's. A call
 /// of any of a family's functions may run any other, so a family is used or
 /// not as a whole.
-fn family(project: &Project, function: Declaration) -> Declaration {
+pub(crate) fn family(project: &Project, function: Declaration) -> Declaration {
     let symbol = project.symbol(function);
     let table = project.table(function.class);
     let name = symbol.name.as_str();

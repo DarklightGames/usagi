@@ -2209,3 +2209,88 @@ fn calls_and_the_names_of_their_functions_arguments() {
     );
     assert_eq!(arguments(1), [Some(("3", None)), None]);
 }
+
+#[test]
+fn calls_with_missing_or_too_many_arguments() {
+    let base = "class Base extends Object;\n\
+        function None0() {}\n\
+        function Two(int A, float B) {}\n\
+        function Opt(int A, optional int B, optional int C) {}\n\
+        function Skipper(optional int A, int B) {}\n\
+        static function Make(coerce string S) {}\n\
+        delegate OnHit(int Damage);\n\
+        function Bodyless(int A);\n\
+        function Base(int A, int B) {}\n\
+        static final operator(16) float Dot(float A, float B);\n";
+    let source = "class T extends Base;\n\
+        function F(T Other)\n\
+        {\n\
+        \x20   None0();\n\
+        \x20   None0(1);\n\
+        \x20   Two(1, 2.0);\n\
+        \x20   Two(1);\n\
+        \x20   Two();\n\
+        \x20   Two(1,);\n\
+        \x20   Two(, 2.0);\n\
+        \x20   Two(1, 2.0, 3);\n\
+        \x20   Opt(1);\n\
+        \x20   Opt(1,,3);\n\
+        \x20   Opt(1, 2, 3, 4);\n\
+        \x20   Opt();\n\
+        \x20   Skipper(,2);\n\
+        \x20   Skipper(1);\n\
+        \x20   Other.Two(1);\n\
+        \x20   global.Two(1);\n\
+        \x20   OnHit();\n\
+        \x20   Bodyless();\n\
+        \x20   Make(\"a\");\n\
+        \x20   Unknown(1, 2);\n\
+        \x20   Pawn(Other);\n\
+        \x20   Two(Two(1), 2);\n\
+        \x20   Base(Other);\n\
+        \x20   Base();\n\
+        \x20   Two(1, 2.0,);\n\
+        \x20   Dot(1.0);\n\
+        }\n";
+    let sources = [OBJECT, base, source];
+    assert_eq!(
+        problems_of(Lint::MissingArgument, &sources),
+        found(&[
+            (7, "Two(1)"),
+            (8, "Two()"),
+            (9, "Two(1,)"),
+            (10, "Two(, 2.0)"),
+            (15, "Opt()"),
+            (17, "Skipper(1)"),
+            (18, "Other.Two(1)"),
+            (19, "global.Two(1)"),
+            (20, "OnHit()"),
+            (21, "Bodyless()"),
+            (25, "Two(1)"),
+            (27, "Base()"),
+        ])
+    );
+    assert_eq!(
+        problems_of(Lint::TooManyArguments, &sources),
+        found(&[(5, "1"), (11, "3"), (14, "4"), (28, "Two(1, 2.0,)")])
+    );
+    // Messages name what's missing.
+    let p = project(&sources);
+    let class = p.classes().last().unwrap();
+    let errors: Vec<_> = project_lint::lint(&p, class, source)
+        .into_iter()
+        .filter(|e| e.lint == Some(Lint::MissingArgument))
+        .collect();
+    assert_eq!(
+        errors[0].message,
+        "call of `Two` leaves out the argument `B`"
+    );
+    assert_eq!(
+        errors[1].message,
+        "call of `Two` leaves out the arguments `A`, `B`"
+    );
+    // They're errors, selected by default, that need the project.
+    for lint in [Lint::MissingArgument, Lint::TooManyArguments] {
+        assert!(lint.needs_project() && !lint.is_opt_in());
+    }
+}

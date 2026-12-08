@@ -98,9 +98,10 @@ The index is also built when a lint that looks at other classes is selected
 `S018 non-exhaustive-switch`, `S019 could-be-static`,
 `S020 unassigned-out-argument`, `S023 default-as-out-argument`, `R019 redundant-default-property`,
 `R020 unused-function`, `R021 unused-variable`,
-`R022 variable-set-but-never-read`, and `C022 undeclared-name`, which is
-selected by default, so the index is built by default). Those lints but C022
-are **opt-in**, as is
+`R022 variable-set-but-never-read`, and `C022 undeclared-name`,
+`C023 missing-argument` and `C024 too-many-arguments`, which are
+selected by default, so the index is built by default). Those lints but C022,
+C023 and C024 are **opt-in**, as is
 `S022 unchecked-spawn`, which needs no project: only a
 selector that names one, by its code or its name, selects it, so `ALL`, `C` and
 `correctness` don't. Select one with `--select C017` or `--extend-select C017`,

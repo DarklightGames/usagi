@@ -125,6 +125,8 @@ macro_rules! lints {
                     self,
                     Lint::UndeclaredDefaultProperty
                         | Lint::UndeclaredName
+                        | Lint::MissingArgument
+                        | Lint::TooManyArguments
                         | Lint::NonExhaustiveSwitch
                         | Lint::CouldBeStatic
                         | Lint::ActorReferenceInObject
@@ -142,10 +144,14 @@ macro_rules! lints {
             /// Whether the lint is opt-in: only a selector that names it, by
             /// its code or its name, selects it. `ALL`, a prefix of its code
             /// and its category don't. Every lint that needs the project is,
-            /// but C022 (a name nothing declares, which UCC fails on), and so
-            /// are lints too noisy to run by default.
+            /// but C022, C023 and C024 (what UCC fails on), and so are lints
+            /// too noisy to run by default.
             pub fn is_opt_in(self) -> bool {
-                (self.needs_project() && self != Lint::UndeclaredName)
+                (self.needs_project()
+                    && !matches!(
+                        self,
+                        Lint::UndeclaredName | Lint::MissingArgument | Lint::TooManyArguments
+                    ))
                     || matches!(self, Lint::UncheckedSpawn)
             }
 
@@ -203,6 +209,10 @@ lints! {
         "A local or argument used where it's known to be `None`: an Accessed None."),
     UndeclaredName = ("C022", "undeclared-name", Correctness, Error, Never,
         "A name used in code that nothing in scope declares: UCC fails with `Bad or missing expression`."),
+    MissingArgument = ("C023", "missing-argument", Correctness, Error, Never,
+        "A call that leaves out an argument the function requires: UCC fails with `missing or bad parameter`."),
+    TooManyArguments = ("C024", "too-many-arguments", Correctness, Error, Never,
+        "A call with more arguments than the function has parameters: UCC fails with `Bad ',' or missing ')'`."),
 
     // Suspicious
     EmptyBody = ("S001", "empty-body", Suspicious, Warning, Never,
