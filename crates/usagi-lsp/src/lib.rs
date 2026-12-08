@@ -12,6 +12,7 @@ mod completion;
 mod document;
 mod edits;
 mod library;
+mod members;
 mod navigation;
 mod project;
 mod semantic;
@@ -69,12 +70,18 @@ pub fn run(connection: Connection) -> Result<(), String> {
         .and_then(|w| w.semantic_tokens.as_ref())
         .and_then(|s| s.refresh_support)
         .unwrap_or(false);
+    let item_defaults = (params.capabilities.text_document.as_ref())
+        .and_then(|t| t.completion.as_ref())
+        .and_then(|c| c.completion_list.as_ref())
+        .and_then(|l| l.item_defaults.as_ref())
+        .is_some_and(|defaults| defaults.iter().any(|d| d == "editRange"));
     let outcome = server::Server::new(
         connection.sender.clone(),
         jobs,
         result_receiver,
         completions,
         refresh,
+        item_defaults,
     )
     .run(&connection);
     // The server has dropped the queues, so the threads finish.
@@ -102,6 +109,7 @@ fn capabilities() -> ServerCapabilities {
         inlay_hint_provider: Some(OneOf::Left(true)),
         completion_provider: Some(CompletionOptions {
             trigger_characters: Some(vec!["'".to_string(), ".".to_string()]),
+            resolve_provider: Some(true),
             ..CompletionOptions::default()
         }),
         semantic_tokens_provider: Some(

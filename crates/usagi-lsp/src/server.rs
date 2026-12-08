@@ -13,14 +13,15 @@ use lsp_types::notification::{
 };
 use lsp_types::request::{
     CodeActionRequest, Completion, Formatting, GotoDefinition, HoverRequest, InlayHintRequest,
-    References, Request as _, SemanticTokensFullRequest, SemanticTokensRefresh,
+    References, Request as _, ResolveCompletionItem, SemanticTokensFullRequest,
+    SemanticTokensRefresh,
 };
 use lsp_types::{
-    CodeAction, CodeActionKind, CodeActionOrCommand, CodeActionParams, CompletionParams,
-    Diagnostic, DiagnosticSeverity, DocumentFormattingParams, GotoDefinitionParams, Hover,
-    HoverContents, HoverParams, InlayHintParams, Location, MarkupContent, MarkupKind,
-    NumberOrString, PublishDiagnosticsParams, Range, ReferenceParams, SemanticTokens,
-    SemanticTokensParams, TextDocumentPositionParams, TextEdit, Uri, WorkspaceEdit,
+    CodeAction, CodeActionKind, CodeActionOrCommand, CodeActionParams, CompletionItem,
+    CompletionParams, Diagnostic, DiagnosticSeverity, DocumentFormattingParams,
+    GotoDefinitionParams, Hover, HoverContents, HoverParams, InlayHintParams, Location,
+    MarkupContent, MarkupKind, NumberOrString, PublishDiagnosticsParams, Range, ReferenceParams,
+    SemanticTokens, SemanticTokensParams, TextDocumentPositionParams, TextEdit, Uri, WorkspaceEdit,
 };
 use usagi_core::{Applicability, Fix, Lint, ProgramError, ProgramErrorSeverity};
 
@@ -66,6 +67,9 @@ pub struct Server {
     refresh: bool,
     /// The id of the last request sent to the editor.
     last_request: i32,
+    /// Whether the editor takes the range completion items replace from
+    /// the list's defaults.
+    item_defaults: bool,
 }
 
 impl Server {
@@ -75,6 +79,7 @@ impl Server {
         results: Receiver<Done>,
         completions: Sender<completion::Job>,
         refresh: bool,
+        item_defaults: bool,
     ) -> Self {
         Server {
             client,
@@ -88,6 +93,7 @@ impl Server {
             names: HashMap::new(),
             refresh,
             last_request: 0,
+            item_defaults,
         }
     }
 
@@ -170,9 +176,21 @@ impl Server {
                         let _ = self.completions.send(job);
                         return;
                     }
+                    None if self.complete(id.clone(), &position) => return,
                     None => Response::new_ok(id, ()),
                 }
             }
+            ResolveCompletionItem::METHOD => match params::<CompletionItem>(request) {
+                // Only names in code have more to show; the lookups thread
+                // answers.
+                Ok(item) if item.data.is_some() => {
+                    let item = Box::new(item);
+                    let _ = self.jobs.send(Job::ResolveItem { id, item });
+                    return;
+                }
+                Ok(item) => Response::new_ok(id, item),
+                Err(response) => response,
+            },
             HoverRequest::METHOD => match params::<HoverParams>(request) {
                 Ok(params) => {
                     let position = &params.text_document_position_params;
@@ -304,6 +322,32 @@ impl Server {
             name,
         };
         let _ = self.jobs.send(Job::Resolve(Box::new(job)));
+        true
+    }
+
+    /// Hands a name being typed in code to the worker, to look up what it
+    /// can be in the document's last tree and the project's source. Whether
+    /// one can be typed there; the lookups thread answers.
+    fn complete(&self, id: RequestId, position: &TextDocumentPositionParams) -> bool {
+        let uri = &position.text_document.uri;
+        let (Some(document), Some(tree)) = (self.documents.get(uri), self.trees.get(uri)) else {
+            return false;
+        };
+        let offset = document.offset(position.position);
+        let Some(context) = crate::members::context(&document.text, offset) else {
+            return false;
+        };
+        let job = crate::members::Complete {
+            id,
+            path: uri_to_path(uri),
+            tree: (tree.result.clone(), tree.text.clone()),
+            edits: tree.edits.clone(),
+            text: document.text.clone(),
+            offset,
+            context,
+            defaults: self.item_defaults,
+        };
+        let _ = self.jobs.send(Job::Complete(Box::new(job)));
         true
     }
 

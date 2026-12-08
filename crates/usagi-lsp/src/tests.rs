@@ -378,6 +378,10 @@ fn answers_unknown_and_malformed_requests() {
         client.request(CodeActionRequest::METHOD, serde_json::json!({})),
         Err(lsp_server::ErrorCode::InvalidParams as i32)
     );
+    assert_eq!(
+        client.request("completionItem/resolve", serde_json::json!({})),
+        Err(lsp_server::ErrorCode::InvalidParams as i32)
+    );
     // A malformed notification is ignored.
     client.notify(DidOpenTextDocument::METHOD, serde_json::json!({}));
     client.notify("$/unknown", serde_json::json!({}));
@@ -1067,5 +1071,283 @@ fn arguments_names_as_inlay_hints() {
             .map(|(l, c, s)| (l + 1, *c, s.clone()))
             .collect::<Vec<_>>()
     );
+    client.shutdown();
+}
+
+#[test]
+fn completes_members_and_names_in_code() {
+    use lsp_types::request::{Completion, ResolveCompletionItem};
+    use lsp_types::{
+        CompletionItem, CompletionList, CompletionParams, CompletionTextEdit,
+        TextDocumentPositionParams,
+    };
+
+    let game = tempfile::tempdir().unwrap();
+    let root = game.path();
+    std::fs::create_dir_all(root.join("System")).unwrap();
+    std::fs::write(root.join("System").join("Default.ini"), "[Core.System]\r\n").unwrap();
+    let classes = root.join("Engine").join("Classes");
+    std::fs::create_dir_all(&classes).unwrap();
+    std::fs::write(
+        classes.join("Pawn.uc"),
+        "class Pawn extends Object;\n\
+         // How well.\n\
+         var int Health;\n\
+         const MaxHealth = 100;\n\
+         enum EMood { M_Happy, M_Sad };\n\
+         var private int Secret;\n\
+         struct Hurt { var int Depth; };\n\
+         var Hurt LastHurt;\n\
+         var array<Pawn> Friends;\n\
+         var int Scores[4];\n\
+         function Pawn Friend(int I) { return Friends[I]; }\n\
+         static function Make();\n\
+         function Kill(int Damage, optional bool bGib);\n\
+         function Stop();\n\
+         native(130) static final operator(24) bool && (bool A, skip bool B);\n",
+    )
+    .unwrap();
+    let foo = uri(&root.join("Mine").join("Classes").join("Foo.uc"));
+    let mut client = Client::start(None);
+    let complete = |client: &mut Client, line: u32, character: u32| -> Vec<CompletionItem> {
+        let params = CompletionParams {
+            text_document_position: TextDocumentPositionParams::new(
+                TextDocumentIdentifier::new(foo.clone()),
+                Position::new(line, character),
+            ),
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+            context: None,
+        };
+        let found = client.request(Completion::METHOD, params).unwrap();
+        serde_json::from_value::<Option<CompletionList>>(found)
+            .unwrap()
+            .map(|list| list.items)
+            .unwrap_or_default()
+    };
+    let labels = |items: &[CompletionItem]| -> Vec<String> {
+        let mut items = items.to_vec();
+        items.sort_by_key(|i| (i.sort_text.clone(), i.label.to_lowercase()));
+        items.into_iter().map(|i| i.label).collect()
+    };
+    // Before it's open, or parsed, nothing.
+    assert!(complete(&mut client, 0, 0).is_empty());
+
+    client.open(
+        &foo,
+        "class Foo extends Pawn;\n\
+         var int Own;\n\
+         function F(Pawn Other)\n\
+         {\n\
+         \x20   local Foo Mine;\n\
+         \x20   \n\
+         }\n",
+    );
+    client.diagnostics();
+    // Types `text` on line 5, and completes at its end.
+    let mut version = 1;
+    let mut typed = |client: &mut Client, text: &str| {
+        version += 1;
+        client.change(&foo, version, range((5, 4), (5, 200)), text);
+        complete(client, 5, 4 + text.len() as u32)
+    };
+
+    // An argument's members: not private ones, nor operators.
+    let items = typed(&mut client, "Other.");
+    assert_eq!(
+        labels(&items),
+        [
+            "Friend", "Friends", "Health", "Kill", "LastHurt", "Make", "Scores", "Stop"
+        ]
+    );
+    let health = items.iter().find(|i| i.label == "Health").unwrap();
+    let owner = health
+        .label_details
+        .as_ref()
+        .unwrap()
+        .description
+        .as_deref();
+    assert_eq!(owner, Some("Pawn"));
+    // Its details when it's chosen.
+    let resolve = |client: &mut Client, item: &CompletionItem| -> CompletionItem {
+        let found = client.request(ResolveCompletionItem::METHOD, item).unwrap();
+        serde_json::from_value(found).unwrap()
+    };
+    let resolved = resolve(&mut client, health);
+    assert_eq!(resolved.detail.as_deref(), Some("var int Health;"));
+    let Some(lsp_types::Documentation::MarkupContent(comment)) = &resolved.documentation else {
+        panic!("{resolved:?}");
+    };
+    assert_eq!(comment.value, "How well.");
+    let stale = health.clone();
+    let edit = |item: &CompletionItem| match &item.text_edit {
+        Some(CompletionTextEdit::Edit(edit)) => (edit.range, edit.new_text.clone()),
+        _ => panic!("{item:?}"),
+    };
+    let named = |items: &[CompletionItem], label: &str| -> CompletionItem {
+        items.iter().find(|i| i.label == label).unwrap().clone()
+    };
+    // Functions with their parentheses, and the cursor in them if they
+    // have arguments.
+    assert_eq!(edit(&named(&items, "Kill")).1, "Kill($0)");
+    assert_eq!(edit(&named(&items, "Stop")).1, "Stop()");
+    // What's typed is replaced, all of it; and parentheses already there
+    // aren't added again.
+    typed(&mut client, "Other.Ki(1);");
+    let items = complete(&mut client, 5, 12);
+    let (range_, text) = edit(&named(&items, "Kill"));
+    assert_eq!((range_, text.as_str()), (range((5, 10), (5, 12)), "Kill"));
+
+    // An older list's items have none; nor have other items.
+    assert_eq!(resolve(&mut client, &stale).detail, None);
+    let other = CompletionItem {
+        label: "Walls".into(),
+        ..CompletionItem::default()
+    };
+    assert_eq!(resolve(&mut client, &other), other);
+    // Only those with what's typed in them, in order.
+    assert_eq!(labels(&typed(&mut client, "Other.fds")), ["Friends"]);
+
+    // A local's; the class's own first, then its parent's.
+    let mine = labels(&typed(&mut client, "Mine."));
+    assert_eq!(mine[..3], ["F", "Own", "Friend"]);
+    // Through members, calls, elements and casts; a struct's fields; an
+    // array's own.
+    for (text, expected) in [
+        ("Other.LastHurt.", &["Depth"][..]),
+        ("Other.Friend(1).LastHurt.", &["Depth"]),
+        ("Other.Friends[0].LastHurt.", &["Depth"]),
+        ("Foo(Other).Own", &["Own"]),
+        ("Other.Friends.", &["Insert", "Length", "Remove"]),
+        ("Other.Scores.", &[]),
+        ("Other.Scores[0].", &[]),
+        ("Self.Ow", &["Own"]),
+        (
+            "default.",
+            &["Own", "Friends", "Health", "LastHurt", "Scores"],
+        ),
+        ("Other.default.Health.", &[]),
+        ("static.", &["Make"]),
+        ("class'Pawn'.static.", &["Make"]),
+        ("class'Pawn'.default.LastHurt.", &["Depth"]),
+        ("Other.Health.default.", &[]),
+        ("class'Pawn'.", &["default", "static"]),
+        ("class'Nowhere'.", &["default", "static"]),
+        ("Super.", &["Friend", "Kill", "Make", "Stop"]),
+        ("Super(Pawn).", &["Friend", "Kill", "Make", "Stop"]),
+        ("Super(Nowhere).", &[]),
+        ("Global.", &["F", "Friend", "Kill", "Make", "Stop"]),
+        ("Nowhere.", &[]),
+        ("Texture'A.B'.", &[]),
+        ("local Pawn.Hurt Fresh; Fresh.", &["Depth"]),
+    ] {
+        let items = typed(&mut client, text);
+        let mut found = labels(&items);
+        if text.ends_with("Own") || text.ends_with("Ow") {
+            found.retain(|l| l == "Own");
+        }
+        assert_eq!(found, expected, "{text}");
+    }
+
+    // Any name: the function's locals and arguments, the class's members
+    // and types, the project's classes and the language's words.
+    let items = typed(&mut client, "local array<int> Typed; local class<Pawn> K; ");
+    let found = labels(&items);
+    let expected = [
+        "Typed",
+        "Mine",
+        "Other",
+        "Own",
+        "F",
+        "Health",
+        "LastHurt",
+        "Friends",
+        "Scores",
+        "Friend",
+        "Make",
+        "Kill",
+        "Stop",
+        "Hurt",
+        "Pawn",
+        "Self",
+        "Super",
+        "MaxHealth",
+        "EMood",
+        "M_Sad",
+        "K",
+    ];
+    for label in expected {
+        assert!(found.iter().any(|l| l == label), "{label} in {found:?}");
+    }
+    assert!(
+        !found.iter().any(|l| l == "Secret" || l == "&&"),
+        "{found:?}"
+    );
+    let typed_local = resolve(&mut client, &named(&items, "Typed"));
+    assert_eq!(typed_local.detail.as_deref(), Some("local array<int>"));
+    let k = resolve(&mut client, &named(&items, "K"));
+    assert_eq!(k.detail.as_deref(), Some("local class<Pawn>"));
+    assert_eq!(edit(&typed_local).0, range((5, 49), (5, 49)));
+    // Outside a function: the class's.
+    let items = complete(&mut client, 1, 12);
+    assert!(labels(&items).contains(&"Own".to_string()));
+    assert!(!labels(&items).contains(&"Other".to_string()));
+    // Not in a comment.
+    assert!(typed(&mut client, "// Other.").is_empty());
+
+    // A class whose parent isn't in the project: no `Super`.
+    let lone = uri(&root.join("Mine").join("Classes").join("Lone.uc"));
+    client.open(&lone, "class Lone extends Missing;\nfunction G()\n{\n}\n");
+    while client.diagnostics().uri != lone {}
+    client.change(&lone, 2, range((2, 1), (2, 1)), "\n    Super.");
+    let params = CompletionParams {
+        text_document_position: TextDocumentPositionParams::new(
+            TextDocumentIdentifier::new(lone.clone()),
+            Position::new(3, 10),
+        ),
+        work_done_progress_params: Default::default(),
+        partial_result_params: Default::default(),
+        context: None,
+    };
+    let found = client.request(Completion::METHOD, params).unwrap();
+    let list = serde_json::from_value::<Option<CompletionList>>(found).unwrap();
+    assert_eq!(list.map(|l| l.items.len()), Some(0));
+    client.shutdown();
+
+    // An editor that takes the range from the list: the items don't each
+    // carry it.
+    let capabilities: lsp_types::ClientCapabilities = serde_json::from_value(serde_json::json!({
+        "textDocument": { "completion": { "completionList": { "itemDefaults": ["editRange"] } } }
+    }))
+    .unwrap();
+    let mut client = Client::start_with(None, capabilities);
+    client.open(&lone, "class Lone extends Pawn;\nfunction G()\n{\n}\n");
+    while client.diagnostics().uri != lone {}
+    client.change(&lone, 2, range((2, 1), (2, 1)), "\n    Self.l");
+    let params = CompletionParams {
+        text_document_position: TextDocumentPositionParams::new(
+            TextDocumentIdentifier::new(lone.clone()),
+            Position::new(3, 10),
+        ),
+        work_done_progress_params: Default::default(),
+        partial_result_params: Default::default(),
+        context: None,
+    };
+    let list = client.request(Completion::METHOD, params).unwrap();
+    assert_eq!(
+        list["itemDefaults"]["editRange"],
+        serde_json::to_value(range((3, 9), (3, 10))).unwrap()
+    );
+    let items = list["items"].as_array().unwrap();
+    let kill = items.iter().find(|i| i["label"] == "Kill").unwrap();
+    assert_eq!(kill["textEditText"], "Kill($0)");
+    assert_eq!(kill.get("textEdit"), None);
+    let health = items.iter().find(|i| i["label"] == "Health").unwrap();
+    assert_eq!(
+        (health.get("textEdit"), health.get("textEditText")),
+        (None, None)
+    );
+    let constant = items.iter().find(|i| i["label"] == "MaxHealth");
+    assert_eq!(constant, None);
     client.shutdown();
 }

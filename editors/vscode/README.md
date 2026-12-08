@@ -24,6 +24,15 @@ What it gives:
   the same name. The game is the one the file is in (the folder with
   `System/Default.ini`), with the mod `usagi.toml` builds by default
   (`[build] mod`), if it names one.
+- **Completion of names in code.** After a dot, the members of what's
+  before it: `Other.`, `Level.Game.`, `Pawn.Weapon.`, `Foo(X).`,
+  `Friends[0].`, a struct's fields, `default.` (variables), `static.` and
+  `class'Pawn'.static.` (static functions), and `Super.`, `Super(Class).` and
+  `Global.` (functions). Elsewhere (Ctrl+Space), every name the code can
+  use: the function's locals and arguments, the class's members and types,
+  the project's classes. A function is inserted with its parentheses. It
+  works while the line is half typed, from the last version of the file that
+  parsed and the locals the function declares in the text.
 - **Hover and Go to Definition (F12)** for names declared in the file,
   inherited from its parents, or members of other classes (`Level.TimeSeconds`),
   and for classes' names (casts, `super(TeamGame)`, `class'Pawn'`), from

@@ -43,21 +43,7 @@ pub fn type_of(
             let base = type_of(project, class, scope, base)?;
             member(project, &base, Namespace::Value, name)
         }
-        Operand::Index(base) => {
-            let base = type_of(project, class, scope, base)?;
-            match base.type_ {
-                _ if base.static_array => Some(Typed {
-                    static_array: false,
-                    ..base
-                }),
-                TypeRef::Array(element) => Some(Typed {
-                    type_: *element,
-                    static_array: false,
-                    class: base.class,
-                }),
-                _ => None,
-            }
-        }
+        Operand::Index(base) => element(type_of(project, class, scope, base)?),
         Operand::Call(callee) => match callee.as_ref() {
             Operand::Name(name) => {
                 let function = project.lookup(class, Namespace::Function, name);
@@ -79,6 +65,23 @@ pub fn type_of(
             class,
         }),
         Operand::Unknown => None,
+    }
+}
+
+/// The type of an element of `base`, a static or dynamic array: `None` if
+/// it isn't one.
+pub fn element(base: Typed) -> Option<Typed> {
+    match base.type_ {
+        _ if base.static_array => Some(Typed {
+            static_array: false,
+            ..base
+        }),
+        TypeRef::Array(element) => Some(Typed {
+            type_: *element,
+            static_array: false,
+            class: base.class,
+        }),
+        _ => None,
     }
 }
 
@@ -114,7 +117,7 @@ fn named_type(project: &Project, class: ClassId, name: &Identifier) -> Option<Ty
 
 /// The type of `name`, a member (or a function) of the type of `base`: a
 /// class's, or a struct's.
-fn member(
+pub fn member(
     project: &Project,
     base: &Typed,
     namespace: Namespace,

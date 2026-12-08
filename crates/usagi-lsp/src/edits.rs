@@ -66,6 +66,21 @@ impl Edits {
         })
     }
 
+    /// Where the character at `offset`, in the text as it is now, was
+    /// before the edits, or near it: one an edit inserted is taken back to
+    /// where the edit was made.
+    pub fn backward_near(&self, offset: usize) -> usize {
+        self.edits.iter().rev().fold(offset, |offset, edit| {
+            if offset < edit.start {
+                offset
+            } else if offset >= edit.start + edit.new_len {
+                offset - edit.new_len + (edit.old_end - edit.start)
+            } else {
+                edit.start
+            }
+        })
+    }
+
     /// Where `span`, in the text before the edits, is now: `None` if an edit
     /// changed any of it, or inserted something inside it.
     pub fn forward_span(&self, span: Range<usize>) -> Option<Range<usize>> {
@@ -117,6 +132,9 @@ mod tests {
         for new in [0, 3, 4, 5] {
             assert_eq!(edits.backward(new), None, "{new}");
         }
+        // Near: where each was inserted, and `X` and `Y` where `cd` was.
+        let near: Vec<usize> = (0..=8).map(|new| edits.backward_near(new)).collect();
+        assert_eq!(near, [0, 0, 1, 2, 2, 2, 4, 5, 6]);
     }
 
     #[test]

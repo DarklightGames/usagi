@@ -40,6 +40,13 @@ pub enum Job {
     /// Inlay hints, from the project's source. The worker fills in the
     /// roots and precedences.
     Hints(Box<crate::project::Hints>),
+    /// Completion of a name in code, from the project's source.
+    Complete(Box<crate::members::Complete>),
+    /// The details of an item of the last completion of a name in code.
+    ResolveItem {
+        id: RequestId,
+        item: Box<lsp_types::CompletionItem>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -246,6 +253,17 @@ impl Worker {
                 hints.roots = self.source_roots(hints.path.as_deref());
                 hints.precedences = config.settings.precedences.clone();
                 let _ = self.projects.send(crate::project::Ask::Hints(hints));
+            }
+            Job::Complete(job) => {
+                let config = self.config(job.path.as_deref());
+                let _ = self.lookups.send(Ask::Complete {
+                    roots: self.source_roots(job.path.as_deref()),
+                    precedences: config.settings.precedences.clone(),
+                    job,
+                });
+            }
+            Job::ResolveItem { id, item } => {
+                let _ = self.lookups.send(Ask::ResolveItem { id, item });
             }
             Job::Resolve(job) => {
                 let config = self.config(job.path.as_deref());

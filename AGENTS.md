@@ -261,6 +261,7 @@ designs the server and marks what's built.
 | `navigation.rs` | A document's last tree (`Tree`), and hover, go-to-definition and references within it, through the edits since. |
 | `edits.rs` | The edits made to a document since its last tree, to move the tree's spans to the text as it is now. |
 | `project.rs` | The lints that need the project, run on a document after each parse on a thread of their own, against an index of every class in the game's source, with the document's own table in its file's place; and inlay hints (arguments' names at calls) from the same index. |
+| `members.rs` | Completion of names in code: what the name being typed is of (after a dot, the expression before it), and the function's locals, found with the lexer; and the items, from the last tree and the project's source, on the lookups thread, with their details for `completionItem/resolve`. |
 | `completion.rs` | Where completion applies (the object reference the cursor is in, found with the lexer), and the thread that answers it. |
 | `library.rs` | The games' packages for completion: each game's `Packages`, made again when its packages change, the groups and objects under a path, and which classes extend which. |
 | `semantic.rs` | Highlighting: the lexer's tokens, with names coloured from the last tree's symbol table (`Names`). |

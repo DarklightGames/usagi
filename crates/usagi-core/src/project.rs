@@ -373,6 +373,64 @@ impl Project {
         })
     }
 
+    /// Every member `class` has, its own or inherited, in `namespace`: each
+    /// name's nearest declaration, as [`Project::lookup`] would find it,
+    /// with how many classes up the chain it's declared (`0` for the class
+    /// itself). The class's own come first, each class's in the order it
+    /// declares them. A parent's private members are included: see
+    /// [`Project::is_accessible`].
+    pub fn members(&self, class: ClassId, namespace: Namespace) -> Vec<(Declaration, usize)> {
+        let mut seen = HashSet::new();
+        let mut found = Vec::new();
+        for (depth, c) in self.chain(class).enumerate() {
+            let table = &self.classes[c.0].table;
+            for (&(ns, name), &symbol) in &self.classes[c.0].members {
+                if ns == namespace && seen.insert(name) {
+                    found.push((Declaration { class: c, symbol }, depth));
+                }
+            }
+            let start = found.partition_point(|(d, _)| d.class != c);
+            found[start..].sort_by_key(|(d, _)| table.symbol(d.symbol).span.start);
+        }
+        found
+    }
+
+    /// The fields of a struct: its own, then those of the structs it
+    /// extends, each name's nearest declaration, with how many structs up
+    /// it's declared.
+    pub fn struct_members(&self, struct_: Declaration) -> Vec<(Declaration, usize)> {
+        let mut seen = HashSet::new();
+        let mut found = Vec::new();
+        let mut next = Some(struct_);
+        let mut depth = 0;
+        let mut visited = HashSet::new();
+        while let Some(current) = next.filter(|s| visited.insert(*s)) {
+            let table = &self.classes[current.class.0].table;
+            let scope = table
+                .scopes()
+                .find(|(_, scope)| scope.kind == ScopeKind::Struct(current.symbol))
+                .expect("a struct has a scope")
+                .0;
+            for &symbol in table.scope(scope).symbols() {
+                let declared = table.symbol(symbol);
+                if declared.kind.namespace() == Namespace::Value
+                    && seen.insert(declared.name.to_lowercase())
+                {
+                    let declaration = Declaration {
+                        class: current.class,
+                        symbol,
+                    };
+                    found.push((declaration, depth));
+                }
+            }
+            next = table
+                .struct_parent(current.symbol)
+                .and_then(|parent| self.resolve_type(current.class, parent).found());
+            depth += 1;
+        }
+        found
+    }
+
     /// Whether `class` is `ancestor` or extends it, however far.
     pub fn is_subclass(&self, class: ClassId, ancestor: ClassId) -> bool {
         self.chain(class).any(|c| c == ancestor)

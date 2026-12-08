@@ -545,3 +545,72 @@ fn a_class_s_table_is_replaced_in_place() {
             .is_err()
     );
 }
+
+/// The names of some members, with how far up each is declared.
+fn names(p: &Project, members: Vec<(Declaration, usize)>) -> Vec<(String, usize)> {
+    (members.into_iter())
+        .map(|(d, depth)| (p.symbol(d).name.to_string(), depth))
+        .collect()
+}
+
+#[test]
+fn a_class_s_members_through_its_chain() {
+    let p = project(&[OBJECT, ACTOR, PAWN, PLAYER]);
+    let player = class(&p, "Player");
+    // The nearest declaration of each name: `Tick` is Player's own.
+    assert_eq!(
+        names(&p, p.members(player, Namespace::Function)),
+        [("Tick".to_string(), 0), ("Hurt".to_string(), 2)]
+    );
+    let values = names(&p, p.members(player, Namespace::Value));
+    let expected = [
+        ("Current", 1),
+        ("Health", 2),
+        ("Secret", 2),
+        ("Shared", 2),
+        ("S_Idle", 2),
+        ("S_Busy", 2),
+        ("S_Dead", 2),
+        ("B_False", 3),
+        ("B_True", 3),
+    ];
+    let expected: Vec<_> = (expected.iter())
+        .map(|(n, d)| (n.to_string(), *d))
+        .collect();
+    assert_eq!(values, expected);
+    assert_eq!(
+        names(&p, p.members(player, Namespace::Type)),
+        [
+            ("EState".to_string(), 2),
+            ("EBool".to_string(), 3),
+            ("Vector".to_string(), 3)
+        ]
+    );
+}
+
+#[test]
+fn a_struct_s_fields_through_the_structs_it_extends() {
+    let p = project(&[
+        OBJECT,
+        "class Shapes extends Object;\n\
+         struct Base { var int B; var int X; };\n\
+         struct Plane extends Base { var float W; var float X; };\n\
+         struct Loop extends Loop { var int A; };\n",
+    ]);
+    let shapes = class(&p, "Shapes");
+    let plane = p.resolve_type(shapes, "Plane").found().unwrap();
+    // `X` is Plane's own, so Base's isn't listed again.
+    assert_eq!(
+        names(&p, p.struct_members(plane)),
+        [
+            ("W".to_string(), 0),
+            ("X".to_string(), 0),
+            ("B".to_string(), 1)
+        ]
+    );
+    let vector = p.resolve_type(shapes, "Vector").found().unwrap();
+    assert_eq!(names(&p, p.struct_members(vector)), [("X".to_string(), 0)]);
+    // A struct that extends itself is read once.
+    let looped = p.resolve_type(shapes, "Loop").found().unwrap();
+    assert_eq!(names(&p, p.struct_members(looped)), [("A".to_string(), 0)]);
+}

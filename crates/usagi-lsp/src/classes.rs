@@ -56,6 +56,17 @@ pub enum Ask {
         precedences: Precedences,
         table: Box<SymbolTable>,
     },
+    /// A name being typed in code (`A.`), answered to the editor.
+    Complete {
+        job: Box<crate::members::Complete>,
+        roots: Vec<PathBuf>,
+        precedences: Precedences,
+    },
+    /// The details of an item of the last completion list.
+    ResolveItem {
+        id: lsp_server::RequestId,
+        item: Box<lsp_types::CompletionItem>,
+    },
     /// Read a class and its parents, so that a document that extends it
     /// finds them read when it's first asked.
     Warm {
@@ -106,6 +117,19 @@ pub fn spawn(
                             version,
                             classes,
                         }));
+                    }
+                    Ask::Complete {
+                        job,
+                        roots,
+                        precedences,
+                    } => {
+                        let response =
+                            crate::members::answer(&mut classes, *job, &roots, &precedences);
+                        let _ = client.send(response.into());
+                    }
+                    Ask::ResolveItem { id, item } => {
+                        let response = crate::members::resolve(&classes, id, *item);
+                        let _ = client.send(response.into());
                     }
                     Ask::Warm {
                         roots,
@@ -168,7 +192,7 @@ pub struct Found {
 /// with the index of their root.
 pub(crate) struct Index {
     watched: Vec<(PathBuf, Option<SystemTime>)>,
-    by_name: HashMap<String, Vec<(usize, PathBuf)>>,
+    pub(crate) by_name: HashMap<String, Vec<(usize, PathBuf)>>,
 }
 
 pub(crate) fn modified(path: &Path) -> Option<SystemTime> {
@@ -229,6 +253,8 @@ pub(crate) fn package_of(path: &Path) -> Option<String> {
 /// What the worker keeps between lookups.
 #[derive(Default)]
 pub struct Classes {
+    /// The last completion list's number, and each item's details.
+    pub(crate) completed: (u64, Vec<(Option<String>, Option<String>)>),
     indexes: HashMap<Vec<PathBuf>, Arc<Index>>,
     parsed: HashMap<PathBuf, (Option<SystemTime>, Arc<Source>)>,
 }
@@ -340,7 +366,7 @@ impl Classes {
         classes
     }
 
-    fn session<'a>(
+    pub(crate) fn session<'a>(
         &'a mut self,
         roots: &[PathBuf],
         precedences: &'a Precedences,
@@ -379,16 +405,16 @@ impl Classes {
     }
 }
 
-struct Session<'a> {
+pub(crate) struct Session<'a> {
     classes: &'a mut Classes,
-    index: Arc<Index>,
+    pub(crate) index: Arc<Index>,
     precedences: &'a Precedences,
     current: &'a Current<'a>,
     files: Vec<(Origin, SymbolTable)>,
     sources: HashMap<PathBuf, Arc<Source>>,
     /// The classes looked for in the index, in lowercase.
     tried: HashSet<String>,
-    project: Project,
+    pub(crate) project: Project,
     /// The values of the enums of the classes the document declares things
     /// with, by name in lowercase, once they're needed.
     enum_values: Option<HashMap<String, Declaration>>,
@@ -443,20 +469,20 @@ impl Session<'_> {
     }
 
     /// The document's class, if it has a tree.
-    fn current(&self) -> Option<ClassId> {
+    pub(crate) fn current(&self) -> Option<ClassId> {
         let path = &self.current.path;
         (self.project.classes()).find(|&c| self.project.origin(c).path == *path)
     }
 
     /// The document's class, with its chain of parents loaded.
-    fn current_chain(&mut self) -> Option<ClassId> {
+    pub(crate) fn current_chain(&mut self) -> Option<ClassId> {
         let path = self.current.path.clone();
         self.complete(|p| p.classes().find(|&c| p.origin(c).path == path))
     }
 
     /// The class `name`, loaded with its chain of parents, as far as the
     /// index has them.
-    fn class(&mut self, name: &str) -> Option<ClassId> {
+    pub(crate) fn class(&mut self, name: &str) -> Option<ClassId> {
         self.load(name);
         self.complete(|project| project.class(name))
     }
@@ -477,7 +503,11 @@ impl Session<'_> {
     /// The type of `operand` in `scope` of the document's class, with the
     /// classes it goes through loaded: each class, and the class a struct or
     /// enum is named with (`Class.Struct`).
-    fn typed(&mut self, scope: usagi_core::symbols::ScopeId, operand: &Operand) -> Option<Typed> {
+    pub(crate) fn typed(
+        &mut self,
+        scope: usagi_core::symbols::ScopeId,
+        operand: &Operand,
+    ) -> Option<Typed> {
         if let Operand::Member(inner, _) | Operand::Index(inner) | Operand::Call(inner) = operand {
             if let Some(inner) = self.typed(scope, inner) {
                 self.load_type(&inner);
@@ -488,7 +518,7 @@ impl Session<'_> {
 
     /// Loads the class `typed` names, or the class a struct or enum it
     /// names is declared in, with their parents.
-    fn load_type(&mut self, typed: &Typed) {
+    pub(crate) fn load_type(&mut self, typed: &Typed) {
         if let Some(name) = class_name(&typed.type_) {
             let owner = name.split('.').next().unwrap_or(name).to_string();
             self.class(&owner);
@@ -666,7 +696,7 @@ impl Session<'_> {
 
     /// The text and comments of the file `path`: the document's tree's, or
     /// a loaded class's.
-    fn text(&self, path: &Path) -> Option<(&str, &[Range<usize>])> {
+    pub(crate) fn text(&self, path: &Path) -> Option<(&str, &[Range<usize>])> {
         if *path == self.current.path {
             let (_, comments, text) = self.current.tree?;
             return Some((text, comments));

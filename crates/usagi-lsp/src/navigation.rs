@@ -158,11 +158,7 @@ pub fn word_at(text: &str, offset: usize) -> Option<(Target, Range<usize>)> {
 /// with what it is (`kind`) and the comments just above it.
 pub fn describe_line(text: &str, comments: &[Range<usize>], start: usize, kind: &str) -> String {
     let line_start = text[..start].rfind('\n').map_or(0, |i| i + 1);
-    let end = text[start..].find('\n').map_or(text.len(), |i| start + i);
-    let line = text[line_start..end]
-        .trim()
-        .trim_end_matches('{')
-        .trim_end();
+    let line = declaration_line(text, start);
     let mut markdown = format!("```unrealscript\n{line}\n```\n*{kind}*");
     let comment = comment_above(text, comments, line_start);
     if !comment.is_empty() {
@@ -170,6 +166,17 @@ pub fn describe_line(text: &str, comments: &[Range<usize>], start: usize, kind: 
         markdown.push_str(&comment);
     }
     markdown
+}
+
+/// The line in `text` a declaration starting at `start` is on, trimmed,
+/// without the brace that opens its body.
+pub fn declaration_line(text: &str, start: usize) -> &str {
+    let line_start = text[..start].rfind('\n').map_or(0, |i| i + 1);
+    let end = text[start..].find('\n').map_or(text.len(), |i| start + i);
+    text[line_start..end]
+        .trim()
+        .trim_end_matches('{')
+        .trim_end()
 }
 
 /// What a symbol declared at `start` is, as Markdown (see [`describe_line`]):
@@ -190,7 +197,7 @@ pub fn describe(
 
 /// The text of the comments just above the line starting at `start`,
 /// with only whitespace between them and it.
-fn comment_above(text: &str, comments: &[Range<usize>], start: usize) -> String {
+pub fn comment_above(text: &str, comments: &[Range<usize>], start: usize) -> String {
     let mut end = start;
     let mut found: Vec<&str> = Vec::new();
     for comment in comments.iter().rev() {

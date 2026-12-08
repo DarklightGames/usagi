@@ -444,4 +444,60 @@ runs against, so it should say which packages it checked.
      last tree; one that was edited has none. A document outside a game
      has hints for its own functions. More hints are on the
      [wishlist](WISHLIST.md#language-server).
-6. **A tolerant grammar**, if member completion in broken code needs it.
+6. **Completion of names in code (built)** (`members.rs`). After a dot,
+   the members of what's before it; elsewhere, every name the code can use.
+   - **Where.** The text rarely parses while a name is half typed, so what
+     the name is of is found with the lexer (`members::context`), walking
+     back from the cursor: the name being typed, and before a dot, the
+     expression it's a member of, as a chain from a name, `Self`, a call or
+     cast (`F()`, `Pawn(X)`) or a class literal (`class'Pawn'`), through
+     members, calls, elements (`[...]`), `.default` and `.static`. `Super`,
+     `Super(Class)` and `Global` before the dot are kept apart. Nothing is
+     offered in a comment, a string, a name, an object's path or a number,
+     or after anything else (`(A).`, an operator).
+   - **Locals from the text.** The last tree lacks what was written since,
+     so the arguments and locals of the function the cursor is in are read
+     from the text too (`function F(Pawn P)`, `local Foo A, B;`), and a name
+     found there has the type the text gives it.
+   - **The scope** is that of the innermost function of the last tree whose
+     declaration holds the cursor, moved back through the edits since
+     (`Edits::backward_near`: text inserted since goes back to where it was
+     inserted); outside one, the class's.
+   - **Types.** On the lookups thread, the chain's type is worked out step
+     by step (`typing::type_of`, `typing::member`, `typing::element`),
+     loading each class it goes through and its parents, as hover does.
+   - **What's listed** (`Project::members`, `Project::struct_members`): each
+     name's nearest declaration in the class's chain, those the document's
+     class can use (`is_accessible`), never operators.
+     - an object: its variables and functions;
+     - a struct: its fields, and those of the structs it extends;
+     - a dynamic array: `Length`, `Insert` and `Remove`;
+     - a class (`class<Pawn>`, `class'Pawn'`): `default` and `static`;
+     - `default.`, `X.default.`: variables;
+     - `static.`, `X.static.`: static functions;
+     - `Super.`, `Super(Class).`: the parent's, or the class's, functions;
+       `Global.`: the class's own;
+     - a name alone: the function's locals and arguments (from the text and
+       the tree), the class's members (variables, consts, enum values and
+       functions) and types, every class in the project's source (from the
+       index, unparsed), and `Self`, `Super`, `Global`, `default`,
+       `static`, `None`, `true` and `false`.
+   - **Items.** Locals first, then members, nearest class first, then
+     types, classes and words. A function is inserted with its parentheses
+     (a snippet, with the cursor inside if it has arguments), unless
+     they're already written after the name. Each shows the class that
+     declares it.
+   - **Size.** A name alone lists about 9,600 items on Darkest Hour, so the
+     list is kept small: only items whose labels have what's typed in them,
+     in order (the editor filters the rest itself, without asking again);
+     the range they replace from the list's defaults
+     (`itemDefaults.editRange`) when the editor takes it; and each item's
+     declaration line and comments only when it's chosen
+     (`completionItem/resolve`), kept on the lookups thread for the last
+     list. That's about 1.3 MB with nothing typed, 40 to 330 KB after a
+     letter or more, in 40 to 60 ms once the classes are read.
+   - **Not yet:** members of classes that only compiled packages have
+     (`Class`'s own, for `class<Pawn>`), the type of an expression in
+     parentheses (`(A).`), and `Super.` in a state (the state it extends).
+7. **A tolerant grammar**, if completion in broken code needs more than
+   the lexer finds.
