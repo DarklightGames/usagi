@@ -432,8 +432,14 @@ runs against, so it should say which packages it checked.
    - **Not yet:** a class's packages read again after a build (the class
      names are read once), and other documents linted again when a class
      they use changes.
-   Inlay hints come with the index (see the [wishlist](WISHLIST.md#language-server)):
-   arguments' names at calls first, from the function's declaration, found
-   as go-to-definition finds it; then enum values' numbers, constants'
-   values, and the functions a declaration overrides.
+   - **Inlay hints (built, `textDocument/inlayHint`):** each argument's
+     name before it at a call (`Hit(Damage: 3, bFatal: true)`), from the
+     function's declaration, found through the index as S023 finds it
+     (`project_lint::called_function`; `F(...)` or `Obj.F(...)`). Not before
+     an argument that's a name the same as the argument's, or in a call of
+     one argument. The symbol table records each call (`SymbolTable::calls`)
+     with its arguments' spans, which are moved with the edits since the
+     last tree; one that was edited has none. A document outside a game
+     has hints for its own functions. More hints are on the
+     [wishlist](WISHLIST.md#language-server).
 6. **A tolerant grammar**, if member completion in broken code needs it.

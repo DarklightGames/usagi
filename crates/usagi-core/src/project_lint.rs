@@ -775,7 +775,7 @@ fn is_object_type(project: &Project, class: ClassId, type_: &TypeRef) -> Option<
 
 /// The function a call's callee names, in `scope` of `class`: `F` (the
 /// class's, or one it inherits) or `Obj.F` (of the class of `Obj`'s type).
-fn called_function(
+pub fn called_function(
     project: &Project,
     class: ClassId,
     scope: crate::symbols::ScopeId,
@@ -802,6 +802,19 @@ fn called_function(
         }
         _ => None,
     }
+}
+
+/// The names of `function`'s arguments, in order.
+pub fn argument_names(project: &Project, function: Declaration) -> Vec<&str> {
+    let table = project.table(function.class);
+    let function_scope = table
+        .scope_of(project.symbol(function).span.start)
+        .expect("a function has a scope");
+    (table.scope(function_scope).symbols().iter())
+        .map(|&s| table.symbol(s))
+        .filter(|symbol| matches!(symbol.kind, SymbolKind::Argument { .. }))
+        .map(|symbol| symbol.name.as_str())
+        .collect()
 }
 
 /// Whether the call can't assign its argument at `argument`: the function is

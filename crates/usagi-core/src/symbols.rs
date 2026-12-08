@@ -351,6 +351,19 @@ pub struct SwitchRecord {
     pub has_default: bool,
 }
 
+/// A call of a function by name or as a member (`F(...)`, `Obj.F(...)`),
+/// with its arguments.
+#[derive(Debug, Clone)]
+pub struct Call {
+    /// The scope the call is in, to look the callee's name up in.
+    pub scope: ScopeId,
+    /// The function called (a name or a member, `Obj.F`).
+    pub callee: Operand,
+    /// Each argument's span and, if it's a bare name, the name; `None` for
+    /// one left out (`F(A,,C)`).
+    pub arguments: Vec<Option<(AstSpan, Option<Identifier>)>>,
+}
+
 /// A `default.X` (or `Obj.default.X`, or an element or member of it) given as an
 /// argument of a call.
 #[derive(Debug, Clone)]
@@ -409,6 +422,7 @@ pub struct SymbolTable {
     instance_uses: HashMap<ScopeId, AstSpan>,
     switches: Vec<SwitchRecord>,
     default_arguments: Vec<DefaultArgument>,
+    calls: Vec<Call>,
     unassigned_reads: Vec<UnassignedRead>,
     flow_problems: Vec<FlowProblem>,
     default_value_names: Vec<Identifier>,
@@ -498,6 +512,7 @@ impl SymbolTable {
             instance_uses: HashMap::new(),
             switches: Vec::new(),
             default_arguments: Vec::new(),
+            calls: Vec::new(),
             unassigned_reads: Vec::new(),
             flow_problems: Vec::new(),
             default_value_names: Vec::new(),
@@ -637,6 +652,12 @@ impl SymbolTable {
     }
 
     /// The `default` accesses given as arguments of calls, in order.
+    /// The calls of functions by name or as members, in the order they're
+    /// in the file.
+    pub fn calls(&self) -> &[Call] {
+        &self.calls
+    }
+
     pub fn default_arguments(&self) -> &[DefaultArgument] {
         &self.default_arguments
     }
@@ -1741,6 +1762,23 @@ impl Resolver<'_> {
     }
 
     fn arguments(&mut self, callee: Operand, arguments: &AstNode<ExpressionList>) {
+        if matches!(callee, Operand::Name(_) | Operand::Member(..)) {
+            let spans = (arguments.expressions.iter())
+                .map(|argument| {
+                    let argument = argument.as_ref()?;
+                    let name = match &argument.data {
+                        Expression::Identifier(name) => Some(name.data.clone()),
+                        _ => None,
+                    };
+                    Some((argument.span, name))
+                })
+                .collect();
+            self.table.calls.push(Call {
+                scope: self.scope,
+                callee: callee.clone(),
+                arguments: spans,
+            });
+        }
         for (index, argument) in arguments.expressions.iter().enumerate() {
             let Some(argument) = argument else { continue };
             let mut inner = argument;

@@ -962,6 +962,36 @@ fn the_project_lints_run_after_each_parse() {
     let _ = undeclared(&mut client);
     assert_eq!(undeclared(&mut client), [(1, "Nope".to_string())]);
     let other = uri(&mine.join("Other.uc"));
+    // Inlay hints come from the project too: `Object`'s function.
+    std::fs::write(
+        &object,
+        "class Object;\nvar int Flags, A;\nfunction Pair(int X, int Y);\n",
+    )
+    .unwrap();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(10);
+    let file = std::fs::File::options().write(true).open(&object).unwrap();
+    file.set_modified(later).unwrap();
+    let paired = uri(&mine.join("Paired.uc"));
+    client.open(
+        &paired,
+        "class Paired extends Object;\nfunction G() { Pair(1, 2); }\n",
+    );
+    let _ = undeclared(&mut client);
+    let _ = undeclared(&mut client);
+    assert_eq!(
+        inlay_hints(&mut client, &paired, (0, 3)),
+        [(1, 20, "X:".to_string()), (1, 23, "Y:".to_string())]
+    );
+    // A class another file of the package declares too, which is kept in
+    // its place, has neither.
+    let twin = uri(&mine.join("Twin.uc"));
+    client.open(
+        &twin,
+        "class Foo extends Object;\nfunction G() { Pair(1, Nope); }\n",
+    );
+    assert_eq!(undeclared(&mut client), []);
+    assert_eq!(undeclared(&mut client), []);
+    assert_eq!(inlay_hints(&mut client, &twin, (0, 3)), []);
     // Only what's on disk and the document itself are in the project, so
     // what a class may inherit from another unsaved one isn't known.
     client.open(
@@ -970,5 +1000,72 @@ fn the_project_lints_run_after_each_parse() {
     );
     let _ = undeclared(&mut client);
     assert_eq!(undeclared(&mut client), []);
+    client.shutdown();
+}
+
+/// The inlay hints of lines `lines` of `uri`, as (line, column, label).
+fn inlay_hints(client: &mut Client, uri: &Uri, lines: (u32, u32)) -> Vec<(u32, u32, String)> {
+    use lsp_types::request::InlayHintRequest;
+    let params = lsp_types::InlayHintParams {
+        text_document: TextDocumentIdentifier::new(uri.clone()),
+        range: range((lines.0, 0), (lines.1, 0)),
+        work_done_progress_params: Default::default(),
+    };
+    let found = client.request(InlayHintRequest::METHOD, params).unwrap();
+    let hints: Vec<lsp_types::InlayHint> = serde_json::from_value(found).unwrap();
+    (hints.into_iter())
+        .map(|hint| {
+            let lsp_types::InlayHintLabel::String(label) = hint.label else {
+                panic!("a label is a string");
+            };
+            (hint.position.line, hint.position.character, label)
+        })
+        .collect()
+}
+
+#[test]
+fn arguments_names_as_inlay_hints() {
+    let foo = uri(Path::new("/nowhere/Classes/Foo.uc"));
+    let mut client = Client::start(None);
+    // Before it's open, none.
+    assert_eq!(inlay_hints(&mut client, &foo, (0, 9)), []);
+    let text = "class Foo extends Object;\n\
+        function Hit(int Damage, bool bFatal) {}\n\
+        function F(int Damage)\n\
+        {\n\
+        \x20   Hit(3, true);\n\
+        \x20   Hit(Damage, Damage > 3);\n\
+        \x20   Hit(1);\n\
+        \x20   Missing(1, Hit(4,));\n\
+        }\n";
+    client.open(&foo, text);
+    client.diagnostics();
+    // Not before a name that's the argument's, or in a call of one
+    // argument, or of a function that isn't found.
+    let all = inlay_hints(&mut client, &foo, (0, 9));
+    assert_eq!(
+        all,
+        [
+            (4, 8, "Damage:".to_string()),
+            (4, 11, "bFatal:".to_string()),
+            (5, 16, "bFatal:".to_string()),
+            // One left out has none.
+            (7, 19, "Damage:".to_string())
+        ]
+    );
+    // Only those in the range.
+    assert_eq!(inlay_hints(&mut client, &foo, (5, 6)), all[2..3]);
+    // Through the edits since the last tree: moved, and not where the
+    // argument was edited.
+    client.change(&foo, 2, range((0, 0), (0, 0)), "\n");
+    client.change(&foo, 3, range((5, 8), (5, 9)), "4");
+    client.change(&foo, 4, range((9, 0), (9, 0)), "}");
+    assert_eq!(
+        inlay_hints(&mut client, &foo, (0, 10)),
+        all[1..]
+            .iter()
+            .map(|(l, c, s)| (l + 1, *c, s.clone()))
+            .collect::<Vec<_>>()
+    );
     client.shutdown();
 }

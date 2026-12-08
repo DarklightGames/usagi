@@ -173,11 +173,10 @@ across the hierarchy. Things to settle first:
   (`PngWriter`). Check that VS Code shows `data:` images in completion
   tooltips. If it doesn't, write the PNG to a cache folder and link it as a
   `file:` URI. The same preview would suit hover on an object reference.
-* Inlay hints (`textDocument/inlayHint`), planned for milestone 5 of
-  [LANGUAGE_SERVER.md](LANGUAGE_SERVER.md):
-  * Arguments' names at a call (`SetTimer(Rate: 1.0, bLoop: true)`),
-    skipped where the argument already says it (a variable of the same
-    name) and for one-argument calls. Also `optional` arguments left out.
+* More inlay hints (`textDocument/inlayHint`). Arguments' names at calls
+  are built ([LANGUAGE_SERVER.md](LANGUAGE_SERVER.md)); still to do:
+  * `optional` arguments left out of a call, and calls through `Super`,
+    `Static` and `Global`.
   * An enum value's number after it (`ROLE_Authority = 4`), and a byte
     passed where an enum is expected, by name.
   * A `const`'s value where it's used.

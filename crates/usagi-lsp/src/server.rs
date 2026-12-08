@@ -12,15 +12,15 @@ use lsp_types::notification::{
     Notification as _, PublishDiagnostics,
 };
 use lsp_types::request::{
-    CodeActionRequest, Completion, Formatting, GotoDefinition, HoverRequest, References,
-    Request as _, SemanticTokensFullRequest, SemanticTokensRefresh,
+    CodeActionRequest, Completion, Formatting, GotoDefinition, HoverRequest, InlayHintRequest,
+    References, Request as _, SemanticTokensFullRequest, SemanticTokensRefresh,
 };
 use lsp_types::{
     CodeAction, CodeActionKind, CodeActionOrCommand, CodeActionParams, CompletionParams,
     Diagnostic, DiagnosticSeverity, DocumentFormattingParams, GotoDefinitionParams, Hover,
-    HoverContents, HoverParams, Location, MarkupContent, MarkupKind, NumberOrString,
-    PublishDiagnosticsParams, Range, ReferenceParams, SemanticTokens, SemanticTokensParams,
-    TextDocumentPositionParams, TextEdit, Uri, WorkspaceEdit,
+    HoverContents, HoverParams, InlayHintParams, Location, MarkupContent, MarkupKind,
+    NumberOrString, PublishDiagnosticsParams, Range, ReferenceParams, SemanticTokens,
+    SemanticTokensParams, TextDocumentPositionParams, TextEdit, Uri, WorkspaceEdit,
 };
 use usagi_core::{Applicability, Fix, Lint, ProgramError, ProgramErrorSeverity};
 
@@ -222,6 +222,31 @@ impl Server {
                 }
                 Err(response) => response,
             },
+            InlayHintRequest::METHOD => {
+                let params: InlayHintParams = match params(request) {
+                    Ok(params) => params,
+                    Err(response) => return self.respond(response),
+                };
+                let uri = &params.text_document.uri;
+                match (self.documents.get(uri), self.trees.get(uri)) {
+                    (Some(document), Some(tree)) => {
+                        let hints = crate::project::Hints {
+                            id,
+                            path: uri_to_path(uri),
+                            table: tree.result.symbols.clone(),
+                            edits: tree.edits.clone(),
+                            text: document.text.clone(),
+                            range: params.range,
+                            roots: Vec::new(),
+                            precedences: Default::default(),
+                        };
+                        // The project thread answers.
+                        let _ = self.jobs.send(Job::Hints(Box::new(hints)));
+                        return;
+                    }
+                    _ => Response::new_ok(id, Vec::<lsp_types::InlayHint>::new()),
+                }
+            }
             SemanticTokensFullRequest::METHOD => match params::<SemanticTokensParams>(request) {
                 Ok(params) => {
                     let uri = &params.text_document.uri;

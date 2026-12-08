@@ -20,7 +20,8 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use crossbeam_channel::{Receiver, Sender};
-use lsp_types::Uri;
+use lsp_server::{Message, RequestId, Response};
+use lsp_types::{InlayHint, InlayHintKind, InlayHintLabel, Uri};
 use usagi_core::operators::Precedences;
 use usagi_core::project::{ClassId, Origin, Project};
 use usagi_core::project_lint::{self, Context};
@@ -28,6 +29,8 @@ use usagi_core::symbols::SymbolTable;
 use usagi_core::{Lint, ProgramError};
 
 use crate::classes::{Index, modified, package_of};
+use crate::document::Document;
+use crate::edits::Edits;
 use crate::worker::Done;
 
 /// A document to run the project lints on.
@@ -48,6 +51,29 @@ pub struct Request {
     pub lints: Vec<Lint>,
 }
 
+/// What the thread is asked.
+pub enum Ask {
+    /// Run the project lints on a document: answered to the main loop.
+    Lint(Box<Request>),
+    /// Inlay hints for a document: answered to the editor.
+    Hints(Box<Hints>),
+}
+
+/// Inlay hints for a range of a document: arguments' names at calls.
+pub struct Hints {
+    pub id: RequestId,
+    /// The document's file, if it's one.
+    pub path: Option<PathBuf>,
+    /// Its last tree's table, and the edits since.
+    pub table: SymbolTable,
+    pub edits: Edits,
+    /// Its text as it is now, and the range asked for.
+    pub text: String,
+    pub range: lsp_types::Range,
+    pub roots: Vec<PathBuf>,
+    pub precedences: Precedences,
+}
+
 /// A document's problems from the project lints, in a version of its text.
 pub struct Linted {
     pub uri: Uri,
@@ -57,22 +83,37 @@ pub struct Linted {
 
 /// Starts the thread, with the parser's large stack. It runs until
 /// `asked` is closed.
-pub fn spawn(asked: Receiver<Request>, done: Sender<Done>) -> std::thread::JoinHandle<()> {
+pub fn spawn(
+    asked: Receiver<Ask>,
+    client: Sender<Message>,
+    done: Sender<Done>,
+) -> std::thread::JoinHandle<()> {
     std::thread::Builder::new()
         .name("usagi-lsp-project".to_string())
         .stack_size(usagi_core::STACK_SIZE)
         .spawn(move || {
             let mut projects = Projects::default();
-            while let Ok(request) = asked.recv() {
-                // Of the requests waiting, only each document's latest counts.
-                let mut batch: Vec<Request> =
-                    std::iter::once(request).chain(asked.try_iter()).collect();
+            while let Ok(ask) = asked.recv() {
+                // Of the runs waiting, only each document's latest counts.
+                let mut batch: Vec<Ask> = std::iter::once(ask).chain(asked.try_iter()).collect();
                 let mut seen = HashSet::new();
                 batch.reverse();
-                batch.retain(|r| seen.insert(r.uri.clone()));
+                batch.retain(|ask| match ask {
+                    Ask::Lint(request) => seen.insert(request.uri.clone()),
+                    Ask::Hints(_) => true,
+                });
                 batch.reverse();
-                for request in batch {
-                    let _ = done.send(Done::Linted(projects.lint(request)));
+                for ask in batch {
+                    match ask {
+                        Ask::Lint(request) => {
+                            let _ = done.send(Done::Linted(projects.lint(*request)));
+                        }
+                        Ask::Hints(hints) => {
+                            let id = hints.id.clone();
+                            let found = projects.hints(*hints);
+                            let _ = client.send(Response::new_ok(id, found).into());
+                        }
+                    }
                 }
             }
         })
@@ -111,6 +152,79 @@ impl Projects {
             version: request.version,
             problems,
         }
+    }
+
+    /// The names of the arguments of the functions called in `hints`'s
+    /// range, before each argument that isn't a name the same. A call of one
+    /// argument has none.
+    pub fn hints(&mut self, hints: Hints) -> Vec<InlayHint> {
+        let path = hints
+            .path
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("Untitled.uc"));
+        let single;
+        let (project, class) = if hints.roots.is_empty() {
+            let origin = Origin {
+                root: 0,
+                package: None,
+                path,
+            };
+            single = Project::build(vec![(origin, hints.table)]);
+            let class = (single.classes().next()).expect("a tree declares a class");
+            (&single, class)
+        } else {
+            let indexed = (self.indexed.entry(hints.roots.clone()))
+                .or_insert_with(|| Indexed::new(&hints.roots));
+            indexed.refresh(&hints.roots, &hints.precedences);
+            // None if another file of the package declares the class too,
+            // and is kept in its place.
+            match indexed.project_with(&path, hints.table) {
+                Some(found) => found,
+                None => return Vec::new(),
+            }
+        };
+        let document = Document::new(hints.text, 0);
+        let range = document.offset(hints.range.start)..document.offset(hints.range.end);
+        let mut found = Vec::new();
+        for call in project.table(class).calls() {
+            if call.arguments.len() < 2 {
+                continue;
+            }
+            let Some(function) =
+                project_lint::called_function(project, class, call.scope, &call.callee)
+            else {
+                continue;
+            };
+            let names = project_lint::argument_names(project, function);
+            for (argument, name) in call.arguments.iter().zip(names) {
+                let Some((span, given)) = argument else {
+                    continue;
+                };
+                if given
+                    .as_ref()
+                    .is_some_and(|g| g.as_str().eq_ignore_ascii_case(name))
+                {
+                    continue;
+                }
+                let Some(span) = hints.edits.forward_span(span.start..span.end) else {
+                    continue;
+                };
+                if span.start < range.start || span.start > range.end {
+                    continue;
+                }
+                found.push(InlayHint {
+                    position: document.position(span.start),
+                    label: InlayHintLabel::String(format!("{name}:")),
+                    kind: Some(InlayHintKind::PARAMETER),
+                    text_edits: None,
+                    tooltip: None,
+                    padding_left: None,
+                    padding_right: Some(true),
+                    data: None,
+                });
+            }
+        }
+        found
     }
 
     fn problems(&mut self, request: &Request) -> Option<Vec<ProgramError>> {

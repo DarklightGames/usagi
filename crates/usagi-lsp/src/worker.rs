@@ -37,6 +37,9 @@ pub enum Job {
     /// Hover or go-to-definition on a name the document's own table can't
     /// resolve, found in the project's source.
     Resolve(Box<Resolve>),
+    /// Inlay hints, from the project's source. The worker fills in the
+    /// roots and precedences.
+    Hints(Box<crate::project::Hints>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,7 +100,7 @@ pub fn spawn(
             let (lookups, asked) = crossbeam_channel::unbounded();
             let classes = crate::classes::spawn(asked, client.clone(), results.clone());
             let (projects, linting) = crossbeam_channel::unbounded();
-            let project = crate::project::spawn(linting, results.clone());
+            let project = crate::project::spawn(linting, client.clone(), results.clone());
             let mut worker = Worker {
                 client,
                 roots,
@@ -147,7 +150,7 @@ struct Worker {
     /// The thread that looks names up in the project's classes.
     lookups: Sender<Ask>,
     /// The thread that runs the project lints.
-    projects: Sender<crate::project::Request>,
+    projects: Sender<crate::project::Ask>,
     /// The classes whose parents have been read, by the source roots.
     warmed: HashSet<(Vec<PathBuf>, String)>,
 }
@@ -221,7 +224,9 @@ impl Worker {
                     let _ = self.lookups.send(classify);
                 }
                 if let Some(request) = lint {
-                    let _ = self.projects.send(request);
+                    let _ = self
+                        .projects
+                        .send(crate::project::Ask::Lint(Box::new(request)));
                 }
             }
             Job::Format { id, text, path } => {
@@ -236,6 +241,12 @@ impl Worker {
                 let _ = self.client.send(Response::new_ok(id, edits).into());
             }
             Job::Reload => self.configs.clear(),
+            Job::Hints(mut hints) => {
+                let config = self.config(hints.path.as_deref());
+                hints.roots = self.source_roots(hints.path.as_deref());
+                hints.precedences = config.settings.precedences.clone();
+                let _ = self.projects.send(crate::project::Ask::Hints(hints));
+            }
             Job::Resolve(job) => {
                 let config = self.config(job.path.as_deref());
                 let _ = self.lookups.send(Ask::Resolve {

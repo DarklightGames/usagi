@@ -30,6 +30,9 @@ What it gives:
   the game's and mod's source. **Find All
   References (Shift+F12)** works within the file. While the file doesn't
   parse, they use the last version that did.
+- **Inlay hints** with arguments' names at calls (`Hit(Damage: 3, bFatal:
+  true)`), from the functions' declarations in the game's and mod's source.
+  VS Code shows them unless `editor.inlayHints.enabled` is off.
 - **Highlighting.** It comes from the server, coloured as the
   UnrealScript language service colours it: keywords, comments, strings,
   numbers and types (`int`, `Actor`, `class<Weapon>`) as soon as it

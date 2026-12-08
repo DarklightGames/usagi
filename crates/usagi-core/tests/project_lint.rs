@@ -2163,3 +2163,49 @@ fn only_the_selected_lints_run() {
     );
     assert_eq!(run(&|_| false), []);
 }
+
+#[test]
+fn calls_and_the_names_of_their_functions_arguments() {
+    let pawn = "class Pawn extends Actor;\n\
+        function Hit(int Damage, optional bool bFatal) {}\n\
+        function F(Pawn Other, int Damage)\n\
+        {\n\
+        \x20   Hit(Damage, true);\n\
+        \x20   Other.Hit(3,);\n\
+        \x20   Missing(1);\n\
+        \x20   new class'Pawn';\n\
+        }\n";
+    let p = project(&[OBJECT, ACTOR, pawn]);
+    let class = p.classes().last().unwrap();
+    let table = p.table(class);
+    let calls = table.calls();
+    assert_eq!(calls.len(), 3);
+    let names = |i: usize| {
+        let function = project_lint::called_function(&p, class, calls[i].scope, &calls[i].callee);
+        function.map(|f| project_lint::argument_names(&p, f))
+    };
+    assert_eq!(names(0), Some(vec!["Damage", "bFatal"]));
+    assert_eq!(names(1), Some(vec!["Damage", "bFatal"]));
+    assert_eq!(names(2), None);
+    // Each argument's text, and its name if it's a bare name.
+    let arguments = |i: usize| {
+        (calls[i].arguments.iter())
+            .map(|a| {
+                a.as_ref().map(|(span, name)| {
+                    (
+                        &pawn[span.start..span.end],
+                        name.as_ref().map(|n| n.as_str().to_string()),
+                    )
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        arguments(0),
+        [
+            Some(("Damage", Some("Damage".to_string()))),
+            Some(("true", None))
+        ]
+    );
+    assert_eq!(arguments(1), [Some(("3", None)), None]);
+}
