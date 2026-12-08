@@ -367,7 +367,7 @@ fn reads_the_configuration_and_follows_its_changes() {
 fn answers_unknown_and_malformed_requests() {
     let mut client = Client::start(None);
     assert_eq!(
-        client.request("textDocument/rename", serde_json::json!({})),
+        client.request("textDocument/codeLens", serde_json::json!({})),
         Err(lsp_server::ErrorCode::MethodNotFound as i32)
     );
     assert_eq!(
