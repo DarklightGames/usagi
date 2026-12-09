@@ -905,7 +905,7 @@ function class<Actor>F(class<Actor>C) { local array<int>L; }
 }
 
 #[test]
-fn case_label_without_space() {
+fn keywords_before_a_quote() {
     // From KFMod's KFVoicePack.uc: `case'SUPP' :`.
     assert_parses(
         "class Foo extends Object;
@@ -915,6 +915,16 @@ function F(name N, string S) {
 }
 ",
     );
+    // From KFMod's BossZombieController.uc: `GoTo'Begin';`.
+    let result = assert_parses(
+        "class Foo extends Object;
+state S {
+Begin:
+    GoTo'Begin';
+}
+",
+    );
+    assert!(format!("{:?}", result.program).contains("Goto"));
     // `casex` is a name, not `case x`.
     assert!(
         parse_program_with(

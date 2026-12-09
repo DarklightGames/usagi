@@ -314,7 +314,7 @@ switch_case = { switch_case_label ~ WS* ~ code_statements? }
 switch_default_case = { switch_default_case_label ~ WS* ~ code_statements? }
 continue_statement = { ^"continue" ~ WS* ~ ";" }
 break_statement = { ^"break" ~ WS* ~ ";" }
-goto_statement = { ^"goto" ~ WS+ ~ (("'" ~ unqualified_identifier ~ "'") | unqualified_identifier) ~ WS* ~ ";" }
+goto_statement = { ^"goto" ~ keyword_suffix ~ WS* ~ (("'" ~ unqualified_identifier ~ "'") | unqualified_identifier) ~ WS* ~ ";" }
 
 // STATES
 state_modifier = @{ ^"auto" | ^"simulated" }
