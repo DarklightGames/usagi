@@ -323,6 +323,8 @@ impl PartialEq for CompilerDirective {
 pub enum VarSize {
     IntegerLiteral(AstNode<NumericLiteral>),
     Identifier(AstNode<Identifier>),
+    /// `ArrayCount(Other)`: the size of the static array `Other`.
+    ArrayCount(AstNode<Identifier>),
 }
 
 #[derive(Debug, PartialEq)]

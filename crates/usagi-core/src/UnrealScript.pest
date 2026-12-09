@@ -121,11 +121,13 @@ var_modifier = @{
     ^"native" |
     ^"noexport"
 }
-var_size = { "[" ~ WS* ~ (integer_literal | unqualified_identifier) ~ WS* ~ "]" }
+// `ArrayCount(Other)`: another static array's size (UCC's `GetConstInt`).
+array_count = { ^"arraycount" ~ WS* ~ "(" ~ WS* ~ unqualified_identifier ~ WS* ~ ")" }
+var_size = { "[" ~ WS* ~ (integer_literal | array_count | unqualified_identifier) ~ WS* ~ "]" }
 var_name = { unqualified_identifier ~ (WS* ~ var_size)? }
 var_category = { "(" ~ WS* ~ unqualified_identifier? ~ WS* ~ ")" }
 var_modifiers = _{ (var_modifier ~ WS+)* }
-var_declaration = { ^"var" ~ (WS* ~ var_category)? ~ (WS+ ~ var_modifiers)? ~ WS* ~ type_ ~ WS+ ~ var_names ~ WS* ~ ";" }
+var_declaration = { ^"var" ~ (WS* ~ var_category)? ~ (WS+ ~ var_modifiers)? ~ WS* ~ type_ ~ WS* ~ var_names ~ WS* ~ ";" }
 struct_var_editable = { "(" ~ WS* ~ ")" }
 struct_var_modifier = @{
     ^"const" |
@@ -145,7 +147,7 @@ struct_var_modifier = @{
     ^"export" |
     ^"noexport"
 }
-struct_var_declaration = { ^"var" ~ (WS* ~ struct_var_editable)? ~ (WS+ ~ struct_var_modifier)* ~ WS+ ~ type_ ~ WS+ ~ var_names ~ WS* ~ ";" }
+struct_var_declaration = { ^"var" ~ (WS* ~ struct_var_editable)? ~ (WS+ ~ struct_var_modifier)* ~ WS+ ~ type_ ~ WS* ~ var_names ~ WS* ~ ";" }
 
 struct_inner_declaration = _{ struct_var_declaration | cppstruct }
 struct_inner_declarations = _{ struct_inner_declaration ~ (WS+ ~ struct_inner_declaration)* }
@@ -191,7 +193,7 @@ function_argument_modifier = @{
     ^"skip"
 }
 function_argument_modifiers = _{ function_argument_modifier ~ (WS+ ~ function_argument_modifier)* }
-function_argument = { (function_argument_modifiers ~ WS+)? ~ type_ ~ WS+ ~ var_name}
+function_argument = { (function_argument_modifiers ~ WS+)? ~ type_ ~ WS* ~ var_name}
 function_arguments = _{ function_argument ~ (WS* ~ "," ~ WS* ~ function_argument)* }
 function_type_no_arguments_type = @{ ^"function" | ^"event" | ^"delegate" | ^"preoperator" | ^"postoperator" }
 function_type_with_arguments_type = @{ ^"operator" }
@@ -202,7 +204,7 @@ function_name = { unqualified_identifier | symbolic_verb }
 function_declaration = {
 	(function_modifiers ~ WS+)? ~ function_types ~
     ((WS+ ~ (function_modifier ~ WS+)*) | WS+) ~    // this odd line needs to compensate for necessary trailing whitespace on function modifiers, otherwise it can match against a type name of "StaticMesh", for example
-    ((type_ ~ WS+ ~ function_name) | function_name) ~ WS* ~
+    ((type_ ~ WS* ~ function_name) | function_name) ~ WS* ~
     "(" ~ WS* ~ function_arguments? ~ WS* ~ ")" ~ WS* ~
     function_body_or_semicolon
 }
@@ -220,7 +222,7 @@ program_statements = _{ program_statement ~ (WS* ~ program_statement)* }
 program = { SOI ~ WS* ~ program_statement_pres? ~ WS* ~ class_declaration ~ WS* ~ program_statements? ~ WS* ~ EOI}
 
 var_names = _{ var_name ~ (WS* ~ "," ~ WS* ~ var_name)* }
-local_declaration = { ^"local" ~ WS+ ~ type_ ~ WS+ ~ var_names ~ WS* ~ ";" }
+local_declaration = { ^"local" ~ WS+ ~ type_ ~ WS* ~ var_names ~ WS* ~ ";" }
 
 // LOGIC
 array_access = { "[" ~ WS* ~ expression ~ WS* ~ "]" }
@@ -306,7 +308,7 @@ foreach_statement = { ^"foreach" ~ WS+ ~ foreach_expression ~ WS* ~ code_stateme
 // For some reason unbeknownst to mere mortals, UnrealScript allows more than
 // one default case, and default cases anywhere in a switch statement.
 switch_statement = { ^"switch" ~ WS* ~ "(" ~ WS* ~ expression ~ WS* ~ ")" ~ WS* ~ "{" ~ (WS* ~ (switch_case | switch_default_case))* ~ WS* ~ "}" }
-switch_case_label = { ^"case" ~ WS+ ~ expression ~ WS* ~ ":" }
+switch_case_label = { ^"case" ~ keyword_suffix ~ WS* ~ expression ~ WS* ~ ":" }
 switch_default_case_label = { ^"default" ~ WS* ~ ":" }
 switch_case = { switch_case_label ~ WS* ~ code_statements? }
 switch_default_case = { switch_default_case_label ~ WS* ~ code_statements? }

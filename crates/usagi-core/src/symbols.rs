@@ -793,6 +793,13 @@ impl SymbolTable {
                     _ => None,
                 }
             }
+            VarSize::ArrayCount(name) => {
+                let id = self.lookup(scope, Namespace::Value, name)?;
+                match self.symbol(id).kind {
+                    SymbolKind::Variable { array_size, .. } => array_size,
+                    _ => None,
+                }
+            }
         }
     }
 
@@ -1246,7 +1253,7 @@ impl Resolver<'_> {
     fn var_names(&mut self, names: &[AstNode<VarName>]) {
         for name in names {
             if let Some(size) = &name.size {
-                if let VarSize::Identifier(id) = &size.data {
+                if let VarSize::Identifier(id) | VarSize::ArrayCount(id) = &size.data {
                     self.refer_here(&[Namespace::Value], id, ReferenceKind::Read);
                 }
             }
