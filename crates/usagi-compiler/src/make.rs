@@ -35,6 +35,10 @@ pub struct Make<'a> {
     /// the compiled packages are written to, which comes first on its
     /// paths.
     loaded: std::sync::Mutex<Option<(PathBuf, Arc<usagi_pkg::Packages>)>>,
+    /// The packages `#exec OBJ LOAD` lines have loaded so far, in order. UCC
+    /// keeps them loaded from one package to the next, and a bare name in
+    /// code (`Font'SmallFont'`) finds objects in them.
+    obj_loaded: std::sync::Mutex<Vec<String>>,
 }
 
 impl<'a> Make<'a> {
@@ -56,6 +60,7 @@ impl<'a> Make<'a> {
             global_names: Vec::new(),
             global_objects: Vec::new(),
             loaded: std::sync::Mutex::default(),
+            obj_loaded: std::sync::Mutex::default(),
         }
     }
 
@@ -109,15 +114,18 @@ impl<'a> Make<'a> {
         // Each file read and parsed on its own, all at once; what they say
         // is said in their order.
         use rayon::prelude::*;
-        let parsed: Vec<(Vec<String>, Result<Source, String>)> = files
+        let parsed: Vec<(Vec<String>, Vec<String>, Result<Source, String>)> = files
             .par_iter()
             .map(|file| {
                 let mut warnings = Vec::new();
+                let mut loads = Vec::new();
                 let source = (|| {
                     let bytes =
                         std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
                     let text = decode(&bytes);
-                    check_execs(file, &text, &mut |w| warnings.push(w))?;
+                    check_execs(file, &text, &mut |w| warnings.push(w), &mut |p| {
+                        loads.push(p)
+                    })?;
                     let program = usagi_core::parse_program_with_precedences(
                         &text,
                         &Default::default(),
@@ -127,16 +135,23 @@ impl<'a> Make<'a> {
                     .program;
                     Ok(Source { text, program })
                 })();
-                (warnings, source)
+                (warnings, loads, source)
             })
             .collect();
         let mut sources = Vec::new();
-        for (warnings, source) in parsed {
+        let mut obj_loaded = self.obj_loaded.lock().expect("lock");
+        for (warnings, loads, source) in parsed {
             for warning in warnings {
                 warn(warning);
             }
+            for package in loads {
+                if !obj_loaded.iter().any(|p| p.eq_ignore_ascii_case(&package)) {
+                    obj_loaded.push(package);
+                }
+            }
             sources.push(source?);
         }
+        let obj_loaded = obj_loaded.clone();
         let visible: Vec<String> = self.edit_packages[..index].to_vec();
         let config_packages: Vec<String> = visible
             .iter()
@@ -149,6 +164,7 @@ impl<'a> Make<'a> {
             .map_err(|e| format!("{name}: {e}"))?
             .with_global_order(self.global_order.clone())
             .with_global_tables(self.global_names.clone(), self.global_objects.clone())
+            .with_obj_loaded(obj_loaded)
             .with_config(
                 Some(self.system_ini.clone()),
                 self.user_ini.cloned(),
@@ -176,6 +192,29 @@ impl<'a> Make<'a> {
     }
 }
 
+/// The package an `#exec OBJ LOAD` line loads: its `PACKAGE=`, or else the
+/// name of its `FILE=` (`FILE=..\Textures\Foo.utx` loads `Foo`), as
+/// `UEditorEngine::Exec` reads them (`Editor/Src/UnEdSrv.cpp`).
+fn obj_load_package(line: &str) -> Option<String> {
+    let value = |key: &str| {
+        let upper = line.to_ascii_uppercase();
+        let at = upper.find(key)? + key.len();
+        let rest = &line[at..];
+        let value = match rest.strip_prefix('"') {
+            Some(quoted) => quoted.split('"').next().unwrap_or_default(),
+            None => rest.split_whitespace().next().unwrap_or_default(),
+        };
+        Some(value.to_string()).filter(|v| !v.is_empty())
+    };
+    if let Some(package) = value("PACKAGE=") {
+        return Some(package);
+    }
+    let file = value("FILE=")?;
+    let name = file.rsplit(['\\', '/']).next().unwrap_or_default();
+    let stem = name.split('.').next().unwrap_or_default();
+    Some(stem.to_string()).filter(|s| !s.is_empty())
+}
+
 /// A folder's `.uc` files, and those of the folders in it, in the order UCC
 /// imports them: `FindFiles` under Wine lists a folder's files sorted by
 /// name with case folded to upper case.
@@ -197,9 +236,15 @@ fn source_files(dir: &Path, out: &mut Vec<PathBuf>) {
     out.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_uppercase()));
 }
 
-/// Warns about `#exec OBJ LOAD FILE=...`, which isn't needed here, and fails
-/// on any other `#exec`.
-fn check_execs(path: &Path, text: &str, warn: &mut dyn FnMut(String)) -> Result<(), String> {
+/// Warns about `#exec OBJ LOAD FILE=...`, which isn't needed here to find
+/// packages, and gives `load` the package it loads; fails on any other
+/// `#exec`.
+fn check_execs(
+    path: &Path,
+    text: &str,
+    warn: &mut dyn FnMut(String),
+    load: &mut dyn FnMut(String),
+) -> Result<(), String> {
     for (number, line) in text.lines().enumerate() {
         let line = line.trim_start();
         let Some(exec) = line.get(..5).filter(|s| s.eq_ignore_ascii_case("#exec")) else {
@@ -208,6 +253,9 @@ fn check_execs(path: &Path, text: &str, warn: &mut dyn FnMut(String)) -> Result<
         let command = line[exec.len()..].trim().to_ascii_uppercase();
         let line = line.trim_end();
         if command.starts_with("OBJ LOAD FILE=") {
+            if let Some(package) = obj_load_package(line) {
+                load(package);
+            }
             warn(format!(
                 "{}:{}: warning: ignoring `{line}`: packages are found without it",
                 path.display(),
@@ -222,4 +270,53 @@ fn check_execs(path: &Path, text: &str, warn: &mut dyn FnMut(String)) -> Result<
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn obj_load_lines_name_their_package() {
+        for (line, package) in [
+            ("#exec OBJ LOAD FILE=UT2003Fonts.utx", Some("UT2003Fonts")),
+            (
+                "#exec obj load file=\"UT2003Fonts.utx\"",
+                Some("UT2003Fonts"),
+            ),
+            (
+                r"#exec OBJ LOAD FIlE=..\KFMod254\Textures\2K4Menus.utx",
+                Some("2K4Menus"),
+            ),
+            ("#exec OBJ LOAD FILE=../Sounds/A.uax PACKAGE=B", Some("B")),
+            ("#exec OBJ LOAD FILE=\"\"", None),
+            ("#exec OBJ LOAD FILE=", None),
+            ("#exec OBJ LOAD FILE=.utx", None),
+        ] {
+            assert_eq!(obj_load_package(line).as_deref(), package, "{line}");
+        }
+    }
+
+    #[test]
+    fn execs_give_the_packages_they_load() {
+        let text = "class A extends Object;\n#exec OBJ LOAD FILE=Fonts.utx\n  #EXEC obj load file=\"Anims.ukx\"\n";
+        let (mut warnings, mut loads) = (Vec::new(), Vec::new());
+        check_execs(
+            Path::new("A.uc"),
+            text,
+            &mut |w| warnings.push(w),
+            &mut |p| loads.push(p),
+        )
+        .unwrap();
+        assert_eq!(loads, ["Fonts", "Anims"]);
+        assert_eq!(warnings.len(), 2);
+        let error = check_execs(
+            Path::new("A.uc"),
+            "#exec TEXTURE IMPORT FILE=A.pcx\n",
+            &mut |_| {},
+            &mut |_| panic!("loads nothing"),
+        )
+        .unwrap_err();
+        assert!(error.contains("isn't supported"), "{error}");
+    }
 }

@@ -685,3 +685,17 @@ defaultproperties
         }
     }
 }
+
+#[test]
+fn array_count_size() {
+    let t = table(
+        "class Foo extends Object;\nvar name Tags[8];\nvar int Floors[ArrayCount(Tags)];\nvar int One;\nvar int Bad[ArrayCount(One)];\n",
+    );
+    let floors = t.symbol(find(&t, ScopeId::CLASS, Namespace::Value, "Floors"));
+    assert_eq!(floors.kind.array_size(), Some(8));
+    // `ArrayCount` reads the array it names.
+    let tags = find(&t, ScopeId::CLASS, Namespace::Value, "Tags");
+    assert!(t.references_to(tags).count() > 0);
+    let bad = t.symbol(find(&t, ScopeId::CLASS, Namespace::Value, "Bad"));
+    assert_eq!(bad.kind.array_size(), None);
+}

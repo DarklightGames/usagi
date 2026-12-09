@@ -257,3 +257,37 @@ fn replicated_functions_flags() {
     assert_eq!(net_flags(0xC2, None), 0xC0);
     assert_eq!(net_flags(0x42, None), 0x40);
 }
+
+#[test]
+fn array_count_gives_an_array_size() {
+    use usagi_compiler::variable_headers;
+    let headers = |declaration: &str| {
+        let program = usagi_core::parse_program(&format!(
+            "class A extends Object;
+{declaration}
+"
+        ))
+        .expect("it parses")
+        .program;
+        let ProgramStatement::VarDeclaration(v) = &program.statements[1].data else {
+            panic!("no var");
+        };
+        let count = |n: &str| match n {
+            "Tags" => Some(8),
+            "One" => Some(1),
+            _ => None,
+        };
+        variable_headers("A", &v.data, |_| None, count, |_| false).map_err(|e| e.to_string())
+    };
+    assert_eq!(
+        headers("var int Floors[ArrayCount(Tags)];").unwrap()[0].array_dim,
+        8
+    );
+    let e = headers("var int Rest[ArrayCount(One)];").unwrap_err();
+    assert!(e.contains("ArrayCount argument is not an array"), "{e}");
+    let e = headers("var int Gone[ArrayCount(Nope)];").unwrap_err();
+    assert!(
+        e.contains("Bad or missing expression in 'ArrayCount'"),
+        "{e}"
+    );
+}

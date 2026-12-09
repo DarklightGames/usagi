@@ -604,19 +604,20 @@ fn hexadecimal_integers() {
 
 #[test]
 fn integer_overflow_is_an_error_wherever_it_appears() {
+    // A hexadecimal literal too large for an int (a decimal one is read as
+    // UCC reads it, see `integer_literal_too_large`).
     for source in [
-        "9999999999",
         "0x1FFFFFFFF",
-        "-9999999999",
-        "vect(9999999999, 0, 0)",
-        "(9999999999)",
-        "F(9999999999)",
-        "new 9999999999",
-        "new (9999999999) Foo",
-        "new (None) 9999999999",
-        "F(9999999999).default.X",
-        "F(9999999999).static.G()",
-        "A + 9999999999",
+        "-0x1FFFFFFFF",
+        "vect(0x1FFFFFFFF, 0, 0)",
+        "(0x1FFFFFFFF)",
+        "F(0x1FFFFFFFF)",
+        "new 0x1FFFFFFFF",
+        "new (0x1FFFFFFFF) Foo",
+        "new (None) 0x1FFFFFFFF",
+        "F(0x1FFFFFFFF).default.X",
+        "F(0x1FFFFFFFF).static.G()",
+        "A + 0x1FFFFFFFF",
     ] {
         match usagi_core::parse_expression(source) {
             Err(ParsingError::PestError(_)) => {}
@@ -709,14 +710,14 @@ fn syntax_errors() {
 #[test]
 fn errors_propagate_out_of_every_kind_of_expression() {
     for source in [
-        "class<Foo>(9999999999)",
-        "global.F(9999999999)",
-        "F(9999999999)[0]",
-        "A[9999999999]",
-        "F(9999999999).X",
-        "9999999999 + A",
-        "F(9999999999)++",
-        "!F(9999999999)",
+        "class<Foo>(0x1FFFFFFFF)",
+        "global.F(0x1FFFFFFFF)",
+        "F(0x1FFFFFFFF)[0]",
+        "A[0x1FFFFFFFF]",
+        "F(0x1FFFFFFFF).X",
+        "0x1FFFFFFFF + A",
+        "F(0x1FFFFFFFF)++",
+        "!F(0x1FFFFFFFF)",
     ] {
         match usagi_core::parse_expression(source) {
             Err(ParsingError::PestError(_)) => {}
@@ -881,4 +882,86 @@ fn literals_that_start_like_comments() {
         );
         assert_parses(&source);
     }
+}
+
+#[test]
+fn no_space_after_a_closed_type() {
+    // From KFMod's KFGameType.uc, KFMonster.uc and GoodKarma's
+    // RTS_ShadowController.uc: UCC needs no space after a type that ends in
+    // `>` or `}`.
+    assert_parses(
+        "class Foo extends Object;
+var class<AIController>ControllerClass;
+var Array<Name>AdditionalWalkAnims;
+var enum EShadowResolution { Low, Medium, High }ShadowResolution;
+var globalconfig enum ECrispness { Soft, Sharp }Crispness;
+struct S { var class<Actor>A; };
+function class<Actor>F(class<Actor>C) { local array<int>L; }
+",
+    );
+    // A type that ends in a name still needs the space.
+    assert!(parse_program_with("class Foo extends Object;\nvar intFoo;\n", &STRICT).is_err());
+    assert!(parse_program_with("class Foo extends Object;\nvar int Foo;\n", &STRICT).is_ok());
+}
+
+#[test]
+fn keywords_before_a_quote() {
+    // From KFMod's KFVoicePack.uc: `case'SUPP' :`.
+    assert_parses(
+        "class Foo extends Object;
+function F(name N, string S) {
+    switch (N) { case'SUPP' : break; case 'ACK': break; }
+    switch (S) { case\"A\": break; }
+}
+",
+    );
+    // From KFMod's BossZombieController.uc: `GoTo'Begin';`.
+    let result = assert_parses(
+        "class Foo extends Object;
+state S {
+Begin:
+    GoTo'Begin';
+}
+",
+    );
+    assert!(format!("{:?}", result.program).contains("Goto"));
+    // `casex` is a name, not `case x`.
+    assert!(
+        parse_program_with(
+            "class Foo extends Object;\nfunction F(int N) { switch (N) { casex: break; } }\n",
+            &STRICT
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn integer_literal_too_large() {
+    // From KFMod's KFPawn.uc. UCC reads it with `appAtoi`, which gives
+    // INT_MAX (INT_MIN with a `-`).
+    let source = "class Foo extends Object;\nfunction F() { local int A; A = 9999999999; A = -99999999999999999999999; A = 2147483647; A = 0x10; A = -0x10; }\n";
+    let (result, problems) = parse_recovering(source);
+    assert_eq!(
+        problems,
+        vec![
+            "Integer literal 9999999999 is too large for an int and was read as 2147483647",
+            "Integer literal -99999999999999999999999 is too large for an int and was read as -2147483648",
+        ]
+    );
+    assert!(format!("{:?}", result.program).contains("Integer(2147483647)"));
+    assert!(format!("{:?}", result.program).contains("Integer(-2147483648)"));
+}
+
+#[test]
+fn array_count_as_array_size() {
+    // From KFMod's KFElevator.uc: UCC's `GetConstInt` takes `ArrayCount`.
+    let result = assert_parses(
+        "class Foo extends Object;
+var name Tags[8];
+var int Floors[ArrayCount(Tags)];
+var int More[ ArrayCount ( Tags ) ];
+",
+    );
+    let debug = format!("{:?}", result.program);
+    assert_eq!(debug.matches("ArrayCount(").count(), 2);
 }

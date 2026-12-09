@@ -263,7 +263,7 @@ fn check_package(game: &Game, source: &Path, package_name: &str, tally: &mut Tal
                                 _ => None,
                             }
                         };
-                        match variable_headers(&class_name, &var.data, constant, auto) {
+                        match variable_headers(&class_name, &var.data, constant, |_| None, auto) {
                             Ok(h) => {
                                 types.extend(variable_types(&env, &class, &var.data));
                                 headers.extend(h)
@@ -1193,7 +1193,7 @@ fn check_struct(
     } else if c.field.super_field != ObjectRef::Null {
         return Some(format!("struct {name}: has a super"));
     }
-    let h = match usagi_compiler::struct_header(st, parent_flags, constant, auto) {
+    let h = match usagi_compiler::struct_header(st, parent_flags, constant, |_| None, auto) {
         Ok(h) => h,
         Err(e) => return Some(format!("struct {name}: {e}")),
     };
@@ -1350,14 +1350,20 @@ fn check_class(
     for statement in &program.statements {
         match &statement.data {
             ProgramStatement::StructDeclaration(st) => {
-                if let Ok(h) = usagi_compiler::struct_header(&st.data, 0, constant, auto) {
+                if let Ok(h) = usagi_compiler::struct_header(&st.data, 0, constant, |_| None, auto)
+                {
                     let all = h.members.iter().fold(0, |a, m| a | m.flags);
                     local_structs.insert(st.data.name.string.to_lowercase(), all);
                 }
             }
             ProgramStatement::VarDeclaration(var) => {
-                if let Ok(h) = variable_headers(&declaration.name.string, &var.data, constant, auto)
-                {
+                if let Ok(h) = variable_headers(
+                    &declaration.name.string,
+                    &var.data,
+                    constant,
+                    |_| None,
+                    auto,
+                ) {
                     let types = variable_types(env, class, &var.data);
                     for (h, t) in h.iter().zip(types) {
                         flags_of_var.push((h.flags, t.ok()));

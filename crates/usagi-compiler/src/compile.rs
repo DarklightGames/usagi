@@ -1126,7 +1126,7 @@ impl Compiler<'_> {
                 Ok(t)
             }
             Expression::Identifier(name) => self.identifier(&name.string, required, hint),
-            Expression::Call { operand, arguments } => self.call(operand, arguments),
+            Expression::Call { operand, arguments } => self.call(operand, arguments, required),
             Expression::MemberAccess { operand, target } => {
                 self.member(operand, &target.string, required)
             }
@@ -2010,10 +2010,11 @@ impl Compiler<'_> {
         &mut self,
         operand: &AstNode<Expression>,
         arguments: &AstNode<ExpressionList>,
+        required: &Ty,
     ) -> Result<Typed> {
         match &operand.data {
             Expression::Identifier(name) => {
-                if let Some(cast) = self.cast(&name.string, arguments)? {
+                if let Some(cast) = self.cast(&name.string, arguments, required)? {
                     return Ok(cast);
                 }
                 let class = self.class.clone();
@@ -2193,12 +2194,20 @@ impl Compiler<'_> {
     }
 
     /// `Name(expression)`, if `Name` is a class or an enum: a cast
-    /// (`CompileDynamicCast`).
-    fn cast(&mut self, name: &str, arguments: &AstNode<ExpressionList>) -> Result<Option<Typed>> {
+    /// (`CompileDynamicCast`). `required` is the type wanted of the
+    /// expression, which `ArrayCount`'s constant is converted to.
+    fn cast(
+        &mut self,
+        name: &str,
+        arguments: &AstNode<ExpressionList>,
+        required: &Ty,
+    ) -> Result<Option<Typed>> {
         let [Some(argument)] = arguments.expressions.as_slice() else {
             return Ok(None);
         };
-        // `ArrayCount(array)`: the number of elements, as a constant.
+        // `ArrayCount(array)`: the number of elements, as a constant, which
+        // like any is converted to the type wanted (`AttemptToConvertConstant`:
+        // a byte where a byte is wanted).
         if name.eq_ignore_ascii_case("arraycount") {
             self.linker.mute(true);
             let array = self.core(argument, &Ty::of(Kind::None), None);
@@ -2208,7 +2217,7 @@ impl Compiler<'_> {
                 bail!("ArrayCount argument is not an array");
             }
             return self
-                .constant(Const::Int(array.ty.array_dim), &Ty::of(Kind::None))
+                .constant(Const::Int(array.ty.array_dim), required)
                 .map(Some);
         }
         // `int(x)`, `string(x)`...

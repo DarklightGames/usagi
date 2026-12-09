@@ -353,8 +353,8 @@ impl UnrealScriptParser {
         )
     }
 
-    fn integer_literal_decimal(input: Node) -> Result<i32> {
-        input.as_str().parse::<i32>().map_err(|e| input.error(e))
+    fn integer_literal_decimal(input: Node) -> Result<String> {
+        Ok(input.as_str().to_string())
     }
 
     fn numeric_sign(input: Node) -> Result<i32> {
@@ -364,15 +364,20 @@ impl UnrealScriptParser {
     fn integer_literal(input: Node) -> Result<AstNode<NumericLiteral>> {
         let mut sign = 1;
         let mut integer = 0;
+        let mut decimal = None;
         let span = AstSpan::from(&input);
         match_nodes_any!(input.into_children();
             numeric_sign(s) => sign = s,
             integer_literal_hexadecimal(s) => integer = s,
-            integer_literal_decimal(s) => integer = s
+            integer_literal_decimal(s) => decimal = Some(s)
         );
+        let value = match decimal {
+            Some(digits) => decimal_value(sign < 0, &digits).0,
+            None => sign * integer,
+        };
         Ok(AstNode {
             span,
-            data: NumericLiteral::Integer(sign * integer),
+            data: NumericLiteral::Integer(value),
         })
     }
 
@@ -589,10 +594,17 @@ impl UnrealScriptParser {
     //     )
     // }
 
+    fn array_count(input: Node) -> Result<AstNode<Identifier>> {
+        match_nodes!(input.into_children();
+            [unqualified_identifier(id)] => Ok(id)
+        )
+    }
+
     fn var_size(input: Node) -> Result<AstNode<VarSize>> {
         let span = AstSpan::from(&input);
         match_nodes!(input.into_children();
             [unqualified_identifier(id)] => Ok(AstNode { span, data: VarSize::Identifier(id) }),
+            [array_count(id)] => Ok(AstNode { span, data: VarSize::ArrayCount(id) }),
             [integer_literal(n)] => Ok(AstNode { span, data: VarSize::IntegerLiteral(n) })
         )
     }
@@ -1318,6 +1330,39 @@ fn malformed_float_prefix(text: &str) -> &str {
     }
 }
 
+/// The value of a decimal integer literal, and whether it was too large for
+/// an int. UCC reads one with `appAtoi`, which gives `INT_MAX` (or `INT_MIN`)
+/// for a number too large for an int.
+fn decimal_value(negative: bool, digits: &str) -> (i32, bool) {
+    let text = if negative {
+        format!("-{digits}")
+    } else {
+        digits.to_string()
+    };
+    match text.parse::<i32>() {
+        Ok(value) => (value, false),
+        // The grammar's digits only fail to parse when they overflow.
+        Err(_) if negative => (i32::MIN, true),
+        Err(_) => (i32::MAX, true),
+    }
+}
+
+/// For a decimal integer literal, its value and whether it overflowed.
+fn overflowing_decimal(literal: &pest::iterators::Pair<Rule>) -> Option<(i32, bool)> {
+    if literal.as_rule() != Rule::integer_literal {
+        return None;
+    }
+    let mut negative = false;
+    for part in literal.clone().into_inner() {
+        match part.as_rule() {
+            Rule::numeric_sign => negative = part.as_str() == "-",
+            Rule::integer_literal_decimal => return Some(decimal_value(negative, part.as_str())),
+            _ => {}
+        }
+    }
+    None
+}
+
 /// Problems that permissive parsing recovered from.
 fn recovered_problems(root: &Node, program: &Program) -> Vec<ProgramError> {
     let mut problems = Vec::new();
@@ -1329,6 +1374,20 @@ fn recovered_problems(root: &Node, program: &Program) -> Vec<ProgramError> {
                     "Malformed numeric literal {:?} was read as {:?}",
                     text,
                     malformed_float_prefix(text)
+                ),
+                span: AstSpan {
+                    start: pair.as_span().start(),
+                    end: pair.as_span().end(),
+                    line: None,
+                },
+                severity: ProgramErrorSeverity::Warning,
+                lint: None,
+                fix: None,
+            });
+        } else if let Some((value, true)) = overflowing_decimal(&pair) {
+            problems.push(ProgramError {
+                message: format!(
+                    "Integer literal {text} is too large for an int and was read as {value}"
                 ),
                 span: AstSpan {
                     start: pair.as_span().start(),
