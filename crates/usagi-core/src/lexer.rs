@@ -52,6 +52,7 @@ pub struct Token {
 const KEYWORDS: &[&str] = &[
     "abstract",
     "array",
+    "arraycount",
     "auto",
     "automated",
     "break",
