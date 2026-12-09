@@ -2294,3 +2294,426 @@ fn calls_with_missing_or_too_many_arguments() {
         assert!(lint.needs_project() && !lint.is_opt_in());
     }
 }
+
+/// An `Object` with the operators, structs and enum the type checks need.
+const TYPED_OBJECT: &str = "class Object;\n\
+    var Object Outer;\n\
+    const SEVEN = 7;\n\
+    struct Vector { var float X, Y, Z; };\n\
+    struct Plane extends Vector { var float W; };\n\
+    enum EColor { C_Red, C_Blue };\n\
+    native(146) static final operator(16) int + ( int A, int B );\n\
+    native(174) static final operator(20) float + ( float A, float B );\n\
+    native(112) static final operator(40) string $ ( coerce string A, coerce string B );\n\
+    native(143) static final preoperator int - ( int A );\n\
+    native(169) static final preoperator float - ( float A );\n\
+    native static final operator(34) byte += ( out byte A, byte B );\n\
+    native static final operator(34) int += ( out int A, int B );\n\
+    native static final operator(34) float += ( out float A, float B );\n\
+    native static final function Log( coerce string S );\n";
+const TYPED_ACTOR: &str = "class Actor extends Object;\n\
+    native final function Actor Spawn( class<Actor> SpawnClass );\n\
+    native final iterator function AllActors( class<Actor> BaseClass, out Actor A );\n\
+    function TakeName( name N );\n\
+    function TakeOut( out int I );\n\
+    function TakePawn( Pawn P );\n\
+    function TakeActor( Actor A );\n\
+    function TakeByte( byte B );\n\
+    function TakeMissing( Missing M );\n";
+const TYPED_PAWN: &str = "class Pawn extends Actor;\n";
+
+/// The messages of `lint`'s problems in `class`.
+fn messages(p: &Project, class: ClassId, lint: Lint) -> Vec<String> {
+    (project_lint::check(p, class).into_iter())
+        .filter(|e| e.lint == Some(lint))
+        .map(|e| e.message)
+        .collect()
+}
+
+/// `problems_of` for a class `T extends Actor` with `body` as its code,
+/// after locals of every type the tests use.
+fn typed_problems(lint: Lint, body: &str) -> Vec<(usize, String)> {
+    let source = format!(
+        "class T extends Actor;\n\
+        function F()\n\
+        {{\n\
+        \x20   local string S; local name N; local bool B; local byte Bt; local int I;\n\
+        \x20   local float Fl; local Pawn P; local Actor A; local Object O;\n\
+        \x20   local class<Pawn> PC; local EColor C; local Vector V; local Plane Pl;\n\
+        {body}\
+        }}\n"
+    );
+    problems_of(lint, &[TYPED_OBJECT, TYPED_ACTOR, TYPED_PAWN, &source])
+}
+
+/// Each line of `lines`, after the six lines `typed_problems` puts first.
+fn on_lines<'a>(found_on: &[(usize, &'a str)]) -> Vec<(usize, String)> {
+    found(
+        &found_on
+            .iter()
+            .map(|&(l, t)| (l + 6, t))
+            .collect::<Vec<_>>(),
+    )
+}
+
+#[test]
+fn an_assignment_of_a_type_that_doesnt_fit() {
+    let body = "    N = S;\n\
+        \x20   B = 1;\n\
+        \x20   P = A;\n\
+        \x20   A = P;\n\
+        \x20   P = None;\n\
+        \x20   PC = class'Actor';\n\
+        \x20   PC = class'Pawn';\n\
+        \x20   C = 1;\n\
+        \x20   C = C;\n\
+        \x20   V = Pl;\n\
+        \x20   Pl = V;\n\
+        \x20   Fl = I;\n\
+        \x20   S = I $ Fl $ P $ V;\n\
+        \x20   O = class'Pawn';\n\
+        \x20   N = name(S);\n\
+        \x20   N = Unknown;\n\
+        \x20   P = Spawn(class'Pawn');\n\
+        \x20   P = Spawn(class'Actor');\n\
+        \x20   V = vect(1, 2, 3);\n\
+        \x20   N = 'Name';\n\
+        \x20   S = \"x\" + 1;\n\
+        \x20   P = Pawn(A);\n\
+        \x20   A = Texture'Pkg.Tex';\n\
+        \x20   B = Pl == Pl;\n";
+    assert_eq!(
+        typed_problems(Lint::AssignmentTypeMismatch, body),
+        on_lines(&[
+            (1, "S"),
+            (2, "1"),
+            (3, "A"),
+            (6, "class'Actor'"),
+            (8, "1"),
+            (11, "V"),
+            (18, "Spawn(class'Actor')"),
+        ])
+    );
+    // A `string + int` has no operator that takes them, so no type.
+    let p = project(&[
+        TYPED_OBJECT,
+        "class T extends Object;\nfunction F() { local name N; local string S; N = S; }\n",
+    ]);
+    let class = p.class("T").unwrap();
+    let errors = messages(&p, class, Lint::AssignmentTypeMismatch);
+    assert_eq!(errors, ["a `string` can't be assigned to a `name`"]);
+    for lint in [
+        Lint::AssignmentTypeMismatch,
+        Lint::ReturnTypeMismatch,
+        Lint::ArgumentTypeMismatch,
+    ] {
+        assert!(lint.needs_project() && !lint.is_opt_in());
+    }
+    assert!(Lint::ImplicitNarrowing.needs_project() && Lint::ImplicitNarrowing.is_opt_in());
+}
+
+#[test]
+fn a_conversion_that_may_lose_part_of_the_value() {
+    let body = "    Bt = I;\n\
+        \x20   Bt = 5;\n\
+        \x20   Bt = 300;\n\
+        \x20   I = Fl;\n\
+        \x20   I = 2.0;\n\
+        \x20   I = 2.5;\n\
+        \x20   Bt = byte(I);\n\
+        \x20   Bt = I + 1;\n\
+        \x20   Bt += 1;\n\
+        \x20   I = -3;\n\
+        \x20   Bt = -3;\n\
+        \x20   Fl = I;\n\
+        \x20   I = Bt;\n\
+        \x20   Bt += I;\n\
+        \x20   I += Fl;\n\
+        \x20   Fl += I;\n\
+        \x20   I += 2;\n\
+        \x20   S += 1;\n";
+    assert_eq!(
+        typed_problems(Lint::ImplicitNarrowing, body),
+        on_lines(&[
+            (1, "I"),
+            (3, "300"),
+            (4, "Fl"),
+            (6, "2.5"),
+            (8, "I + 1"),
+            (11, "-3"),
+            (14, "I"),
+            (15, "Fl"),
+        ])
+    );
+    // A compound assignment no overload takes is a mismatch.
+    assert_eq!(
+        typed_problems(Lint::AssignmentTypeMismatch, body),
+        on_lines(&[(18, "1")])
+    );
+    let p = project(&[
+        TYPED_OBJECT,
+        "class T extends Object;\nfunction F() { local string S; S += 1; }\n",
+    ]);
+    assert_eq!(
+        messages(&p, p.class("T").unwrap(), Lint::AssignmentTypeMismatch),
+        ["no `+=` takes a `string` and a `int`"]
+    );
+    let p = project(&[
+        TYPED_OBJECT,
+        "class T extends Object;\nfunction F() { local byte B; local float F; B = F; }\n",
+    ]);
+    let errors = messages(&p, p.class("T").unwrap(), Lint::ImplicitNarrowing);
+    assert_eq!(
+        errors[0],
+        "`float` converted to `byte` without a cast, which may lose part of it: write `byte(...)` if it's meant"
+    );
+}
+
+#[test]
+fn a_return_of_a_type_that_doesnt_fit() {
+    let source = "class T extends Object;\n\
+        function name GetName() { local string S; return S; }\n\
+        function float GetFloat() { return 1; }\n\
+        function byte GetByte() { local int I; return I; }\n\
+        function Object GetObject() { return None; }\n\
+        function NoValue() { return; }\n\
+        state Idle\n\
+        {\n\
+        Begin:\n\
+        \x20   Sleep(1);\n\
+        }\n";
+    let sources = [TYPED_OBJECT, source];
+    assert_eq!(
+        problems_of(Lint::ReturnTypeMismatch, &sources),
+        found(&[(2, "S")])
+    );
+    assert_eq!(
+        problems_of(Lint::ImplicitNarrowing, &sources),
+        found(&[(4, "I")])
+    );
+    let p = project(&sources);
+    let errors = messages(&p, p.class("T").unwrap(), Lint::ReturnTypeMismatch);
+    assert_eq!(errors, ["`GetName` returns a `name`, not a `string`"]);
+}
+
+#[test]
+fn an_argument_of_a_type_that_doesnt_fit() {
+    let body = "    TakeName(\"x\");\n\
+        \x20   TakeOut(Bt);\n\
+        \x20   TakeOut(I);\n\
+        \x20   TakeActor(P);\n\
+        \x20   TakePawn(A);\n\
+        \x20   TakeByte(I);\n\
+        \x20   Log(P);\n\
+        \x20   Log(V);\n\
+        \x20   foreach AllActors(class'Pawn', P) {}\n\
+        \x20   foreach AllActors(class'Actor', A) {}\n\
+        \x20   foreach AllActors(PC, P) {}\n\
+        \x20   TakeName();\n\
+        \x20   Pawn(A);\n\
+        \x20   TakeOut(5);\n\
+        \x20   TakeOut(SEVEN);\n\
+        \x20   TakeMissing(I);\n";
+    assert_eq!(
+        typed_problems(Lint::ArgumentTypeMismatch, body),
+        on_lines(&[
+            (1, "\"x\""),
+            (2, "Bt"),
+            (5, "A"),
+            (11, "P"),
+            (14, "5"),
+            (15, "SEVEN")
+        ])
+    );
+    assert_eq!(
+        typed_problems(Lint::ImplicitNarrowing, body),
+        on_lines(&[(6, "I")])
+    );
+    let source = "class T extends Actor;\n\
+        function F() { local byte B; TakeName(\"x\"); TakeOut(B); TakeOut(1); }\n";
+    let p = project(&[TYPED_OBJECT, TYPED_ACTOR, TYPED_PAWN, source]);
+    assert_eq!(
+        messages(&p, p.class("T").unwrap(), Lint::ArgumentTypeMismatch),
+        [
+            "argument `N` of `TakeName` is a `name`, not a `string`",
+            "argument `I` of `TakeOut` is `out`, so must be a variable of type `int`, not a `byte`",
+            "argument `I` of `TakeOut` is `out`, so must be a variable, not a value",
+        ]
+    );
+}
+
+#[test]
+fn class_is_a_class_of_the_class_compiled() {
+    let object = "class Object;\nvar native const class Class;\nvar Object Outer;\n";
+    let pawn = "class Pawn extends Object;\n";
+    let inner = "class Inner extends Object within Pawn;\n";
+    let source = "class T extends Object;\n\
+        function F()\n\
+        {\n\
+        \x20   local int I; local class<T> CT; local class<Pawn> CP; local class C; local T Other; local Pawn P; local Inner In;\n\
+        \x20   I = self.Class;\n\
+        \x20   I = Class;\n\
+        \x20   CT = Class;\n\
+        \x20   CT = Other.Class;\n\
+        \x20   CP = Class;\n\
+        \x20   C = CP;\n\
+        \x20   I = C;\n\
+        \x20   CP = Other.Class;\n\
+        \x20   CT = default.Class;\n\
+        \x20   CP = default.Class;\n\
+        \x20   CP = P.Class;\n\
+        \x20   CT = P.Class;\n\
+        \x20   CP = P.default.Class;\n\
+        \x20   P = In.Outer;\n\
+        \x20   In = P.Outer;\n\
+        }\n";
+    let sources = [object, pawn, inner, source];
+    assert_eq!(
+        problems_of(Lint::AssignmentTypeMismatch, &sources),
+        found(&[
+            (5, "self.Class"),
+            (6, "Class"),
+            (9, "Class"),
+            (11, "C"),
+            (12, "Other.Class"),
+            (14, "default.Class"),
+            (16, "P.Class"),
+            (19, "P.Outer"),
+        ])
+    );
+    let p = project(&sources);
+    assert_eq!(
+        messages(&p, p.class("T").unwrap(), Lint::AssignmentTypeMismatch)[0],
+        "a `class<T>` can't be assigned to a `int`"
+    );
+}
+
+#[test]
+fn outer_is_of_the_class_its_within() {
+    let source = "class T extends Object within Pawn;\n\
+        function F() { local Pawn P; local Actor A; P = Outer; A = Outer; }\n";
+    let sources = [TYPED_OBJECT, TYPED_ACTOR, TYPED_PAWN, source];
+    assert_eq!(
+        problems_of(Lint::AssignmentTypeMismatch, &sources),
+        found(&[])
+    );
+    // Outside a class that's `within` one, it's an `Object`.
+    let source = "class T extends Object;\nfunction F() { local Pawn P; P = Outer; }\n";
+    let sources = [TYPED_OBJECT, TYPED_ACTOR, TYPED_PAWN, source];
+    assert_eq!(
+        problems_of(Lint::AssignmentTypeMismatch, &sources),
+        found(&[(2, "Outer")])
+    );
+}
+
+#[test]
+fn types_it_cant_know_arent_checked() {
+    // The parent isn't in the project: the locals' types are still known,
+    // but not which operators there are.
+    let source = "class T extends Missing;\n\
+        function F() { local name N; local string S; local byte B; local int I; N = S; B = I + I; B += I; Gone += 1; }\n";
+    let sources = [TYPED_OBJECT, source];
+    assert_eq!(
+        problems_of(Lint::AssignmentTypeMismatch, &sources),
+        found(&[(2, "S")])
+    );
+    assert_eq!(problems_of(Lint::ImplicitNarrowing, &sources), found(&[]));
+    // Nor are arrays, delegates' functions, or classes outside the project.
+    let source = "class T extends Object;\n\
+        var int Static[4];\n\
+        function F() { local array<int> D; local Unknown U; local Object O; D = D; U = O; O = U; }\n";
+    assert_eq!(
+        problems_of(Lint::AssignmentTypeMismatch, &[TYPED_OBJECT, source]),
+        found(&[])
+    );
+}
+
+#[test]
+fn operators_are_the_overload_ucc_picks() {
+    let object = "class Object;\n\
+        struct Vector { var float X, Y, Z; };\n\
+        struct Rotator { var int Pitch, Yaw, Roll; };\n\
+        struct Plane extends Vector { var float W; };\n\
+        struct Box extends Plane { var float V; };\n\
+        struct Loop1 extends Loop2 { var int A; };\n\
+        struct Loop2 extends Loop1 { var int B; };\n\
+        enum EColor { C_Red };\n\
+        const HALF = 0.5;\n\
+        const LABEL = \"x\";\n\
+        native static final preoperator int - ( int A );\n\
+        native static final preoperator float - ( float A );\n\
+        native static final operator(16) int - ( int A, int B );\n\
+        native static final operator(18) int % ( int A, int B );\n\
+        native static final operator(16) float * ( float A, int B );\n\
+        native static final operator(16) float * ( int A, float B );\n\
+        native static final operator(24) bool == ( Object A, Object B );\n\
+        native static final operator(20) Vector + ( Vector A, Vector B );\n\
+        native static final operator(34) byte += ( out byte A, byte B );\n\
+        native static final postoperator int ++ ( out int A );\n\
+        native static final operator(24) bool ~= ( Missing A, Missing B );\n\
+        native static final operator(20) int ** ( int A[2], int B );\n\
+        function Object CreateDataObject( class<Object> C, string Name );\n\
+        function NoResult();\n";
+    let pawn = "class Pawn extends Object;\nvar int Health;\n";
+    let source = "class T extends Pawn;\n\
+        var int Arr[4];\n\
+        function F()\n\
+        {\n\
+        \x20   local int I; local float Fl; local byte Bt; local bool B; local name N; local string S;\n\
+        \x20   local Vector V; local Plane Pl; local Box Bx; local Loop1 L1; local EColor C; local Pawn P;\n\
+        \x20   N = -I;\n\
+        \x20   N = -Fl;\n\
+        \x20   Bt = -Bt;\n\
+        \x20   N = -HALF;\n\
+        \x20   N = LABEL;\n\
+        \x20   V = rot(1, 2, 3);\n\
+        \x20   Arr = 1;\n\
+        \x20   N = P.default.Health;\n\
+        \x20   N = default.Health;\n\
+        \x20   N = I.default.Health;\n\
+        \x20   P = CreateDataObject(class'Pawn', \"a\");\n\
+        \x20   N = class'Pawn'.static.Thing();\n\
+        \x20   N = V + V;\n\
+        \x20   V = Bx;\n\
+        \x20   Pl = L1;\n\
+        \x20   I += 1;\n\
+        \x20   N = P == P;\n\
+        \x20   N = P == 1;\n\
+        \x20   N = Fl % I;\n\
+        \x20   N = P ~= P;\n\
+        \x20   N = I * I;\n\
+        \x20   Bt = C;\n\
+        \x20   N = I ** I;\n\
+        \x20   N = B;\n\
+        \x20   N = I++;\n\
+        \x20   N = (I += 1);\n\
+        \x20   N = V + Pl;\n\
+        }\n\
+        function NoResult() { return 1; }\n";
+    let sources = [object, pawn, source];
+    assert_eq!(
+        problems_of(Lint::AssignmentTypeMismatch, &sources),
+        found(&[
+            (7, "-I"),
+            (8, "-Fl"),
+            (10, "-HALF"),
+            (12, "rot(1, 2, 3)"),
+            (14, "P.default.Health"),
+            (15, "default.Health"),
+            (19, "V + V"),
+            (21, "L1"),
+            (22, "1"),
+            (23, "P == P"),
+            (25, "Fl % I"),
+            (30, "B"),
+            (31, "I++"),
+            (32, "1"),
+            (33, "V + Pl"),
+        ])
+    );
+    assert_eq!(
+        problems_of(Lint::ImplicitNarrowing, &sources),
+        found(&[(9, "-Bt")])
+    );
+    assert_eq!(problems_of(Lint::ReturnTypeMismatch, &sources), found(&[]));
+}

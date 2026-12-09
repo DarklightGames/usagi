@@ -516,12 +516,18 @@ fn member_uses_through_static_default_and_super() {
                 "M".into()
             ),
             (
-                MemberOf::Object(Operand::Call(Box::new(Operand::Name(id("Super"))))),
+                MemberOf::Object(Operand::Call(
+                    Box::new(Operand::Name(id("Super"))),
+                    vec![Operand::Name(id("Actor")), Operand::Name(id("C"))],
+                )),
                 ReferenceKind::Call,
                 "N".into()
             ),
             (
-                MemberOf::Object(Operand::Call(Box::new(Operand::Name(id("Super"))))),
+                MemberOf::Object(Operand::Call(
+                    Box::new(Operand::Name(id("Super"))),
+                    vec![Operand::Index(Box::new(Operand::Name(id("C"))))],
+                )),
                 ReferenceKind::Call,
                 "O".into()
             ),

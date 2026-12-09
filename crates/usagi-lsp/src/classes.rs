@@ -519,7 +519,8 @@ impl Session<'_> {
         scope: usagi_core::symbols::ScopeId,
         operand: &Operand,
     ) -> Option<Typed> {
-        if let Operand::Member(inner, _) | Operand::Index(inner) | Operand::Call(inner) = operand {
+        if let Operand::Member(inner, _) | Operand::Index(inner) | Operand::Call(inner, _) = operand
+        {
             if let Some(inner) = self.typed(scope, inner) {
                 self.load_type(&inner);
             }

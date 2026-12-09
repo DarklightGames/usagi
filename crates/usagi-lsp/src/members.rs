@@ -225,7 +225,7 @@ fn chain(text: &str, tokens: &[&Token]) -> Option<Chain> {
             let name = Identifier::new(&text[callee.span.clone()]);
             match dotted(text, before) {
                 Some(base) => then(base, Link::Call(name)),
-                None => head(Operand::Call(Box::new(Operand::Name(name)))),
+                None => head(Operand::Call(Box::new(Operand::Name(name)), Vec::new())),
             }
         }
         TokenKind::ObjectPath => {
@@ -990,7 +990,7 @@ mod tests {
             object(name("A"), vec![Link::Call(Identifier::new("F"))])
         );
         // A call or a cast.
-        let call = Operand::Call(Box::new(name("Pawn")));
+        let call = Operand::Call(Box::new(name("Pawn")), Vec::new());
         assert_eq!(of("Pawn(Other).|"), object(call, vec![]));
         assert_eq!(
             of("class'Engine.Pawn'.|"),

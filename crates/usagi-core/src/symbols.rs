@@ -298,17 +298,56 @@ pub enum Operand {
     Member(Box<Operand>, Identifier),
     /// `operand[...]`.
     Index(Box<Operand>),
-    /// A call of the function `operand` names, or a cast to the type it names.
-    Call(Box<Operand>),
+    /// A call of the function `operand` names, or a cast to the type it
+    /// names, with its arguments ([`Operand::Unknown`] for one left out).
+    Call(Box<Operand>, Vec<Operand>),
     /// A value whose type the expression says: a cast to a type that isn't
     /// a name, such as `byte(X)`, or a class literal, `class'Foo'`, which is
     /// a `class<Foo>`.
     Cast(TypeRef),
+    /// A literal (but `class'...'`, which is a [`Operand::Cast`]).
+    Literal(LiteralValue),
+    /// An operator applied to one operand: `-X`, `!B`, `X++`.
+    Unary {
+        operator: String,
+        operand: Box<Operand>,
+        /// It comes after the operand (`X++`).
+        post: bool,
+    },
+    /// An operator between two operands: `A + B`.
+    Binary(Box<Operand>, String, Box<Operand>),
+    /// `default.X`, or `Obj.default.X` (`None` for the class's own).
+    Default(Option<Box<Operand>>, Identifier),
     /// Anything else, which has no type here.
     Unknown,
 }
 
+/// A literal's value, as far as its type needs it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LiteralValue {
+    Int(i32),
+    Float(f32),
+    Bool,
+    String,
+    Name,
+    None,
+    Vector,
+    Rotator,
+    /// `Texture'Pkg.Name'`: an object of the class named.
+    Object(Identifier),
+}
+
 impl Operand {
+    fn arguments(arguments: &AstNode<ExpressionList>) -> Vec<Operand> {
+        (arguments.expressions.iter())
+            .map(|argument| {
+                argument
+                    .as_ref()
+                    .map_or(Operand::Unknown, |a| Operand::of(&a.data))
+            })
+            .collect()
+    }
+
     pub(crate) fn of(expression: &Expression) -> Operand {
         match expression {
             Expression::Identifier(name) if name.eq_ignore_ascii_case("self") => Operand::This,
@@ -320,18 +359,53 @@ impl Operand {
             Expression::ArrayAccess { operand, .. } => {
                 Operand::Index(Box::new(Operand::of(&operand.data)))
             }
-            Expression::Call { operand, .. } => Operand::Call(Box::new(Operand::of(&operand.data))),
-            Expression::GlobalCall { name, .. } => {
-                Operand::Call(Box::new(Operand::Name(name.data.clone())))
-            }
+            Expression::Call { operand, arguments } => Operand::Call(
+                Box::new(Operand::of(&operand.data)),
+                Operand::arguments(arguments),
+            ),
+            Expression::GlobalCall { name, arguments } => Operand::Call(
+                Box::new(Operand::Name(name.data.clone())),
+                Operand::arguments(arguments),
+            ),
             Expression::Cast { type_, .. } => Operand::Cast(type_.into()),
             Expression::Literal(literal) => match &literal.data {
                 Literal::Object { type_, reference } if type_.eq_ignore_ascii_case("class") => {
                     let name = reference.trim_matches(['\'', '"']);
                     Operand::Cast(TypeRef::Class(Identifier::new(name)))
                 }
-                _ => Operand::Unknown,
+                Literal::Object { type_, .. } => {
+                    Operand::Literal(LiteralValue::Object(type_.data.clone()))
+                }
+                Literal::None => Operand::Literal(LiteralValue::None),
+                Literal::Numeric(n) => Operand::Literal(match n.data {
+                    NumericLiteral::Integer(i) => LiteralValue::Int(i),
+                    NumericLiteral::Float(f) => LiteralValue::Float(f),
+                }),
+                Literal::Boolean(_) => Operand::Literal(LiteralValue::Bool),
+                Literal::String(_) => Operand::Literal(LiteralValue::String),
+                Literal::Name(_) => Operand::Literal(LiteralValue::Name),
+                Literal::Vector(_) => Operand::Literal(LiteralValue::Vector),
+                Literal::Rotator(_) => Operand::Literal(LiteralValue::Rotator),
             },
+            Expression::MonadicPreExpression { operand, verb }
+            | Expression::MonadicPostExpression { operand, verb } => Operand::Unary {
+                operator: verb.to_string(),
+                operand: Box::new(Operand::of(&operand.data)),
+                post: matches!(expression, Expression::MonadicPostExpression { .. }),
+            },
+            Expression::DyadicExpression { lhs, verb, rhs } if *verb != DyadicVerb::Assign => {
+                Operand::Binary(
+                    Box::new(Operand::of(&lhs.data)),
+                    verb.to_string(),
+                    Box::new(Operand::of(&rhs.data)),
+                )
+            }
+            Expression::DefaultAccess { operand, target } => Operand::Default(
+                (operand.as_ref())
+                    .filter(|o| !is_self(o))
+                    .map(|o| Box::new(Operand::of(&o.data))),
+                target.data.clone(),
+            ),
             _ => Operand::Unknown,
         }
     }
@@ -364,6 +438,33 @@ pub struct Call {
     /// Each argument's span and, if it's a bare name, the name; `None` for
     /// one left out (`F(A,,C)`).
     pub arguments: Vec<Option<(AstSpan, Option<Identifier>)>>,
+    /// Each argument's value, for its type ([`Operand::Unknown`] for one
+    /// left out).
+    pub values: Vec<Operand>,
+}
+
+/// Where a value is put that has a type it must fit: an assignment's
+/// right-hand side, or what a function returns.
+#[derive(Debug, Clone)]
+pub struct TypedValue {
+    /// The value's span.
+    pub span: AstSpan,
+    /// The scope it's in, to look names up in.
+    pub scope: ScopeId,
+    pub value: Operand,
+    pub target: Target,
+}
+
+/// What a [`TypedValue`] is put in.
+#[derive(Debug, Clone)]
+pub enum Target {
+    /// `Target = value`.
+    Assignment(Operand),
+    /// `return value;` in this function.
+    Return(SymbolId),
+    /// `Target op= value`: `+=`, `-=`, `*=`, `/=`, `$=` or `@=`, an operator
+    /// whose first operand is `out`.
+    Compound { target: Operand, operator: String },
 }
 
 /// A `default.X` (or `Obj.default.X`, or an element or member of it) given as an
@@ -425,6 +526,7 @@ pub struct SymbolTable {
     switches: Vec<SwitchRecord>,
     default_arguments: Vec<DefaultArgument>,
     calls: Vec<Call>,
+    typed_values: Vec<TypedValue>,
     unassigned_reads: Vec<UnassignedRead>,
     flow_problems: Vec<FlowProblem>,
     default_value_names: Vec<Identifier>,
@@ -619,6 +721,7 @@ impl SymbolTable {
             switches: Vec::new(),
             default_arguments: Vec::new(),
             calls: Vec::new(),
+            typed_values: Vec::new(),
             unassigned_reads: Vec::new(),
             flow_problems: Vec::new(),
             default_value_names: Vec::new(),
@@ -688,6 +791,17 @@ impl SymbolTable {
 
     /// The nearest scope, starting at `scope`, that is a state's or the
     /// class's: where `Self.X` is looked up.
+    /// The function whose scope `scope` is, or is in, if any.
+    pub fn function_of(&self, mut scope: ScopeId) -> Option<SymbolId> {
+        loop {
+            let s = self.scope(scope);
+            match s.kind {
+                ScopeKind::Function(function) => return Some(function),
+                _ => scope = s.parent?,
+            }
+        }
+    }
+
     pub fn object_scope(&self, mut scope: ScopeId) -> ScopeId {
         loop {
             let s = self.scope(scope);
@@ -765,6 +879,12 @@ impl SymbolTable {
     /// in the file.
     pub fn calls(&self) -> &[Call] {
         &self.calls
+    }
+
+    /// The assignments (`=`) and the `return`s of a value in function
+    /// bodies, in the order they're in the file.
+    pub fn typed_values(&self) -> &[TypedValue] {
+        &self.typed_values
     }
 
     pub fn default_arguments(&self) -> &[DefaultArgument] {
@@ -1867,6 +1987,14 @@ impl Resolver<'_> {
             CodeStatement::Expression(e) => self.discarded(e),
             CodeStatement::Return(e) => {
                 if let Some(e) = e {
+                    if let Some(function) = self.table.function_of(self.scope) {
+                        self.table.typed_values.push(TypedValue {
+                            span: e.span,
+                            scope: self.scope,
+                            value: Operand::of(&e.data),
+                            target: Target::Return(function),
+                        });
+                    }
                     self.expression(e)
                 }
             }
@@ -2142,11 +2270,13 @@ impl Resolver<'_> {
                     Some((argument.span, name))
                 })
                 .collect();
+            let values = Operand::arguments(arguments);
             self.table.calls.push(Call {
                 span: call,
                 scope: self.scope,
                 callee: callee.clone(),
                 arguments: spans,
+                values,
             });
         }
         for (index, argument) in arguments.expressions.iter().enumerate() {
@@ -2214,6 +2344,22 @@ impl Resolver<'_> {
             Expression::MonadicPreExpression { operand, .. }
             | Expression::MonadicPostExpression { operand, .. } => self.expression(operand),
             Expression::DyadicExpression { lhs, verb, rhs } => {
+                if verb.is_assignment() {
+                    let target = Operand::of(&lhs.data);
+                    self.table.typed_values.push(TypedValue {
+                        span: rhs.span,
+                        scope: self.scope,
+                        value: Operand::of(&rhs.data),
+                        target: if *verb == DyadicVerb::Assign {
+                            Target::Assignment(target)
+                        } else {
+                            Target::Compound {
+                                target,
+                                operator: verb.to_string(),
+                            }
+                        },
+                    });
+                }
                 // Compound assignments (`X += 1`) read `X`, but only to
                 // update it, so they count as writes.
                 if !(verb.is_assignment() && self.write_target(lhs)) {

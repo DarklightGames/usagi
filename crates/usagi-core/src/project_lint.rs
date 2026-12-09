@@ -177,6 +177,14 @@ fn checks(
     if any(&[Lint::MissingArgument, Lint::TooManyArguments]) {
         call_arguments(context, class, &mut errors);
     }
+    if any(&[
+        Lint::AssignmentTypeMismatch,
+        Lint::ReturnTypeMismatch,
+        Lint::ArgumentTypeMismatch,
+        Lint::ImplicitNarrowing,
+    ]) {
+        type_mismatches(context, class, &mut errors);
+    }
     if any(&[Lint::DefaultAsOutArgument]) {
         default_out_arguments(project, class, &mut errors);
     }
@@ -881,28 +889,9 @@ fn call_arguments(context: &Context, class: ClassId, errors: &mut Vec<ProgramErr
     let project = context.project;
     let table = project.table(class);
     for call in table.calls() {
-        if let (Operand::Name(name), [_]) = (&call.callee, call.arguments.as_slice())
-            && (project.class_from(class, name).is_some()
-                || project.resolve_type(class, name).found().is_some()
-                || context.compiled.is_some_and(|compiled| compiled(name)))
-        {
-            continue;
-        }
-        let Some(function) = called_function(project, class, call.scope, &call.callee) else {
+        let Some(function) = checked_call(context, class, call) else {
             continue;
         };
-        let is_operator = matches!(
-            &project.symbol(function).kind,
-            SymbolKind::Function { types, .. } if types.iter().any(|t| matches!(
-                t,
-                FunctionTypeType::Operator
-                    | FunctionTypeType::PreOperator
-                    | FunctionTypeType::PostOperator
-            ))
-        );
-        if is_operator {
-            continue;
-        }
         let parameters = parameters(project, function);
         let name = project.symbol(function).name.as_str();
         let missing: Vec<&str> = (parameters.iter().enumerate())
@@ -945,6 +934,241 @@ fn call_arguments(context: &Context, class: ClassId, errors: &mut Vec<ProgramErr
                 fix: None,
             });
         }
+    }
+}
+
+/// The function `call` calls, unless it's an operator, or may be a cast
+/// (see [`call_arguments`]).
+fn checked_call(
+    context: &Context,
+    class: ClassId,
+    call: &crate::symbols::Call,
+) -> Option<Declaration> {
+    let project = context.project;
+    if let (Operand::Name(name), [_]) = (&call.callee, call.arguments.as_slice())
+        && (project.class_from(class, name).is_some()
+            || project.resolve_type(class, name).found().is_some()
+            || context.compiled.is_some_and(|compiled| compiled(name)))
+    {
+        return None;
+    }
+    let function = called_function(project, class, call.scope, &call.callee)?;
+    let is_operator = matches!(
+        &project.symbol(function).kind,
+        SymbolKind::Function { types, .. } if types.iter().any(|t| matches!(
+            t,
+            FunctionTypeType::Operator
+                | FunctionTypeType::PreOperator
+                | FunctionTypeType::PostOperator
+        ))
+    );
+    (!is_operator).then_some(function)
+}
+
+/// C025, C026, C027 and S024: values put where their type doesn't fit
+/// (UCC fails with "Type mismatch"), or converted to a narrower type
+/// without a cast. See [`crate::type_check`]: only types it knows for sure
+/// are checked.
+fn type_mismatches(context: &Context, class: ClassId, errors: &mut Vec<ProgramError>) {
+    use crate::symbols::Target;
+    use crate::type_check::{self as tc, Wants};
+    let project = context.project;
+    let table = project.table(class);
+    let mut report = |lint: Lint, message: String, span: crate::ast::AstSpan| {
+        errors.push(ProgramError {
+            message,
+            span,
+            severity: lint.severity(),
+            lint: Some(lint),
+            fix: None,
+        });
+    };
+    for typed in table.typed_values() {
+        let (place, function) = match &typed.target {
+            Target::Assignment(target) => match tc::value_of(project, class, typed.scope, target) {
+                Some(place) => (place.ty, None),
+                None => continue,
+            },
+            &Target::Return(symbol) => {
+                let function = Declaration { class, symbol };
+                match tc::return_type(project, function) {
+                    Some(place) => (place, Some(function)),
+                    None => continue,
+                }
+            }
+            Target::Compound { target, operator } => {
+                compound_assignment(project, class, typed, target, operator, &mut report);
+                continue;
+            }
+        };
+        let Some(value) = tc::value_of(project, class, typed.scope, &typed.value) else {
+            continue;
+        };
+        let (lint, message) = match judge(project, &place, Wants::default(), &value) {
+            None => continue,
+            Some(Judgement::Narrowing(message)) => (Lint::ImplicitNarrowing, message),
+            Some(Judgement::Mismatch { from, to }) => match function {
+                None => (
+                    Lint::AssignmentTypeMismatch,
+                    format!("a `{from}` can't be assigned to a `{to}`"),
+                ),
+                Some(function) => (
+                    Lint::ReturnTypeMismatch,
+                    format!(
+                        "`{}` returns a `{to}`, not a `{from}`",
+                        project.symbol(function).name.as_str()
+                    ),
+                ),
+            },
+        };
+        report(lint, message, typed.span);
+    }
+    for call in table.calls() {
+        let Some(function) = checked_call(context, class, call) else {
+            continue;
+        };
+        let iterator = matches!(
+            &project.symbol(function).kind,
+            SymbolKind::Function { modifiers, .. }
+                if modifiers.contains(&crate::ast::FunctionModifierType::Iterator)
+        );
+        let name = project.symbol(function).name.as_str();
+        let parameters = tc::parameters(project, function);
+        for (index, (parameter, operand)) in parameters.iter().zip(&call.values).enumerate() {
+            let Some((span, _)) = call.arguments[index] else {
+                continue;
+            };
+            let mut place = parameter.ty.clone();
+            // An iterator's second parameter is of the class its first
+            // argument names, if that's a constant (`CompileFunctionExpr`).
+            if iterator
+                && index == 1
+                && let Operand::Cast(TypeRef::Class(c)) = &call.values[0]
+            {
+                place = project.class_from(class, c).map(tc::Ty::Object);
+            }
+            let Some(place) = place else { continue };
+            let Some(value) = tc::value_of(project, class, call.scope, operand) else {
+                continue;
+            };
+            let wants = parameter.wants;
+            let parameter = parameter.name;
+            // An `out` argument must be a variable ("Expecting a variable,
+            // not a constant", `CompileExpr`).
+            let variable = matches!(
+                operand,
+                Operand::Name(_) | Operand::Member(..) | Operand::Index(_) | Operand::Default(..)
+            ) && value.constant.is_none();
+            if wants.out && !variable {
+                report(
+                    Lint::ArgumentTypeMismatch,
+                    format!(
+                        "argument `{parameter}` of `{name}` is `out`, so must be a variable, not a value"
+                    ),
+                    span,
+                );
+                continue;
+            }
+            match judge(project, &place, wants, &value) {
+                None => {}
+                Some(Judgement::Narrowing(message)) => {
+                    report(Lint::ImplicitNarrowing, message, span)
+                }
+                Some(Judgement::Mismatch { from, to }) => report(
+                    Lint::ArgumentTypeMismatch,
+                    if wants.out {
+                        format!(
+                            "argument `{parameter}` of `{name}` is `out`, so must be a variable of type `{to}`, not a `{from}`"
+                        )
+                    } else {
+                        format!("argument `{parameter}` of `{name}` is a `{to}`, not a `{from}`")
+                    },
+                    span,
+                ),
+            }
+        }
+    }
+}
+
+/// A compound assignment (`Target += value`): the value as the overload of
+/// the operator UCC picks takes it, which may narrow it (`B += I` is `byte
+/// += byte`), or C025 if no overload takes the two (UCC fails with "Type
+/// mismatch").
+fn compound_assignment(
+    project: &Project,
+    class: ClassId,
+    typed: &crate::symbols::TypedValue,
+    target: &Operand,
+    operator: &str,
+    report: &mut dyn FnMut(Lint, String, crate::ast::AstSpan),
+) {
+    use crate::type_check::{self as tc, Overload};
+    let (Some(target), Some(value)) = (
+        tc::value_of(project, class, typed.scope, target),
+        tc::value_of(project, class, typed.scope, &typed.value),
+    ) else {
+        return;
+    };
+    let operands = [target, value];
+    match tc::pick_operator(
+        project,
+        class,
+        FunctionTypeType::Operator,
+        operator,
+        &operands,
+    ) {
+        Overload::Unknown => {}
+        Overload::NoneFits => {
+            let [target, value] = operands.map(|v| v.ty.display(project).to_string());
+            report(
+                Lint::AssignmentTypeMismatch,
+                format!("no `{operator}` takes a `{target}` and a `{value}`"),
+                typed.span,
+            );
+        }
+        Overload::Picked(function) => {
+            let parameters = tc::parameters(project, function);
+            let parameter = &parameters[1];
+            let place = parameter
+                .ty
+                .as_ref()
+                .expect("a picked overload's types are known");
+            if let Some(Judgement::Narrowing(message)) =
+                judge(project, place, parameter.wants, &operands[1])
+            {
+                report(Lint::ImplicitNarrowing, message, typed.span);
+            }
+        }
+    }
+}
+
+/// What's wrong with putting a value in a place.
+enum Judgement {
+    /// The value is converted to a narrower type without a cast.
+    Narrowing(String),
+    /// It doesn't fit: the types, as source writes them.
+    Mismatch { from: String, to: String },
+}
+
+fn judge(
+    project: &Project,
+    place: &crate::type_check::Ty,
+    wants: crate::type_check::Wants,
+    value: &crate::type_check::Value,
+) -> Option<Judgement> {
+    use crate::type_check::{self as tc, Fit};
+    let from = value.ty.display(project).to_string();
+    let to = place.display(project).to_string();
+    match tc::fit(project, place, &value.ty, wants) {
+        Fit::Matches | Fit::Converted { truncates: false } => None,
+        Fit::Converted { truncates: true } => {
+            (value.constant.is_none_or(|c| !tc::constant_fits(project, place, c))).then(|| {
+                Judgement::Narrowing(format!(
+                    "`{from}` converted to `{to}` without a cast, which may lose part of it: write `{to}(...)` if it's meant"
+                ))
+            })
+        }
+        Fit::Mismatch => Some(Judgement::Mismatch { from, to }),
     }
 }
 

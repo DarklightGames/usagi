@@ -30,6 +30,7 @@ Paths below are relative to `crates/usagi-core`.
 | `src/symbols.rs` | The per-file symbol table: declarations, scopes and resolved references. |
 | `src/visitor.rs` | The lint checks. |
 | `src/lint.rs` | The lint registry (codes, names, categories, severities) and `LintSelection`. |
+| `src/type_check.rs` | Types for the type-checking lints (C025 to C027, S024): a value's type from the symbol table's `Operand`s (literals, operators as the overload UCC picks, `Spawn`, `Outer`), and whether it fits a place (`fit`), as UCC's `MatchesType` and `ConversionCost`. Only types known for sure. |
 | `src/operators.rs` | `Precedences`: how loosely each binary operator binds, from the operators a class can use (`usagi_runtime::OperatorTable`) or the stock `Object` table; the parser groups expressions by it (`parse_program_with_precedences`). |
 | `src/defaults.rs` | Classes' defaults from source: `SourceClasses`, the project as a `usagi_runtime::ClassSource`, with a `ClassLibrary` for the classes it extends but doesn't have. |
 | `src/project_refs.rs` | The index of uses a rename needs (`uses`, `Subject`, `Uses`): every use in the project of a declaration or a class, and what can't be told apart. See [`docs/RENAME.md`](docs/RENAME.md). |
@@ -233,6 +234,7 @@ and on nothing else of ours; `usagi-core` depends on it.
 | `src/value.rs` | Values (`Value`, `Values`), compared as the engine compares them. |
 | `src/defaults.rs` | `ClassSource`, `ClassLibrary` and `Defaults`. |
 | `src/compiled.rs` | `CompiledClasses`: a set of packages as a `ClassSource`, with classes' layouts from their declarations and their own defaults from their tagged properties, and those of classes declared in C++ (`native_layout`, `native_defaults`). |
+| `src/conversion.rs` | `conversion`: UCC's table of conversions between base types (`GConversions`), which ones it makes without a cast, and which truncate. The compiler and the type-checking lints share it. |
 | `src/operators.rs` | `OperatorTable`: the operators a class can use, read from compiled classes' functions in UCC's lookup order (`CompiledClasses::operators`), and the precedence UCC gives each symbol. |
 | `src/class.rs` | `ClassInfo` (a class's flags, config name, hidden categories, ...) and `ClassIndex` (every class in some packages, and its subclasses). |
 | `src/text.rs`, `src/import.rs` | Values as text and from text. |

@@ -52,7 +52,7 @@ pub fn type_of(
             member(project, &base, Namespace::Value, name)
         }
         Operand::Index(base) => element(type_of(project, class, scope, base)?),
-        Operand::Call(callee) => match callee.as_ref() {
+        Operand::Call(callee, _) => match callee.as_ref() {
             Operand::Name(name) => {
                 let function = project.lookup(class, Namespace::Function, name);
                 match function {
@@ -72,7 +72,11 @@ pub fn type_of(
             static_array: false,
             class,
         }),
-        Operand::Unknown => None,
+        Operand::Literal(_)
+        | Operand::Unary { .. }
+        | Operand::Binary(..)
+        | Operand::Default(..)
+        | Operand::Unknown => None,
     }
 }
 
@@ -100,7 +104,7 @@ fn declared(project: &Project, lookup: Lookup) -> Option<Typed> {
     typed(&project.symbol(declaration).kind, declaration.class)
 }
 
-fn typed(kind: &SymbolKind, class: ClassId) -> Option<Typed> {
+pub(crate) fn typed(kind: &SymbolKind, class: ClassId) -> Option<Typed> {
     let (type_, static_array) = match kind {
         SymbolKind::Function { return_type, .. } => (return_type.clone()?, false),
         _ => (kind.type_()?.clone(), kind.array_size().is_some()),

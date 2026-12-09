@@ -165,6 +165,9 @@ applied only with `--unsafe-fixes` as well, and an editor may offer them.
 | C022 | `undeclared-name` | Error |  | A name read or assigned in code (`A = B;`) that nothing declares: not a local, argument, variable, `const` or enum value of the class or any class it extends, or of the class it's `within` (its own or a parent's) and its parents. UCC fails on it with `Bad or missing expression`. Needs the project, but is selected by default. Only reported when every parent of the class, and the `within` class, is in the project. Not reported: classes' names, enums and their values declared by any class (UCC finds them through the type expected, and enums in any package), a `const` any function of the class's chain declares, and the compiler's own words (`Self`, `Super`, `Default`, `ArrayCount`, `vect`, the built-in types, ...), and classes the game's compiled packages declare. Calls are checked only when the game's packages can be read, since one may be a cast to a class only they declare (`Viewport(Player)`); a delegate called is a declared name. |
 | C023 | `missing-argument` | Error |  | A call of a function it can find that leaves out an argument the function requires, a parameter that isn't `optional`: UCC fails with `missing or bad parameter`. Each comma-separated slot is an argument, so `F(,B)` leaves out the first, and a trailing `F(A,)` the second. Needs the project, but is selected by default. Not reported: a function that can't be found (it may be inherited from a class outside the project, or the call a cast), and an operator. |
 | C024 | `too-many-arguments` | Error |  | A call of a function it can find with more arguments than the function has parameters (empty ones count, `F(A,,)`): UCC fails with `Bad ',' or missing ')'`. Reported at the first extra argument. Needs the project, but is selected by default, and exempts what C023 does. |
+| C025 | `assignment-type-mismatch` | Error |  | An assignment (`=`) of a value whose type doesn't fit the variable's: UCC fails with `Type mismatch in '='`. A value fits if it's of the same type, of a subclass (or `None`) for an object or a `class<...>`, of a struct that extends the one wanted, or converts without a cast: byte, int and float to each other (see S024 for the ones that lose part of the value), and nothing else; an enum takes only its own values. Types are worked out as UCC does them (see [Types](#types)), and only what's known for sure is checked. A compound assignment (`+=`, `-=`, `*=`, `/=`, `$=`, `@=`) is reported when no overload of the operator takes the two types: UCC fails with `Type mismatch` or `Left type is incompatible`. Needs the project, but is selected by default. |
+| C026 | `return-type-mismatch` | Error |  | A `return` of a value whose type doesn't fit what the function returns, by C025's rules: UCC fails with `Type mismatch in 'Return'`. Needs the project, but is selected by default. |
+| C027 | `argument-type-mismatch` | Error |  | An argument whose type doesn't fit its parameter's, by C025's rules: UCC fails with `Call to 'F': type mismatch in parameter N`. A `coerce` parameter takes any type that converts at all, with or without a cast (so `$`, `@` and `Log` take numbers, objects, names, vectors and so on). An `out` parameter takes only a variable (not a literal, a const or an expression), of exactly its type (a struct may extend it). An iterator's second argument is of the class its first argument names, if that's a class literal (`foreach AllActors(class'Pawn', P)`). Exempts what C023 does: calls that may be casts, and operators. Needs the project, but is selected by default. |
 
 ### Suspicious
 
@@ -193,6 +196,7 @@ applied only with `--unsafe-fixes` as well, and an editor may offer them.
 | S021 | `loop-runs-once` | Warning |  | A `for`, `while` or `do` loop whose body can never go round again, because every path through it returns or breaks: often a `return` that belongs after the loop. `foreach` isn't reported, as taking the first actor it finds is an idiom. |
 | S022 | `unchecked-spawn` | Warning |  | A variable assigned the result of `Spawn` or `DynamicLoadObject` (or a cast of one), then used (`A.X`, `A.F()`) on a path with no `None` check: they return `None` when they fail. An assignment, or a call it's given to, forgets it; a class variable is also forgotten at any call. Reported once per result. Opt-in, as most spawned actors don't collide and practically never fail, but needs no project. |
 | S023 | `default-as-out-argument` | Warning |  | A `default.X` (or `Obj.default.X`, or an element or member of it, such as `default.Slots[1]` or `default.Obj.X`) passed as an argument that the called function declares `out`: if the function assigns it, that changes the class's default rather than an object's value, which is rarely meant. A function that can't be found, or an argument that isn't `out`, isn't reported. Needs the project, and is opt-in. |
+| S024 | `implicit-narrowing` | Warning |  | A value converted without a cast to a type that may not hold it, as UCC does silently: `int` to `byte`, and `float` to `int` or `byte` (`TRUNCATE` in `GetConversion`). An explicit cast (`byte(I)`) states that it's meant, and isn't reported, nor is a constant that fits (UCC types every integer literal as `int`, so `B = 5` is a conversion: a whole number in the type's range isn't reported). Checks assignments, `return`s and arguments, by C025's rules. Arithmetic counts: `B = B + 1` adds two `int`s, as there's no `byte + int`. A compound assignment narrows its right-hand side to the overload UCC picks: `B += I` is `byte += byte`, so `I` is narrowed, but `B += 1` isn't reported, nor is `B++`. Needs the project, and is opt-in. |
 
 ### Performance
 
@@ -251,6 +255,37 @@ There are no formatting lints: `usagi format` formats code (see
 [FORMATTING.md](FORMATTING.md)). The formatting lints that came before it,
 F001 `boolean-literal-case`, F002 `object-literal-keyword-case` and F003
 `unsorted-modifiers`, were removed, and their codes aren't reused.
+
+## Types
+
+C025, C026, C027 and S024 work out the types of values as UCC does
+(`crates/usagi-core/src/type_check.rs`, after `FPropertyBase::MatchesType` in
+`Editor/Src/UnScrCom.h` and `GetConversion`, `ConversionCost` and
+`CompileExpr` in `Editor/Src/UnScrCom.cpp`). The table of conversions
+(`GConversions`) is `usagi_runtime::conversion`, which the compiler uses too.
+
+- **Literals.** A whole number is an `int` (even one that fits a byte), a
+  number with a point a `float`, `vect(...)` a `Vector`, `rot(...)` a
+  `Rotator`, `class'C'` a `class<C>` and `None` fits any object or class. An
+  object literal (`Material'Pkg.Name'`) isn't checked: its type is the class
+  of the object UCC loads, which may be a subclass of the one written.
+- **Names, members, elements and calls** have their declared types, looked up
+  through the project. A `const` has its value's type. `default.X` and
+  `Obj.default.X` have `X`'s. A bare `class` type is `class<Object>`. As UCC
+  compiles a member in its object's class, `Class` is a `class<C>` of the class
+  `C` of the object it's read through (`Class` and `self.Class`: the class
+  compiled; `P.Class`: `P`'s class; `default.Class`: the class itself), and
+  `Outer` is of the class that `C` is `within`. A call of `Spawn` is of the class its first
+  argument holds (`CreateDataObject` and `LoadDataObject`, their second).
+- **Operators** are the overload UCC picks: of those with the right number of
+  operands, declared in the class or a class it extends, the one whose worst
+  conversion costs least. `==` and `!=` compare two structs of the same type
+  without one.
+- **Not checked:** anything whose type isn't known for sure. That covers names
+  that can't be found, classes outside the project, operators in a class
+  whose chain of parents isn't all in the project, an operator with two
+  overloads that are as good, arrays (static and dynamic), delegates, and
+  other classes the engine declares in C++ alone.
 
 ## Problems that aren't lints
 

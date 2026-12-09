@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use usagi_pkg::{NativeStruct, Scope, StructRef};
+use usagi_runtime::BaseType;
 
 use crate::env::Env;
 use crate::{Result, bail};
@@ -95,25 +96,20 @@ impl Ty {
         }
     }
 
-    /// The index of the type in `GConversions`.
-    fn column(&self, env: &Env) -> usize {
+    /// The type's base kind, as `GConversions` indexes it.
+    fn base(&self, env: &Env) -> BaseType {
         match self.kind {
-            Kind::None => 0,
-            Kind::Byte => 1,
-            Kind::Int => 2,
-            Kind::Bool => 3,
-            Kind::Float => 4,
-            Kind::Object => 5,
-            Kind::Name => 6,
-            Kind::Delegate => 7,
-            Kind::Struct => match self.struct_name(env).to_ascii_lowercase().as_str() {
-                "range" => 9,
-                "vector" => 11,
-                "rotator" => 12,
-                _ => 10,
-            },
-            Kind::Str => 13,
-            Kind::Pointer => 14,
+            Kind::None => BaseType::None,
+            Kind::Byte => BaseType::Byte,
+            Kind::Int => BaseType::Int,
+            Kind::Bool => BaseType::Bool,
+            Kind::Float => BaseType::Float,
+            Kind::Object => BaseType::Object,
+            Kind::Name => BaseType::Name,
+            Kind::Delegate => BaseType::Delegate,
+            Kind::Struct => BaseType::of_struct(&self.struct_name(env)),
+            Kind::Str => BaseType::String,
+            Kind::Pointer => BaseType::Pointer,
         }
     }
 
@@ -127,77 +123,11 @@ impl Ty {
     /// The conversion from `src` to `self` (`GetConversion`): a cast token,
     /// with `AUTOCONVERT` and `TRUNCATE` set where they apply, or `MAX`.
     pub fn conversion(&self, src: &Ty, env: &Env) -> u32 {
-        const BYTE_TO_INT: u32 = 0x3A;
-        const BYTE_TO_BOOL: u32 = 0x3B;
-        const BYTE_TO_FLOAT: u32 = 0x3C;
-        const INT_TO_BYTE: u32 = 0x3D;
-        const INT_TO_BOOL: u32 = 0x3E;
-        const INT_TO_FLOAT: u32 = 0x3F;
-        const BOOL_TO_BYTE: u32 = 0x40;
-        const BOOL_TO_INT: u32 = 0x41;
-        const BOOL_TO_FLOAT: u32 = 0x42;
-        const FLOAT_TO_BYTE: u32 = 0x43;
-        const FLOAT_TO_INT: u32 = 0x44;
-        const FLOAT_TO_BOOL: u32 = 0x45;
-        const OBJECT_TO_BOOL: u32 = 0x47;
-        const NAME_TO_BOOL: u32 = 0x48;
-        const STRING_TO_BYTE: u32 = 0x49;
-        const STRING_TO_INT: u32 = 0x4A;
-        const STRING_TO_BOOL: u32 = 0x4B;
-        const STRING_TO_FLOAT: u32 = 0x4C;
-        const STRING_TO_VECTOR: u32 = 0x4D;
-        const STRING_TO_ROTATOR: u32 = 0x4E;
-        const VECTOR_TO_BOOL: u32 = 0x4F;
-        const VECTOR_TO_ROTATOR: u32 = 0x50;
-        const ROTATOR_TO_BOOL: u32 = 0x51;
-        const BYTE_TO_STRING: u32 = 0x52;
-        const INT_TO_STRING: u32 = 0x53;
-        const BOOL_TO_STRING: u32 = 0x54;
-        const FLOAT_TO_STRING: u32 = 0x55;
-        const OBJECT_TO_STRING: u32 = 0x56;
-        const NAME_TO_STRING: u32 = 0x57;
-        const VECTOR_TO_STRING: u32 = 0x58;
-        const ROTATOR_TO_STRING: u32 = 0x59;
-        const ROTATOR_TO_VECTOR: u32 = 0x39;
-        const AC: u32 = AUTOCONVERT;
-        const TAC: u32 = TRUNCATE | AUTOCONVERT;
-        // Indices: 1 byte, 2 int, 3 bool, 4 float, 5 object, 6 name,
-        // 11 vector, 12 rotator, 13 string.
-        match (self.column(env), src.column(env)) {
-            (1, 2) => INT_TO_BYTE | TAC,
-            (1, 3) => BOOL_TO_BYTE,
-            (1, 4) => FLOAT_TO_BYTE | TAC,
-            (1, 13) => STRING_TO_BYTE,
-            (2, 1) => BYTE_TO_INT | AC,
-            (2, 3) => BOOL_TO_INT,
-            (2, 4) => FLOAT_TO_INT | TAC,
-            (2, 13) => STRING_TO_INT,
-            (3, 1) => BYTE_TO_BOOL,
-            (3, 2) => INT_TO_BOOL,
-            (3, 4) => FLOAT_TO_BOOL,
-            (3, 5) => OBJECT_TO_BOOL,
-            (3, 6) => NAME_TO_BOOL,
-            (3, 11) => VECTOR_TO_BOOL,
-            (3, 12) => ROTATOR_TO_BOOL,
-            (3, 13) => STRING_TO_BOOL,
-            (4, 1) => BYTE_TO_FLOAT | AC,
-            (4, 2) => INT_TO_FLOAT | AC,
-            (4, 3) => BOOL_TO_FLOAT,
-            (4, 13) => STRING_TO_FLOAT,
-            (11, 12) => ROTATOR_TO_VECTOR,
-            (11, 13) => STRING_TO_VECTOR,
-            (12, 11) => VECTOR_TO_ROTATOR,
-            (12, 13) => STRING_TO_ROTATOR,
-            (13, 1) => BYTE_TO_STRING,
-            (13, 2) => INT_TO_STRING,
-            (13, 3) => BOOL_TO_STRING,
-            (13, 4) => FLOAT_TO_STRING,
-            (13, 5) => OBJECT_TO_STRING,
-            (13, 6) => NAME_TO_STRING,
-            (13, 11) => VECTOR_TO_STRING,
-            (13, 12) => ROTATOR_TO_STRING,
-            _ => MAX,
-        }
+        usagi_runtime::conversion(self.base(env), src.base(env)).map_or(MAX, |c| {
+            u32::from(c.token)
+                | if c.automatic { AUTOCONVERT } else { 0 }
+                | if c.truncates { TRUNCATE } else { 0 }
+        })
     }
 
     /// The cast token of a conversion (`Conversion & CONVERT_MASK`).

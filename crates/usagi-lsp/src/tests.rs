@@ -1262,6 +1262,43 @@ fn names_from_other_classes_are_coloured_once_looked_up() {
 }
 
 #[test]
+fn type_mismatches_are_published() {
+    let game = tempfile::tempdir().unwrap();
+    let root = game.path();
+    std::fs::create_dir_all(root.join("System")).unwrap();
+    std::fs::write(
+        root.join("System").join("Default.ini"),
+        "[Core.System]\r\nPaths=../System/*.u\r\n",
+    )
+    .unwrap();
+    let core = root.join("Core").join("Classes");
+    std::fs::create_dir_all(&core).unwrap();
+    std::fs::write(
+        core.join("Object.uc"),
+        "class Object;\nfunction TakeName(name N);\n",
+    )
+    .unwrap();
+    let mine = root.join("Mine").join("Classes");
+    std::fs::create_dir_all(&mine).unwrap();
+    let text = "class Foo extends Object;\n\
+        function name F() { local name N; local string S; N = S; TakeName(S); return S; }\n";
+    std::fs::write(mine.join("Foo.uc"), text).unwrap();
+    let foo = uri(&mine.join("Foo.uc"));
+    let mut client = Client::start(None);
+    client.open(&foo, text);
+    // First the file's own problems, then those of the project lints.
+    client.diagnostics();
+    let published = client.diagnostics();
+    let mut codes: Vec<_> = (published.diagnostics.iter())
+        .filter_map(|d| code(d))
+        .filter(|c| c.starts_with("C02"))
+        .collect();
+    codes.sort();
+    assert_eq!(codes, ["C025", "C026", "C027"]);
+    client.shutdown();
+}
+
+#[test]
 fn the_project_lints_run_after_each_parse() {
     let game = tempfile::tempdir().unwrap();
     let root = game.path();

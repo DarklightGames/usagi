@@ -450,7 +450,7 @@ runs against, so it should say which packages it checked.
      Other open documents count as they were last linted, or as they are on
      disk once the project is built again.
    - **Only the lints enabled** for the file run
-     (`project_lint::lint_selected`): C022, C023 and C024 by default, the
+     (`project_lint::lint_selected`): C022 to C027 by default, the
      others when the configuration selects them.
    - **C022 checks calls** with the names of the classes in the game's
      compiled packages (`usagi_runtime::class_names`, read once per game,

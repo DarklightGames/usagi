@@ -13,6 +13,7 @@ pub mod project_refs;
 pub mod source;
 pub mod suppression;
 pub mod symbols;
+pub mod type_check;
 pub mod typing;
 pub mod visitor;
 
