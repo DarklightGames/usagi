@@ -208,4 +208,11 @@ fn the_table() {
     let static_mesh = native_class("Engine.StaticMesh").unwrap();
     assert_eq!(static_mesh.name(), "StaticMesh");
     assert_eq!(static_mesh.hide_categories, ["Object"]);
+    // Classes scripts name in object literals (`MeshAnimation'Pkg.Anims'`).
+    let animation = native_class("Engine.MeshAnimation").unwrap();
+    assert_eq!(animation.superclass, Some("Core.Object"));
+    let vert_mesh = native_class("engine.vertmesh").unwrap();
+    assert_eq!(vert_mesh.superclass, Some("Engine.LodMesh"));
+    let connection = native_class("Engine.NetConnection").unwrap();
+    assert_eq!(connection.superclass, Some("Engine.Player"));
 }
