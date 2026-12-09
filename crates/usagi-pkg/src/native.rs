@@ -107,7 +107,7 @@ pub static NATIVE_CLASSES: LazyLock<Vec<Arc<NativeStruct>>> = LazyLock::new(|| {
     };
     // Classes with no properties of their own, which scripts name as types:
     // none has a `StaticConstructor` (`Engine/Src/UnFont.cpp`,
-    // `UnMesh.cpp`, `UnLodMesh.cpp`, `UnSkeletalMesh.cpp`).
+    // `UnMesh.cpp`, `UnLodMesh.cpp`, `UnVertMesh.cpp`, `UnSkeletalMesh.cpp`).
     let bare = |path, superclass| NativeStruct {
         path,
         superclass: Some(superclass),
@@ -125,6 +125,11 @@ pub static NATIVE_CLASSES: LazyLock<Vec<Arc<NativeStruct>>> = LazyLock::new(|| {
         // `DECLARE_CLASS(USkeletalMesh,ULodMesh,...)`
         // (`Engine/Inc/UnSkeletalMesh.h`).
         Arc::new(bare("Engine.SkeletalMesh", "Engine.LodMesh")),
+        // `DECLARE_CLASS(UVertMesh,ULodMesh,0,Engine)` (`Engine/Inc/UnVertMesh.h`).
+        Arc::new(bare("Engine.VertMesh", "Engine.LodMesh")),
+        // `DECLARE_CLASS(UMeshAnimation,UObject,CLASS_SafeReplace,Engine)`
+        // (`Engine/Inc/UnSkeletalMesh.h`): `MeshAnimation'Pkg.Anims'` in code.
+        Arc::new(bare("Engine.MeshAnimation", "Core.Object")),
         // `DECLARE_CLASS(UField,UObject,0,Core)` and `UEnum` (`Core/Inc/UnClass.h`).
         Arc::new(bare("Core.Field", "Core.Object")),
         Arc::new(bare("Core.Enum", "Core.Field")),
@@ -152,6 +157,10 @@ pub static NATIVE_CLASSES: LazyLock<Vec<Arc<NativeStruct>>> = LazyLock::new(|| {
         Arc::new(bare("Core.Property", "Core.Field")),
         // `DECLARE_CLASS(UViewport,UPlayer,...)` (`Engine/Inc/UnCamera.h`).
         Arc::new(bare("Engine.Viewport", "Engine.Player")),
+        // `DECLARE_ABSTRACT_CLASS(UNetConnection,UPlayer,...)`
+        // (`Engine/Inc/UnConn.h`): `NetConnection(PC.Player)` tells a
+        // remote player from a local one.
+        Arc::new(bare("Engine.NetConnection", "Engine.Player")),
         // `DECLARE_CLASS(UFont,UObject,0,Engine)` (`Engine/Inc/UnTex.h`).
         Arc::new(bare("Engine.Font", "Core.Object")),
     ]
