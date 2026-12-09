@@ -365,6 +365,9 @@ pub struct Builder<'a> {
     replicated: std::collections::HashSet<usize>,
     /// The packages classes are looked for in, besides this one.
     visible: Vec<String>,
+    /// Packages `#exec OBJ LOAD` loaded: a bare name in code finds objects
+    /// in them too, as in `visible` (see `with_obj_loaded`).
+    obj_loaded: Vec<String>,
     classes: std::collections::HashSet<String>,
     /// The classes' second passes, in the order they were declared.
     work: Vec<ClassWork<'a>>,
@@ -439,6 +442,7 @@ impl<'a> Builder<'a> {
             net_done: Default::default(),
             replicated: Default::default(),
             visible,
+            obj_loaded: Vec::new(),
             classes: std::collections::HashSet::new(),
             work: Vec::new(),
             sources: HashMap::new(),
@@ -454,6 +458,15 @@ impl<'a> Builder<'a> {
     /// The package, as the editor has it.
     pub fn editor(&self) -> &PackageEditor {
         &self.editor
+    }
+
+    /// The packages `#exec OBJ LOAD` lines loaded, first loaded first. UCC
+    /// finds a bare name in code (`Font'SmallFont'`) among every object it
+    /// has loaded (`StaticFindObject` with `ANY_PACKAGE`), these included;
+    /// they were loaded after the packages the package can see.
+    pub fn with_obj_loaded(mut self, packages: Vec<String>) -> Self {
+        self.obj_loaded = packages;
+        self
     }
 
     /// Leaves out the classes that can't be built, instead of failing.
@@ -1703,7 +1716,16 @@ impl<'a> Builder<'a> {
         let suffix = format!(".{name}");
         let mut packages: Vec<String> = match package {
             Some(package) => vec![package.to_string()],
-            None => self.visible.iter().map(|p| p.to_lowercase()).collect(),
+            None => {
+                let mut all: Vec<String> = self.visible.iter().map(|p| p.to_lowercase()).collect();
+                for package in &self.obj_loaded {
+                    let package = package.to_lowercase();
+                    if !all.contains(&package) {
+                        all.push(package);
+                    }
+                }
+                all
+            }
         };
         packages.reverse();
         for package in packages {
