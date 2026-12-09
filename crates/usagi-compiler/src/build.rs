@@ -2078,6 +2078,7 @@ impl<'a> Builder<'a> {
                         &class_name,
                         &v.data,
                         |n| const_value(program, &env, &class, n),
+                        |n| array_count_value(program, &env, &class, n),
                         // Auto-instanced classes' flags are added at the end
                         // (`auto_instance_properties`), as saving does.
                         |_| false,
@@ -2153,6 +2154,7 @@ impl<'a> Builder<'a> {
             s,
             parent_flags,
             |n| const_value(program, &env, &class, n),
+            |n| array_count_value(program, &env, &class, n),
             // Auto-instanced classes' flags are added at the end
             // (`auto_instance_properties`), as saving does.
             |_| false,
@@ -2308,6 +2310,7 @@ impl<'a> Builder<'a> {
         let mut types: Vec<(&Type, bool, i32)> = Vec::new();
         for a in &declaration.arguments {
             let mut constant = |n: &str| const_value(&source.program, &env, &class, n);
+            let mut array_count = |n: &str| array_count_value(&source.program, &env, &class, n);
             let dim = crate::declare::names_to_headers(
                 std::slice::from_ref(&a.data.name),
                 0,
@@ -2315,6 +2318,7 @@ impl<'a> Builder<'a> {
                 false,
                 false,
                 &mut constant,
+                &mut array_count,
             )?[0]
                 .array_dim;
             types.push((&a.data.type_, a.data.name.data.size.is_some(), dim));
@@ -2999,6 +3003,7 @@ impl<'a> Builder<'a> {
                 continue;
             };
             let mut constant = |n: &str| const_value(program, env, class, n);
+            let mut array_count = |n: &str| array_count_value(program, env, class, n);
             let headers = crate::declare::names_to_headers(
                 &local.names,
                 0,
@@ -3006,6 +3011,7 @@ impl<'a> Builder<'a> {
                 false,
                 false,
                 &mut constant,
+                &mut array_count,
             )?;
             for (header, name) in headers.iter().zip(&local.names) {
                 let (added, _) = self.property(
@@ -3603,6 +3609,42 @@ fn const_value(program: &Program, env: &Env, class: &Scope, name: &str) -> Optio
     }
     match env.find_field(class, name) {
         Ok(Some(Field::Const(text))) => text.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+/// The size of the class's variable `name`, for `ArrayCount(name)` in an
+/// array's size: 1 if it isn't an array. The class's own declarations come
+/// first (they may not be in `env` yet), then the classes it extends.
+fn array_count_value(program: &Program, env: &Env, class: &Scope, name: &str) -> Option<i32> {
+    use usagi_core::ast::VarSize;
+    for statement in &program.statements {
+        let ProgramStatement::VarDeclaration(v) = &statement.data else {
+            continue;
+        };
+        for var in &v.data.names {
+            if !var.data.identifier.data.string.eq_ignore_ascii_case(name) {
+                continue;
+            }
+            return match var.data.size.as_ref().map(|s| &s.data) {
+                None => Some(1),
+                Some(VarSize::IntegerLiteral(n)) => match n.data {
+                    usagi_core::ast::NumericLiteral::Integer(i) => Some(i),
+                    usagi_core::ast::NumericLiteral::Float(_) => None,
+                },
+                Some(VarSize::Identifier(c)) => const_value(program, env, class, &c.data.string),
+                // Not itself: `var int A[ArrayCount(A)]` would never end.
+                Some(VarSize::ArrayCount(other))
+                    if !other.data.string.eq_ignore_ascii_case(name) =>
+                {
+                    array_count_value(program, env, class, &other.data.string)
+                }
+                Some(VarSize::ArrayCount(_)) => None,
+            };
+        }
+    }
+    match env.find_field(class, name) {
+        Ok(Some(Field::Property(_, decl))) => Some(decl.array_dim),
         _ => None,
     }
 }

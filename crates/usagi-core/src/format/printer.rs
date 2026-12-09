@@ -545,6 +545,7 @@ impl<'a> Printer<'a> {
             let size = match &size.data {
                 VarSize::IntegerLiteral(n) => self.number(n),
                 VarSize::Identifier(i) => i.string.clone(),
+                VarSize::ArrayCount(i) => format!("ArrayCount({})", i.string),
             };
             text.push_str(&format!("[{size}]"));
         }

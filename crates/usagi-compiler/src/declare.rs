@@ -412,7 +412,9 @@ pub struct VariableHeader {
 }
 
 /// The variables of a `var` declaration in class `class_name`, in order.
-/// `constant` gives the value of a constant an array's size names, and
+/// `constant` gives the value of a constant an array's size names,
+/// `array_count` the size of the static array an `ArrayCount(...)` size
+/// names, and
 /// `auto_instanced` whether a class's objects are auto-instanced
 /// (`CLASS_AutoInstancedProps`), which makes a variable of that type
 /// editable inline and exportable when the property is saved
@@ -421,6 +423,7 @@ pub fn variable_headers(
     class_name: &str,
     declaration: &usagi_core::ast::VarDeclaration,
     mut constant: impl FnMut(&str) -> Option<i32>,
+    mut array_count: impl FnMut(&str) -> Option<i32>,
     mut auto_instanced: impl FnMut(&str) -> bool,
 ) -> Result<Vec<VariableHeader>> {
     use usagi_core::ast::VarModifier;
@@ -492,6 +495,7 @@ pub fn variable_headers(
         private,
         protected,
         &mut constant,
+        &mut array_count,
     )
 }
 
@@ -503,6 +507,7 @@ pub(crate) fn names_to_headers(
     private: bool,
     protected: bool,
     constant: &mut dyn FnMut(&str) -> Option<i32>,
+    array_count: &mut dyn FnMut(&str) -> Option<i32>,
 ) -> Result<Vec<VariableHeader>> {
     use usagi_core::ast::VarSize;
     let mut headers = Vec::new();
@@ -518,6 +523,12 @@ pub(crate) fn names_to_headers(
                     VarSize::Identifier(id) => match constant(&id.data.string) {
                         Some(n) => n,
                         None => bail!("Bad or missing array size"),
+                    },
+                    // UCC's `GetConstInt` takes `ArrayCount(array)`.
+                    VarSize::ArrayCount(id) => match array_count(&id.data.string) {
+                        Some(n) if n > 1 => n,
+                        Some(_) => bail!("ArrayCount argument is not an array"),
+                        None => bail!("Bad or missing expression in 'ArrayCount'"),
                     },
                 };
                 if dim <= 1 || dim > 2048 {
@@ -825,11 +836,13 @@ pub struct StructHeader {
 }
 
 /// The struct `declaration` makes. `parent_flags` is the flags of the struct
-/// it extends, if any.
+/// it extends, if any. `constant` and `array_count` are as for
+/// [`variable_headers`].
 pub fn struct_header(
     declaration: &usagi_core::ast::StructDeclaration,
     parent_flags: u32,
     mut constant: impl FnMut(&str) -> Option<i32>,
+    mut array_count: impl FnMut(&str) -> Option<i32>,
     mut auto_instanced: impl FnMut(&str) -> bool,
 ) -> Result<StructHeader> {
     use usagi_core::ast::{StructModifier, StructVarModifier};
@@ -901,6 +914,7 @@ pub fn struct_header(
             private,
             protected,
             &mut constant,
+            &mut array_count,
         )?);
     }
     Ok(StructHeader {
