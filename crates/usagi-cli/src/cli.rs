@@ -652,6 +652,12 @@ pub struct BuildArgs {
     #[arg(long)]
     pub ignore_dependencies: bool,
 
+    /// With `--compiler=usagi`, compile every package, rather than using a
+    /// package compiled before again when nothing it was made from has
+    /// changed.
+    #[arg(long)]
+    pub no_cache: bool,
+
     /// Don't parse the packages before compiling them.
     #[arg(long)]
     pub no_check: bool,

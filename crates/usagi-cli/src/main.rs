@@ -295,6 +295,7 @@ fn run(cli: Cli) -> Result<bool, String> {
                 compiler: args.compiler,
                 debug: args.debug,
                 ignore_dependencies: args.ignore_dependencies,
+                cache: !args.no_cache,
                 check: !args.no_check,
                 strict: config.file.strict.unwrap_or(false),
                 jobs: cli

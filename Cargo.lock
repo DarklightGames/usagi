@@ -2080,6 +2080,7 @@ name = "usagi-compiler"
 version = "0.6.0"
 dependencies = [
  "rayon",
+ "tempfile",
  "usagi-core",
  "usagi-pkg",
  "usagi-runtime",

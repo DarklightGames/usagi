@@ -129,6 +129,8 @@ directives are ignored with a warning (packages are found without them);
 any other `#exec` is an error. `--global-order`, `--global-names` and
 `--global-objects` take dumps of UCC's tables (see above); without them the
 tables' order differs from UCC's, though the exports' content is the same.
+`--cache DIR` keeps compiled packages in `DIR` and uses them again (see
+[Reusing packages](#reusing-packages)).
 `usagi build --compiler=usagi` compiles with the same code (`Make::package`),
 in the game's folders, in place of UCC; see [CLI.md](CLI.md).
 
@@ -155,9 +157,94 @@ remembers what it has worked out:
 - each package's classes by name (`Packages::class_scope`), kept for the next
   version of a package that's only been added to.
 
-On Red Orchestra with Darkest Hour, `usagi-compile` makes the 17 packages it
-can in 7.5 s, from 45 s. Each is byte-identical to before, apart from its
-GUID.
+Since then:
+- The packages a build will compile are parsed ahead, on a thread of their
+  own, while the ones before them compile (`Make::parse_ahead`); the build
+  waits only for a package's sources that aren't parsed yet.
+- Each class's text and token positions are worked out in parallel before
+  the build starts (`Builder::prepare_texts`), rather than when first asked
+  for.
+- A snapshot asks only the exports marked changed for their version
+  (`PackageEditor::track_changes`, `Changes`): the builder marks a record's
+  export when it changes it, and every export when the epoch changes. In a
+  debug build, every unmarked export is still asked, and a change found is
+  a panic.
+- A record's version is an atomic counter, read without its lock.
+- Each package's exports are indexed by path and by name once per version
+  of it (`Packages::export_index`), and the index is shared by every lookup
+  and by the defaults' searches of a group by name.
+- Names in a package's name table are `Arc<str>`, so a snapshot copies the
+  table without copying each name.
+
+On Red Orchestra with Darkest Hour, `usagi-compile` makes the 18 packages it
+can in 5.5 s, from 45 s (7.9 s before the changes above). Each is
+byte-identical to before, apart from its GUID.
+
+### Reusing packages
+
+`Make::with_cache` keeps each package it compiles in a folder, and uses it
+again, rather than compiling it, when nothing it was made from has changed.
+`usagi build --compiler=usagi` keeps them in `.usagi-cache`; see
+[CLI.md](CLI.md#reusing-compiled-packages).
+
+A compiled package is kept under a key, a digest of everything it was made
+from that's known before compiling it: the compiler's file (its size and
+time), the package's name and where it's written, the game's paths, the
+`.ini` files, the packages that are visible and loaded, and its sources,
+with their names. Along with it, its entry says what else it was made from:
+each package it asked `Packages` for, in order (`Packages::record_requests`,
+`Request`), and what each one was then:
+- a package of the build (one in the session, or an `EditPackages` package
+  on the game's paths): its interface, below;
+- any other package: its file's path, size and time;
+- none, if it wasn't found.
+
+A package is used again when one of the entries for its key matches: each
+package it asked for is the same now. A package of the build is the same
+when its interface is: a digest of what compiling against it can see. That's
+each export, in order, with its path, class, outer, flags and record (as
+read by its type), its defaults' tagged properties (read through a set of
+packages of their own, so that the build's load order is untouched), and
+any other data as bytes; with references as objects' paths, not indexes.
+Left out are what's in the code: functions' and states' bytecode, their line
+numbers and text positions, the label table's and replication's offsets,
+classes' dependencies and their script text. Nothing that compiles against
+a package reads those, but for one thing: each class's dependencies hold the
+checksum of the script text of each class it depends on (`str_crc`). So
+when a package is used again, the checksums are worked out again from the
+packages as they are now, and written into its classes' records in place
+(`patch_crcs`), each record written by its type, after checking that it
+writes back as it was read; a checksum always takes four bytes, so nothing
+moves.
+
+To make what's used again the same as compiling it, `Make` asks the
+packages for what the package asked for, in the same order, so that the
+load order is what it would be. A package isn't kept when it can't be told
+what it depends on that way:
+- when its defaults looked an object up by the order packages were loaded
+  in (`loaded_named_by_load_order`), as its own package was only partly
+  made then (in Darkest Hour, `DH_Engine`);
+- when it asked for its own package before adding it, finding the one on
+  the game's paths.
+
+And before a package is kept, its checksums are worked out again as they
+would be when it's used: if that changes anything, it isn't kept.
+
+A package's interface is worked out after it's compiled. A package on the
+game's paths has its interface worked out once, and kept by its file's
+path, size and time in the folder's `interfaces` file, with the compiler's
+file. The last 8 entries for each package are kept.
+
+On Red Orchestra with Darkest Hour, after a change to a function's body in
+any package, the 18 packages take 2.9 s, rather than 5.5 s: every package
+after it is used again. (`DH_Engine` is always compiled, as its defaults
+look objects up by load order; it takes most of the 2.9 s.) Compiling with
+an empty folder takes 0.8 s more than without one, to work out the
+interfaces of the game's packages the first time. After a change
+to `DH_Engine`'s declarations or defaults, those after it are compiled
+again. In every case tried (a function's body, a new local variable, a
+default property and undoing it, a change in `UCore`, in `DH_Weapons`, and
+to the `.ini`), each package was byte-identical to compiling it.
 
 `Make::package` reports UCC's progress lines as it goes (`Parsing <class>`,
 `Compiling <class>`, `Importing Defaults for <class>`), which `usagi build`

@@ -62,7 +62,15 @@ pub struct Source {
 /// A record that's written when the package is, and can be changed until
 /// then. Its generation counts the times it may have been changed, so that
 /// what was written from it can be kept until it is.
-struct Slot<T>(Arc<Mutex<(T, u64)>>);
+struct Slot<T>(Arc<SlotInner<T>>);
+
+struct SlotInner<T> {
+    record: Mutex<T>,
+    /// Read without the lock, as `snapshot` asks exports' versions.
+    generation: std::sync::atomic::AtomicU64,
+    /// The editor's changes, told when the record changes, and the export.
+    tracker: std::sync::OnceLock<(Arc<usagi_pkg::Changes>, usize)>,
+}
 
 impl<T> Clone for Slot<T> {
     fn clone(&self) -> Self {
@@ -72,19 +80,38 @@ impl<T> Clone for Slot<T> {
 
 impl<T> Slot<T> {
     fn new(record: T) -> Self {
-        Slot(Arc::new(Mutex::new((record, 0))))
+        Slot(Arc::new(SlotInner {
+            record: Mutex::new(record),
+            generation: std::sync::atomic::AtomicU64::new(0),
+            tracker: std::sync::OnceLock::new(),
+        }))
+    }
+
+    /// Tells `changes` that export `export` changed whenever the record does.
+    fn track(&self, changes: &Arc<usagi_pkg::Changes>, export: usize) {
+        let _ = self.0.tracker.set((Arc::clone(changes), export));
     }
 
     fn with<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
-        let mut guard = self.0.lock().expect("lock");
-        guard.1 += 1;
-        f(&mut guard.0)
+        let mut guard = self.0.record.lock().expect("lock");
+        self.0
+            .generation
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if let Some((changes, export)) = self.0.tracker.get() {
+            changes.mark(*export);
+        }
+        f(&mut guard)
     }
 
     /// The record, unchanged, with its generation.
     fn read<R>(&self, f: impl FnOnce(&T, u64) -> R) -> R {
-        let guard = self.0.lock().expect("lock");
-        f(&guard.0, guard.1)
+        let guard = self.0.record.lock().expect("lock");
+        f(&guard, self.generation())
+    }
+
+    /// The times the record may have been changed.
+    fn generation(&self) -> u64 {
+        self.0.generation.load(std::sync::atomic::Ordering::Relaxed)
     }
 }
 
@@ -330,6 +357,11 @@ pub struct Builder<'a> {
     epoch: Arc<std::sync::atomic::AtomicU64>,
     /// What every `Env` of the build works out about the packages.
     env_cache: Arc<crate::env::EnvCache>,
+    /// The exports whose records changed since the last snapshot.
+    changes: Arc<usagi_pkg::Changes>,
+    /// Where the defaults' lookups by load order are noted (see
+    /// `with_queries`).
+    queries: Option<crate::defaults::QueryLog>,
     /// Gets UCC's progress lines (see `with_progress`).
     progress: Option<Box<dyn FnMut(&str) + 'a>>,
     /// Whether a class that can't be built is left out (and said so on
@@ -378,7 +410,7 @@ pub struct Builder<'a> {
     todo: HashMap<String, (&'a Source, ObjectRef, Slot<Class>)>,
     /// The paths of the objects of other packages, by package: lowercase
     /// path to the export's index.
-    others: HashMap<String, Arc<HashMap<String, usize>>>,
+    others: HashMap<String, Arc<usagi_pkg::ExportIndex>>,
     /// The paths in each of `others`, by the last name in them.
     others_by_name: HashMap<String, Arc<HashMap<String, Vec<String>>>>,
     /// The class of the object being looked for, which tells apart objects
@@ -399,13 +431,14 @@ impl<'a> Builder<'a> {
             None => bail!("There's no Core package to take the file format from"),
         };
         let summary = &core.summary;
-        let editor = PackageEditor::create(
+        let mut editor = PackageEditor::create(
             name,
             summary.tag,
             summary.version(),
             summary.licensee_version(),
         )
         .map_err(|e| crate::CompileError(e.to_string()))?;
+        let changes = editor.track_changes();
         Ok(Builder {
             packages,
             name: name.to_string(),
@@ -427,6 +460,8 @@ impl<'a> Builder<'a> {
             found_anywhere: HashMap::new(),
             progress: None,
             env_cache: Arc::default(),
+            changes,
+            queries: None,
             epoch: Arc::default(),
             lenient: false,
             global_order: HashMap::new(),
@@ -521,6 +556,14 @@ impl<'a> Builder<'a> {
         self
     }
 
+    /// Notes in `queries` each lookup of an object by its name among the
+    /// packages loaded so far, whose answer depends on what was loaded
+    /// before (see `Make`'s cache).
+    pub(crate) fn with_queries(mut self, queries: crate::defaults::QueryLog) -> Self {
+        self.queries = Some(queries);
+        self
+    }
+
     pub fn lenient(mut self) -> Self {
         self.lenient = true;
         self
@@ -538,6 +581,7 @@ impl<'a> Builder<'a> {
     fn bump_epoch(&self) {
         self.epoch
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.changes.mark_all();
     }
 
     fn report(&mut self, line: &str) {
@@ -555,6 +599,7 @@ impl<'a> Builder<'a> {
         // FactoryCreateText`): a class, then its superclass if that's a
         // class of the package not made yet (a stub, which the superclass's
         // own file then fills in where it is), then its `ScriptText`.
+        self.prepare_texts(sources);
         let mine: std::collections::HashSet<String> = sources
             .iter()
             .filter_map(class_name_of)
@@ -949,6 +994,7 @@ impl<'a> Builder<'a> {
             texts,
             global_objects: (*self.global_objects).clone(),
             config: self.config.clone(),
+            queries: self.queries.clone(),
         });
         for (_, name, scope, object) in order {
             self.report(&format!("Importing Defaults for {name}"));
@@ -1513,7 +1559,7 @@ impl<'a> Builder<'a> {
         let probe = slot.clone();
         let epoch = Arc::clone(&self.epoch);
         let current = move || {
-            let generation = probe.read(|_, generation| generation);
+            let generation = probe.generation();
             let epoch = epoch.load(std::sync::atomic::Ordering::Relaxed);
             debug_assert!(generation < 1 << 40 && epoch < 1 << 24);
             epoch << 40 | generation
@@ -1551,6 +1597,9 @@ impl<'a> Builder<'a> {
                 Ok(data)
             },
         );
+        if let ObjectRef::Export(export) = object {
+            slot.track(&self.changes, export);
+        }
         self.made.push(self.context.clone());
         self.synced = false;
         let path = self.editor_path(object);
@@ -1580,7 +1629,7 @@ impl<'a> Builder<'a> {
         let mut at = ObjectRef::Export(i);
         while let ObjectRef::Export(i) = at {
             let export = &exports[i];
-            parts.push(self.editor.names()[export.object_name].name.clone());
+            parts.push(self.editor.names()[export.object_name].name.to_string());
             at = export.outer;
         }
         parts.push(self.name.clone());
@@ -1666,7 +1715,7 @@ impl<'a> Builder<'a> {
         let mut so_far = package.to_string();
         for segment in segments {
             so_far = format!("{so_far}.{segment}");
-            let mut found = index.get(&so_far.to_lowercase()).copied();
+            let mut found = index.by_path.get(&so_far.to_lowercase()).copied();
             if let Some(hint) = self.class_hint.clone() {
                 // Objects of one name in a package: the one of that class.
                 if found.is_some() && so_far.len() == path.len() {
@@ -1743,13 +1792,14 @@ impl<'a> Builder<'a> {
                     continue;
                 }
                 let parent = &key[..key.len() - suffix.len()];
-                let in_group = match index.get(parent) {
+                let in_group = match index.by_path.get(parent) {
                     None => true,
                     Some(&export) => class_of(&self.packages, &package, export).1 == "Package",
                 };
                 // A group isn't what a name refers to when a group has an
                 // object of that name (`Pkg.Skin` is `Pkg.Skin.Skin`).
                 let is_group = index
+                    .by_path
                     .get(key.as_str())
                     .is_some_and(|&e| class_of(&self.packages, &package, e).1 == "Package");
                 if in_group && !is_group {
@@ -1763,7 +1813,7 @@ impl<'a> Builder<'a> {
             let depth = |k: &String| k.matches('.').count();
             let shallowest = keys.iter().map(|k| depth(k)).min().unwrap_or(0);
             let made = |key: &String| -> Option<usize> {
-                let class = class_of(&self.packages, &package, index[key.as_str()]).1;
+                let class = class_of(&self.packages, &package, index.by_path[key.as_str()]).1;
                 self.global_objects
                     .get(&format!("{key}|{}", class.to_lowercase()))
                     .copied()
@@ -1776,7 +1826,7 @@ impl<'a> Builder<'a> {
                 if package_exact(lower, found) {
                     return Ok(None);
                 }
-                let export = index[*found];
+                let export = index.by_path[*found];
                 let loaded = self.packages.get(&package);
                 return Ok(loaded
                     .and_then(|l| l.full_path(ObjectRef::Export(export)))
@@ -1794,7 +1844,7 @@ impl<'a> Builder<'a> {
         }
         let index = self.index_of(package)?;
         let mut map: HashMap<String, Vec<String>> = HashMap::new();
-        for path in index.keys() {
+        for path in index.by_path.keys() {
             let name = path.rsplit('.').next().unwrap_or(path);
             map.entry(name.to_string()).or_default().push(path.clone());
         }
@@ -1803,24 +1853,18 @@ impl<'a> Builder<'a> {
         Ok(map)
     }
 
-    /// The objects of a package of the game, by path.
-    fn index_of(&mut self, package: &str) -> Result<Arc<HashMap<String, usize>>> {
+    /// The objects of a package of the game, by path and by name.
+    fn index_of(&mut self, package: &str) -> Result<Arc<usagi_pkg::ExportIndex>> {
         let key = package.to_lowercase();
         if let Some(found) = self.others.get(&key) {
             return Ok(Arc::clone(found));
         }
-        let Some(loaded) = self.packages.get(package) else {
+        let Some(index) = self.packages.export_index(package) else {
             bail!("There's no package '{package}'");
         };
-        let mut map = HashMap::new();
-        for i in 0..loaded.exports().len() {
-            if let Some(path) = loaded.full_path(ObjectRef::Export(i)) {
-                map.insert(path.to_lowercase(), i);
-            }
-        }
-        let map = Arc::new(map);
-        self.others.insert(key, Arc::clone(&map));
-        Ok(map)
+        // Kept as it was first found, as the package doesn't change.
+        self.others.insert(key, Arc::clone(&index));
+        Ok(index)
     }
 
     /// A name's reference.
@@ -2860,6 +2904,29 @@ impl<'a> Builder<'a> {
         )
     }
 
+    /// Works out every source's script text and positions in it, all at
+    /// once, as they depend on the source alone.
+    fn prepare_texts(&self, sources: &[Source]) {
+        use rayon::prelude::*;
+        let prepared: Vec<_> = sources
+            .par_iter()
+            .map(|source| {
+                let text = Arc::new(crate::import::class_text(&source.text));
+                let positions = Arc::new(crate::import::Positions::new(
+                    &source.text,
+                    &text.script_text,
+                ));
+                (source.text.as_ptr() as usize, text, positions)
+            })
+            .collect();
+        let mut texts = self.class_texts.lock().expect("the class texts");
+        let mut positions = self.positions.lock().expect("the positions");
+        for (key, text, at) in prepared {
+            texts.entry(key).or_insert(text);
+            positions.entry(key).or_insert(at);
+        }
+    }
+
     /// Positions in a source's script text, worked out once.
     fn positions(&self, source: &Source) -> Arc<crate::import::Positions> {
         let key = source.text.as_ptr() as usize;
@@ -2904,22 +2971,7 @@ impl<'a> Builder<'a> {
                 }
             }
         }
-        let Some(scope) = self.packages.class_scope(path) else {
-            return 0;
-        };
-        let Ok((record, _)) = scope.package.class(scope.export) else {
-            return 0;
-        };
-        let ObjectRef::Export(i) = record.state.structure.script_text else {
-            return 0;
-        };
-        let Ok(start) = scope.package.native_start(i) else {
-            return 0;
-        };
-        match scope.package.read_native::<TextBuffer>(i, start) {
-            Ok((text, _)) => usagi_pkg::str_crc(&text.text.text()),
-            Err(_) => 0,
-        }
+        compiled_script_crc(&self.packages, path)
     }
 
     /// A function takes the network flags of the one it overrides, which its
@@ -3617,6 +3669,27 @@ const INNER_FLAGS: u32 = crate::declare::CPF_EXPORT_OBJECT
     | crate::declare::CPF_CACHE;
 
 /// The value of an integer constant, as the class sees it.
+/// The checksum of the script text of the class at `path` in the compiled
+/// packages: 0 if there's no such class, or it has no text.
+pub(crate) fn compiled_script_crc(packages: &Packages, path: &str) -> u32 {
+    let Some(scope) = packages.class_scope(path) else {
+        return 0;
+    };
+    let Ok((record, _)) = scope.package.class(scope.export) else {
+        return 0;
+    };
+    let ObjectRef::Export(i) = record.state.structure.script_text else {
+        return 0;
+    };
+    let Ok(start) = scope.package.native_start(i) else {
+        return 0;
+    };
+    match scope.package.read_native::<TextBuffer>(i, start) {
+        Ok((text, _)) => usagi_pkg::str_crc(&text.text.text()),
+        Err(_) => 0,
+    }
+}
+
 fn const_value(program: &Program, env: &Env, class: &Scope, name: &str) -> Option<i32> {
     for statement in &program.statements {
         if let ProgramStatement::ConstDeclaration(c) = &statement.data {

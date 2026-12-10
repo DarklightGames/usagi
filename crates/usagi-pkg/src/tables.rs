@@ -52,7 +52,7 @@ impl ObjectRef {
 /// An entry of the name table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NameEntry {
-    pub name: String,
+    pub name: std::sync::Arc<str>,
     /// Object flags (`RF_*`); the engine only loads a name whose flags have
     /// one of the `LoadFor*` bits of the current context.
     pub flags: u32,
@@ -197,7 +197,7 @@ fn read_names(r: &mut Reader, summary: &Summary) -> Result<Vec<NameEntry>> {
             r.c_string("name table")?
         };
         names.push(NameEntry {
-            name: name.chars().take(MAX_NAME_LEN).collect(),
+            name: name.chars().take(MAX_NAME_LEN).collect::<String>().into(),
             flags: r.u32("name table")?,
         });
     }

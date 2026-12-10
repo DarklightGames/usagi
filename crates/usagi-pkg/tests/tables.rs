@@ -84,7 +84,7 @@ fn reads_the_tables() {
     let package = Package::from_bytes(&bytes).unwrap();
 
     assert_eq!(package.names().len(), 11);
-    assert_eq!(package.names()[8].name, "MyTex");
+    assert_eq!(package.names()[8].name.as_ref(), "MyTex");
     assert_eq!(package.names()[8].flags, 0x00070010);
     assert_eq!(package.name(9), "MyClass");
 
@@ -222,7 +222,7 @@ fn name_strings() {
         ],
         128,
     );
-    let names: Vec<&str> = package.names().iter().map(|n| n.name.as_str()).collect();
+    let names: Vec<&str> = package.names().iter().map(|n| &*n.name).collect();
     assert_eq!(names, ["Café", "Ж€", "", "", "ab", &long[..63]]);
     assert_eq!(package.names()[0].flags, 7);
 }
@@ -233,7 +233,7 @@ fn names_before_version_64_are_null_terminated() {
         vec![flags(b"Engine\0".to_vec()), flags(b"\xC0\0".to_vec())],
         63,
     );
-    let names: Vec<&str> = package.names().iter().map(|n| n.name.as_str()).collect();
+    let names: Vec<&str> = package.names().iter().map(|n| &*n.name).collect();
     assert_eq!(names, ["Engine", "À"]);
 }
 

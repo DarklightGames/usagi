@@ -76,7 +76,7 @@ pub use class::{
 };
 pub use crc::str_crc;
 pub use edit::set_package_flags;
-pub use editor::{PackageEditor, Reorder};
+pub use editor::{Changes, PackageEditor, Reorder};
 pub use error::{Error, Result};
 pub use flags::{ObjectFlags, PackageFlags};
 pub use geometry::{
@@ -104,7 +104,9 @@ pub use mesh::{
 };
 pub use native::{NATIVE_CLASSES, NativeStruct, native_class};
 pub use package::{Package, package_name};
-pub use packages::{Decl, FunctionDecl, Lookup, Packages, Scope, SearchPath, StructRef, Type};
+pub use packages::{
+    Decl, ExportIndex, FunctionDecl, Lookup, Packages, Request, Scope, SearchPath, StructRef, Type,
+};
 pub use pattern::ObjectPattern;
 pub use properties::{
     Properties, Property, PropertyType, Reading, TAGGED_STRUCTS_LICENSEE_VERSION, Value,

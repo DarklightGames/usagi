@@ -28,7 +28,7 @@ impl Names for &Package {
         // Names are case-insensitive; the table's spelling wins.
         let found = names
             .iter()
-            .position(|entry| entry.name == name)
+            .position(|entry| &*entry.name == name)
             .or_else(|| {
                 names
                     .iter()

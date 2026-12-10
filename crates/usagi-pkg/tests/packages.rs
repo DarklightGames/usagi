@@ -12,7 +12,7 @@ use usagi_pkg::archive::{FString, NameRef};
 const CPF_COMMENT_STRING: u32 = 0x0200_0000;
 use usagi_pkg::{
     Decl, Enum, Field, Lookup, ObjectRef, Package, Packages, Property, PropertyDecl, PropertyKind,
-    Scope, SearchPath, StructRef, Type, Value,
+    Request, Scope, SearchPath, StructRef, Type, Value,
 };
 
 /// How many levels of `struct Deep { var Deep Inner; }` the test nests.
@@ -534,6 +534,69 @@ fn finding_packages() {
     other.name = "Other".into();
     packages.add(other);
     assert_eq!(packages.load_order(), ["base", "other"]);
+}
+
+#[test]
+fn what_packages_are_asked_for_is_noted() {
+    let dir = TempDir::new().unwrap();
+    base(dir.path(), 29);
+    let packages = packages(dir.path());
+    // Nothing is noted until asked to be.
+    packages.get("Base");
+    assert!(packages.requests().is_empty());
+    packages.record_requests();
+    packages.get("Nope");
+    packages.get("BASE");
+    packages.get("nope");
+    // Adding a package that wasn't loaded loads it; adding one again doesn't.
+    let mut other = Package::read(&dir.path().join("Base.u")).unwrap();
+    other.name = "Other".into();
+    packages.add(other.clone());
+    packages.add(other);
+    packages.get("Other");
+    assert_eq!(
+        packages.requests(),
+        [
+            Request::Get("nope".into()),
+            Request::Get("base".into()),
+            Request::Add("other".into()),
+        ]
+    );
+    assert_eq!(packages.request_count(), 3);
+    packages.stop_recording();
+    packages.get("Elsewhere");
+    assert_eq!(packages.request_count(), 3);
+    // Starting again forgets what was noted.
+    packages.record_requests();
+    assert!(packages.requests().is_empty());
+
+    // Where a package would be read from, without reading it; and whether
+    // it was.
+    assert_eq!(packages.locate("base"), Some(dir.path().join("Base.u")));
+    assert_eq!(packages.locate("Nope"), None);
+    assert_eq!(packages.is_loaded("BASE"), Some(true));
+    assert_eq!(packages.is_loaded("Nope"), Some(false));
+    assert_eq!(packages.is_loaded("Unasked"), None);
+}
+
+#[test]
+fn a_packages_exports_are_indexed_by_path_and_name() {
+    let dir = TempDir::new().unwrap();
+    base(dir.path(), 29);
+    let packages = packages(dir.path());
+    assert!(packages.export_index("Nope").is_none());
+    let index = packages.export_index("Base").unwrap();
+    let base = packages.get("Base").unwrap();
+    let point = export(&base, "Point");
+    assert_eq!(index.by_path["base.base.point"], point);
+    assert!(index.by_name["point"].contains(&point));
+    // Worked out once for a package.
+    assert!(Arc::ptr_eq(&index, &packages.export_index("base").unwrap()));
+    // And again for one that takes its place.
+    packages.add(Package::read(&dir.path().join("Base.u")).unwrap());
+    let again = packages.export_index("Base").unwrap();
+    assert!(!Arc::ptr_eq(&index, &again));
+    assert_eq!(again.by_path, index.by_path);
 }
 
 #[test]

@@ -6288,6 +6288,31 @@ defaultproperties
     );
 }
 
+/// usagi's compiler keeps what it compiles in `.usagi-cache`, next to the
+/// manifest, unless told not to; UCC keeps nothing.
+#[cfg(unix)]
+#[test]
+fn build_with_usagis_compiler_keeps_a_cache() {
+    let dir = game();
+    let root = dir.path();
+    let cache = root.join("Mod").join(".usagi-cache");
+    let (code, out) = build(root, &[]);
+    assert_eq!(code, 0, "{}", out);
+    assert!(!cache.exists());
+    // Whether or not the packages compile (Core here isn't a package).
+    fs::write(
+        root.join("Mod/System/Mod.ini"),
+        "[Editor.EditorEngine]\nEditPackages=Core\nEditPackages=A\nEditPackages=B\nEditPackages=C\n",
+    )
+    .unwrap();
+    fs::write(root.join("C/Classes/C.uc"), "class C extends B; // 1\n").unwrap();
+    build(root, &["--compiler", "usagi", "--no-cache"]);
+    assert!(!cache.exists());
+    fs::write(root.join("C/Classes/C.uc"), "class C extends B; // 2\n").unwrap();
+    build(root, &["--compiler", "usagi"]);
+    assert_eq!(fs::read_to_string(cache.join(".gitignore")).unwrap(), "*\n");
+}
+
 #[test]
 fn build_compiler_must_be_ucc_or_usagi() {
     let dir = tempfile::tempdir().unwrap();

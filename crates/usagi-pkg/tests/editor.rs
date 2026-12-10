@@ -98,7 +98,7 @@ fn adding_a_name_moves_the_data_and_what_is_in_it() {
     let bytes = editor.to_bytes(&packages()).unwrap();
     let written = Package::from_bytes(&bytes).unwrap();
     assert_eq!(written.names().len(), before + 1);
-    assert_eq!(written.names()[name].name, "BrandNewName");
+    assert_eq!(written.names()[name].name.as_ref(), "BrandNewName");
     assert!(written.exports()[0].serial_offset > package.exports()[0].serial_offset);
     // The texture's mipmaps' offsets are those of where it is now.
     assert_eq!(
@@ -586,6 +586,43 @@ fn a_snapshot_is_the_package_as_it_is_made_again_only_where_it_changed() {
 }
 
 #[test]
+fn a_snapshot_asks_only_the_exports_marked_changed_for_their_version() {
+    let package = package();
+    let mut editor = PackageEditor::new(package.clone());
+    let packages = packages();
+    let class = ObjectRef::Import(1);
+    let changes = editor.track_changes();
+    let versioned = Counted::new(1);
+    editor.add_versioned(
+        class,
+        ObjectRef::Null,
+        "Versioned",
+        FLAGS,
+        versioned.version(),
+        versioned.data(3),
+    );
+    let first = editor.snapshot(&packages).unwrap();
+    assert_eq!(editor.snapshot(&packages).unwrap(), first);
+    // Marked: made again if it changed. A mark past the exports is no
+    // matter.
+    versioned.set(2);
+    changes.mark(1);
+    changes.mark(99);
+    assert_eq!(
+        editor.snapshot(&packages).unwrap().export_data(1),
+        [2, 2, 2]
+    );
+    // All of them marked.
+    versioned.set(3);
+    changes.mark_all();
+    assert_eq!(
+        editor.snapshot(&packages).unwrap().export_data(1),
+        [3, 3, 3]
+    );
+    assert_eq!(versioned.made(), 3);
+}
+
+#[test]
 fn a_snapshot_is_compacted_when_its_data_is_mostly_old() {
     let mut editor = PackageEditor::new(package());
     let packages = packages();
@@ -702,7 +739,7 @@ fn reordering_the_tables_keeps_names_and_snapshots_right() {
     editor.reorder(&reorder).unwrap();
     // Names are found where they are now.
     let b_name = editor.find_name("b").unwrap();
-    assert_eq!(editor.names()[b_name].name, "B");
+    assert_eq!(editor.names()[b_name].name.as_ref(), "B");
     assert_eq!(editor.exports()[0].object_name, b_name);
     // The snapshot's data follows the exports.
     let snapshot = editor.snapshot(&packages).unwrap();
