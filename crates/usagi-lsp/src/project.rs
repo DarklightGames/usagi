@@ -135,6 +135,9 @@ pub fn spawn(
                 });
                 batch.reverse();
                 for ask in batch {
+                    if !matches!(ask, Ask::Rename(_)) {
+                        projects.forget_rename();
+                    }
                     match ask {
                         Ask::Lint(request) => {
                             let _ = done.send(Done::Linted(projects.lint(*request)));
@@ -176,7 +179,9 @@ struct Parsed {
 
 /// Where a file's table is. A game's tables take hundreds of megabytes, so
 /// each is held once: here until the project is built, then by the project,
-/// which gives them back when it's built again.
+/// which gives them back when it's built again. A file's table is trimmed
+/// (`SymbolTable::trim`), as the lints read only the linted class's in
+/// full; an open document's, from the worker, isn't.
 enum Table {
     /// The file can't be read, or doesn't parse.
     Unparsed,
@@ -210,6 +215,36 @@ pub struct Projects {
     /// The classes the compiled packages of each game declare, by its
     /// folder, in lowercase; `None` if the game can't be found.
     compiled: HashMap<PathBuf, Option<HashSet<String>>>,
+    /// The project of full tables a rename's check built, for the rename
+    /// that follows it.
+    renaming: Option<Renaming>,
+}
+
+/// A project of full tables, kept from a rename's check for the rename:
+/// for the document at `path`, with `text`, under `roots`.
+struct Renaming {
+    roots: Vec<PathBuf>,
+    path: PathBuf,
+    text: String,
+    project: Project,
+    class: ClassId,
+}
+
+/// Gives the memory freed back to the system. glibc keeps what's freed for
+/// the thread that allocated it, and a rename's project of full tables,
+/// parsed on every core, is hundreds of megabytes: without this the process
+/// stays that large.
+fn release_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> std::ffi::c_int;
+        }
+        // SAFETY: it only gives back memory that's free.
+        unsafe {
+            malloc_trim(0);
+        }
+    }
 }
 
 impl Projects {
@@ -297,191 +332,232 @@ impl Projects {
     }
 
     /// The answer to a rename: the name's range and text for a check, the
-    /// edit of every file for a rename, or why not.
+    /// edit of every file for a rename, or why not. A check's project is
+    /// kept for the rename that follows it.
     fn rename(&mut self, rename: Rename) -> Result<serde_json::Value, String> {
         let path = rename.path.clone().ok_or("only a file can be renamed in")?;
-        let single;
-        let (project, class, failed) = if rename.roots.is_empty() {
+        if rename.roots.is_empty() {
             let origin = Origin {
                 root: 0,
                 package: None,
                 path: path.clone(),
             };
-            single = Project::build(vec![(origin, rename.table.clone())]);
-            let class = (single.classes().next()).ok_or("the file declares no class")?;
-            (&single, class, None)
-        } else {
-            let indexed = (self.indexed.entry(rename.roots.clone()))
-                .or_insert_with(|| Indexed::new(&rename.roots));
-            indexed.refresh(&rename.roots, &rename.precedences);
-            let failed = (indexed.files.iter())
-                .filter(|(file, parsed)| matches!(parsed.table, Table::Unparsed) && **file != path)
-                .map(|(file, _)| file.clone())
-                .min();
-            let (project, class) = indexed
-                .project_with(&path, rename.table.clone())
-                .ok_or("another file declares this class too")?;
-            (project, class, failed)
-        };
-        if let Some(file) = failed {
-            return Err(format!(
-                "{} doesn't parse, so uses in it can't be found: fix it first",
-                file.display()
-            ));
+            let project = Project::build(vec![(origin, rename.table.clone())]);
+            let class = (project.classes().next()).ok_or("the file declares no class")?;
+            return answer_rename(&project, class, None, &path, rename);
         }
-        let (subject, span) = usagi_core::project_refs::subject_at(project, class, rename.offset)
-            .ok_or("there's no name to rename here")?;
-        let renaming_class = match subject {
-            usagi_core::project_refs::Subject::Class(class) => Some(class),
-            _ => None,
+        let indexed = (self.indexed.entry(rename.roots.clone()))
+            .or_insert_with(|| Indexed::new(&rename.roots));
+        let changed = indexed.refresh(&rename.roots, &rename.precedences);
+        let failed = (indexed.files.iter())
+            .filter(|(file, parsed)| matches!(parsed.table, Table::Unparsed) && **file != path)
+            .map(|(file, _)| file.clone())
+            .min();
+        let kept = self.renaming.take().filter(|kept| {
+            !changed && kept.roots == rename.roots && kept.path == path && kept.text == rename.text
+        });
+        let (project, class) = match kept {
+            Some(kept) => (kept.project, kept.class),
+            None => indexed
+                .full_project(&path, rename.table.clone(), &rename.precedences)
+                .ok_or("another file declares this class too")?,
         };
-        if renaming_class.is_some() && !rename.rename_files {
-            return Err(
-                "renaming a class renames its file, and the editor can't rename files in an edit"
-                    .into(),
-            );
-        }
-        let uses = usagi_core::project_refs::uses(project, subject);
-        let name = usagi_core::project_refs::subject_name(project, subject);
-        usagi_core::project_refs::check_rename(project, subject, name.as_str(), &uses)?;
-        let describe = |use_: &usagi_core::project_refs::Use| {
-            let file = &project.origin(use_.class).path;
-            let text = if *file == path {
-                Some(rename.text.clone())
-            } else {
-                read(file)
-            };
-            let line = text.map_or(0, |t| {
-                t[..use_.span.start.min(t.len())].matches('\n').count() + 1
+        let check = rename.new_name.is_none();
+        let (roots, text) = (rename.roots.clone(), rename.text.clone());
+        let answer = answer_rename(&project, class, failed, &path, rename);
+        if check && answer.is_ok() {
+            self.renaming = Some(Renaming {
+                roots,
+                path,
+                text,
+                project,
+                class,
             });
-            format!("{}:{line}", file.display())
-        };
-        if !uses.uncertain.is_empty() {
-            let places: Vec<String> = uses.uncertain.iter().take(3).map(describe).collect();
-            return Err(format!(
-                "{} can't be told apart from other names ({}{}): it isn't renamed in case it's missed",
-                name.as_str(),
-                places.join(", "),
-                if uses.uncertain.len() > 3 {
-                    ", ..."
-                } else {
-                    ""
-                }
-            ));
+        } else {
+            drop(project);
+            release_memory();
         }
-        // The file is named for its class.
-        let class_file = match renaming_class {
-            Some(class) => {
-                let file = project.origin(class).path.clone();
-                let stem = file.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-                if !stem.eq_ignore_ascii_case(name.as_str()) {
-                    return Err(format!(
-                        "{} isn't named for its class `{}`",
-                        file.display(),
-                        name.as_str()
-                    ));
-                }
-                Some(file)
-            }
-            None => None,
+        answer
+    }
+
+    /// Drops the project kept for a rename, once something else is asked:
+    /// the rename was cancelled.
+    fn forget_rename(&mut self) {
+        if self.renaming.take().is_some() {
+            release_memory();
+        }
+    }
+}
+
+/// The answer to a rename, in `project`, a project of full tables, from
+/// `class`, the document's. `failed` is a file that doesn't parse, if any.
+fn answer_rename(
+    project: &Project,
+    class: ClassId,
+    failed: Option<PathBuf>,
+    path: &Path,
+    rename: Rename,
+) -> Result<serde_json::Value, String> {
+    if let Some(file) = failed {
+        return Err(format!(
+            "{} doesn't parse, so uses in it can't be found: fix it first",
+            file.display()
+        ));
+    }
+    let (subject, span) = usagi_core::project_refs::subject_at(project, class, rename.offset)
+        .ok_or("there's no name to rename here")?;
+    let renaming_class = match subject {
+        usagi_core::project_refs::Subject::Class(class) => Some(class),
+        _ => None,
+    };
+    if renaming_class.is_some() && !rename.rename_files {
+        return Err(
+            "renaming a class renames its file, and the editor can't rename files in an edit"
+                .into(),
+        );
+    }
+    let uses = usagi_core::project_refs::uses(project, subject);
+    let name = usagi_core::project_refs::subject_name(project, subject);
+    usagi_core::project_refs::check_rename(project, subject, name.as_str(), &uses)?;
+    let describe = |use_: &usagi_core::project_refs::Use| {
+        let file = &project.origin(use_.class).path;
+        let text = if *file == path {
+            Some(rename.text.clone())
+        } else {
+            read(file)
         };
-        let files: std::collections::BTreeSet<&PathBuf> = (uses.found.iter())
-            .map(|u| &project.origin(u.class).path)
-            .collect();
-        for file in &files {
-            if !rename.workspace.iter().any(|w| file.starts_with(w)) {
+        let line = text.map_or(0, |t| {
+            t[..use_.span.start.min(t.len())].matches('\n').count() + 1
+        });
+        format!("{}:{line}", file.display())
+    };
+    if !uses.uncertain.is_empty() {
+        let places: Vec<String> = uses.uncertain.iter().take(3).map(describe).collect();
+        return Err(format!(
+            "{} can't be told apart from other names ({}{}): it isn't renamed in case it's missed",
+            name.as_str(),
+            places.join(", "),
+            if uses.uncertain.len() > 3 {
+                ", ..."
+            } else {
+                ""
+            }
+        ));
+    }
+    // The file is named for its class.
+    let class_file = match renaming_class {
+        Some(class) => {
+            let file = project.origin(class).path.clone();
+            let stem = file.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+            if !stem.eq_ignore_ascii_case(name.as_str()) {
                 return Err(format!(
-                    "{} is outside the workspace, and uses `{}`",
+                    "{} isn't named for its class `{}`",
                     file.display(),
                     name.as_str()
                 ));
             }
-            if let Some((_, text)) = rename.open.iter().find(|(open, _)| open == *file) {
-                if read(file).as_deref() != Some(text.as_str()) {
-                    return Err(format!(
-                        "{} has changes that aren't saved: save it first",
-                        file.display()
-                    ));
-                }
+            Some(file)
+        }
+        None => None,
+    };
+    let files: std::collections::BTreeSet<&PathBuf> = (uses.found.iter())
+        .map(|u| &project.origin(u.class).path)
+        .collect();
+    for file in &files {
+        if !rename.workspace.iter().any(|w| file.starts_with(w)) {
+            return Err(format!(
+                "{} is outside the workspace, and uses `{}`",
+                file.display(),
+                name.as_str()
+            ));
+        }
+        if let Some((_, text)) = rename.open.iter().find(|(open, _)| open == *file) {
+            if read(file).as_deref() != Some(text.as_str()) {
+                return Err(format!(
+                    "{} has changes that aren't saved: save it first",
+                    file.display()
+                ));
             }
         }
-        let document = Document::new(rename.text.clone(), 0);
-        let Some(new_name) = rename.new_name else {
-            return Ok(serde_json::to_value(
-                lsp_types::PrepareRenameResponse::RangeWithPlaceholder {
-                    range: document.range(span.clone()),
-                    placeholder: rename.text[span].to_string(),
-                },
-            )
-            .expect("a response is JSON"));
-        };
-        crate::navigation::check_name(&new_name)?;
-        usagi_core::project_refs::check_rename(project, subject, &new_name, &uses)?;
-        let mut changes: HashMap<Uri, Vec<lsp_types::TextEdit>> = HashMap::new();
-        for file in files {
-            let uri = if *file == path {
-                rename.uri.clone()
-            } else {
-                crate::path_to_uri(file).ok_or("a file has no URI")?
-            };
-            let text = if *file == path {
-                rename.text.clone()
-            } else {
-                read(file).ok_or_else(|| format!("{} can't be read", file.display()))?
-            };
-            let document = Document::new(text, 0);
-            let edits = (uses.found.iter())
-                .filter(|u| project.origin(u.class).path == *file)
-                .map(|u| lsp_types::TextEdit::new(document.range(u.span.clone()), new_name.clone()))
-                .collect();
-            changes.insert(uri, edits);
-        }
-        let Some(file) = class_file else {
-            return Ok(serde_json::to_value(lsp_types::WorkspaceEdit {
-                changes: Some(changes),
-                ..lsp_types::WorkspaceEdit::default()
+    }
+    let document = Document::new(rename.text.clone(), 0);
+    let Some(new_name) = rename.new_name else {
+        return Ok(
+            serde_json::to_value(lsp_types::PrepareRenameResponse::RangeWithPlaceholder {
+                range: document.range(span.clone()),
+                placeholder: rename.text[span].to_string(),
             })
-            .expect("an edit is JSON"));
-        };
-        // The text edits first, in the files as they are, then the file.
-        use lsp_types::{DocumentChangeOperation, ResourceOp};
-        let mut operations: Vec<DocumentChangeOperation> = changes
-            .into_iter()
-            .map(|(uri, edits)| {
-                DocumentChangeOperation::Edit(lsp_types::TextDocumentEdit {
-                    text_document: lsp_types::OptionalVersionedTextDocumentIdentifier {
-                        uri,
-                        version: None,
-                    },
-                    edits: edits.into_iter().map(lsp_types::OneOf::Left).collect(),
-                })
-            })
-            .collect();
-        let extension = file.extension().and_then(|e| e.to_str()).unwrap_or("uc");
-        let renamed = file.with_file_name(format!("{new_name}.{extension}"));
-        if renamed.exists() {
-            return Err(format!("{} already exists", renamed.display()));
-        }
-        let old_uri = if file == path {
+            .expect("a response is JSON"),
+        );
+    };
+    crate::navigation::check_name(&new_name)?;
+    usagi_core::project_refs::check_rename(project, subject, &new_name, &uses)?;
+    let mut changes: HashMap<Uri, Vec<lsp_types::TextEdit>> = HashMap::new();
+    for file in files {
+        let uri = if *file == path {
             rename.uri.clone()
         } else {
-            crate::path_to_uri(&file).ok_or("a file has no URI")?
+            crate::path_to_uri(file).ok_or("a file has no URI")?
         };
-        operations.push(DocumentChangeOperation::Op(ResourceOp::Rename(
-            lsp_types::RenameFile {
-                old_uri,
-                new_uri: crate::path_to_uri(&renamed).ok_or("a file has no URI")?,
-                options: None,
-                annotation_id: None,
-            },
-        )));
-        Ok(serde_json::to_value(lsp_types::WorkspaceEdit {
-            document_changes: Some(lsp_types::DocumentChanges::Operations(operations)),
+        let text = if *file == path {
+            rename.text.clone()
+        } else {
+            read(file).ok_or_else(|| format!("{} can't be read", file.display()))?
+        };
+        let document = Document::new(text, 0);
+        let edits = (uses.found.iter())
+            .filter(|u| project.origin(u.class).path == *file)
+            .map(|u| lsp_types::TextEdit::new(document.range(u.span.clone()), new_name.clone()))
+            .collect();
+        changes.insert(uri, edits);
+    }
+    let Some(file) = class_file else {
+        return Ok(serde_json::to_value(lsp_types::WorkspaceEdit {
+            changes: Some(changes),
             ..lsp_types::WorkspaceEdit::default()
         })
-        .expect("an edit is JSON"))
+        .expect("an edit is JSON"));
+    };
+    // The text edits first, in the files as they are, then the file.
+    use lsp_types::{DocumentChangeOperation, ResourceOp};
+    let mut operations: Vec<DocumentChangeOperation> = changes
+        .into_iter()
+        .map(|(uri, edits)| {
+            DocumentChangeOperation::Edit(lsp_types::TextDocumentEdit {
+                text_document: lsp_types::OptionalVersionedTextDocumentIdentifier {
+                    uri,
+                    version: None,
+                },
+                edits: edits.into_iter().map(lsp_types::OneOf::Left).collect(),
+            })
+        })
+        .collect();
+    let extension = file.extension().and_then(|e| e.to_str()).unwrap_or("uc");
+    let renamed = file.with_file_name(format!("{new_name}.{extension}"));
+    if renamed.exists() {
+        return Err(format!("{} already exists", renamed.display()));
     }
+    let old_uri = if file == path {
+        rename.uri.clone()
+    } else {
+        crate::path_to_uri(&file).ok_or("a file has no URI")?
+    };
+    operations.push(DocumentChangeOperation::Op(ResourceOp::Rename(
+        lsp_types::RenameFile {
+            old_uri,
+            new_uri: crate::path_to_uri(&renamed).ok_or("a file has no URI")?,
+            options: None,
+            annotation_id: None,
+        },
+    )));
+    Ok(serde_json::to_value(lsp_types::WorkspaceEdit {
+        document_changes: Some(lsp_types::DocumentChanges::Operations(operations)),
+        ..lsp_types::WorkspaceEdit::default()
+    })
+    .expect("an edit is JSON"))
+}
 
+impl Projects {
     fn problems(&mut self, request: &Request) -> Option<Vec<ProgramError>> {
         let compiled = (self.compiled.entry(request.game_dir.clone()))
             .or_insert_with(|| compiled_classes(&request.game_dir));
@@ -534,8 +610,8 @@ impl Indexed {
 
     /// Lists the folders again if they changed, and parses the files that
     /// changed since they were parsed. The project is built again if any
-    /// did.
-    fn refresh(&mut self, roots: &[PathBuf], precedences: &Precedences) {
+    /// did. Whether any did.
+    fn refresh(&mut self, roots: &[PathBuf], precedences: &Precedences) -> bool {
         if !self.index.is_current() {
             self.index = Index::new(roots);
         }
@@ -553,11 +629,12 @@ impl Indexed {
         if changed {
             self.take_apart();
         }
-        for (path, parsed) in parse_all(stale, precedences) {
+        for (path, parsed) in parse_all(stale, precedences, true) {
             // The file's table, until its document is linted again.
             self.open.remove(&path);
             self.files.insert(path, parsed);
         }
+        changed
     }
 
     /// Takes the tables back from the project, if it's built, to build it
@@ -642,6 +719,48 @@ impl Indexed {
         self.project = Some((project, classes));
     }
 
+    /// The project with every class's table in full, for a rename, which
+    /// reads what's trimmed: [`Indexed::project_with`]'s, with the files'
+    /// tables parsed again in full. It's dropped once the rename is worked
+    /// out.
+    fn full_project(
+        &mut self,
+        path: &Path,
+        table: SymbolTable,
+        precedences: &Precedences,
+    ) -> Option<(Project, ClassId)> {
+        self.project_with(path, table)?;
+        let (project, classes) = self.project.as_ref()?;
+        let roots: HashMap<&PathBuf, usize> = (self.index.files())
+            .map(|(root, file)| (file, root))
+            .collect();
+        let mut files = Vec::new();
+        let mut trimmed = Vec::new();
+        for (file, parsed) in &self.files {
+            match classes.get(file) {
+                // An open document's.
+                Some(&class) if !project.table(class).is_trimmed() => {
+                    files.push((project.origin(class).clone(), project.table(class).clone()));
+                }
+                _ if matches!(parsed.table, Table::Unparsed) => {}
+                _ => trimmed.push((file.clone(), parsed.time)),
+            }
+        }
+        for (file, parsed) in parse_all(trimmed, precedences, false) {
+            if let Table::Here(table) = parsed.table {
+                let origin = Origin {
+                    root: roots.get(&file).copied().unwrap_or(0),
+                    package: package_of(&file),
+                    path: file,
+                };
+                files.push((origin, table));
+            }
+        }
+        let project = Project::build(files);
+        let class = (project.classes()).find(|&c| project.origin(c).path == path)?;
+        Some((project, class))
+    }
+
     /// The document at `path` was closed: the project has its file's table
     /// again, parsed now, so that what it had that wasn't saved is gone.
     fn closed(&mut self, path: &Path, precedences: &Precedences) {
@@ -649,7 +768,7 @@ impl Indexed {
             return;
         }
         let time = modified(path);
-        let mut table = parse(path, precedences);
+        let mut table = parse(path, precedences, true);
         // In place, if the class and its parent are the same.
         if let Some((project, classes)) = &mut self.project
             && let Some(&class) = classes.get(path)
@@ -678,10 +797,11 @@ impl Indexed {
 }
 
 /// Parses `files`, on as many threads as there are cores, each with the
-/// parser's large stack.
+/// parser's large stack; each table trimmed, if `trim`.
 fn parse_all(
     files: Vec<(PathBuf, Option<SystemTime>)>,
     precedences: &Precedences,
+    trim: bool,
 ) -> Vec<(PathBuf, Parsed)> {
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
     let size = files.len().div_ceil(threads).max(1);
@@ -695,7 +815,7 @@ fn parse_all(
                             .map(|(path, time)| {
                                 let parsed = Parsed {
                                     time: *time,
-                                    table: Table::parsed(parse(path, precedences)),
+                                    table: Table::parsed(parse(path, precedences, trim)),
                                 };
                                 (path.clone(), parsed)
                             })
@@ -710,12 +830,18 @@ fn parse_all(
     })
 }
 
-/// The table of the class file at `path`, if it can be read and parses.
-fn parse(path: &Path, precedences: &Precedences) -> Option<SymbolTable> {
+/// The table of the class file at `path`, if it can be read and parses;
+/// trimmed, if `trim`, as soon as it's made, so that the memory dropped is
+/// used again by the next parse.
+fn parse(path: &Path, precedences: &Precedences, trim: bool) -> Option<SymbolTable> {
     let text = usagi_core::source::decode(&std::fs::read(path).ok()?);
     let options = usagi_core::ParseOptions::default();
     let parsed = std::panic::catch_unwind(|| {
         usagi_core::parse_program_with_precedences(&text, &options, precedences)
     });
-    Some(parsed.ok()?.ok()?.symbols)
+    let mut table = parsed.ok()?.ok()?.symbols;
+    if trim {
+        table.trim();
+    }
+    Some(table)
 }

@@ -168,7 +168,10 @@ one class.
 The language server answers from its project thread (`project.rs`,
 `Projects::rename`), against the index of the game's source with the
 document's last tree in its file's place (as the project lints do), and
-sends one `WorkspaceEdit` with the edits of every file.
+sends one `WorkspaceEdit` with the edits of every file. The index's tables
+are trimmed, so the rename parses the files again whole, in a project of
+its own that `prepareRename` builds and the rename reuses (see
+[LANGUAGE_SERVER.md](LANGUAGE_SERVER.md)).
 
 Refused, with the reason as the error's message, as well as phase 1's:
 

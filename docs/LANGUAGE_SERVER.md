@@ -444,9 +444,22 @@ runs against, so it should say which packages it checked.
      again when they change; then the project is built again.
    - **Each table is held once.** The project takes the files' tables
      rather than copying them, and gives them back (`Project::into_files`)
-     to be built again, with only the changed files parsed again. On Red
-     Orchestra with Darkest Hour the thread holds about 430 MB; with a
-     copy, as it was, about 720 MB.
+     to be built again, with only the changed files parsed again.
+   - **Tables are trimmed** (`SymbolTable::trim`) as they're parsed: the
+     lints read other classes' declarations and uses of names, but only the
+     linted class's calls, typed values, operators and the like, so those
+     are dropped, about half of each table. An open document's table, from
+     the worker, is whole; a trimmed one's dropped parts panic when read,
+     in debug builds. On Red Orchestra with Darkest Hour the thread holds
+     about 270 MB; with whole tables about 420 MB, and with a copy of each,
+     as it was, about 720 MB.
+   - **A rename** reads every file's table whole, so it builds a project of
+     its own: the open documents' tables, and the files parsed again whole
+     (1.3 s and about 320 MB more on Darkest Hour). The project
+     `prepareRename` builds is kept for the rename that follows it, which
+     then takes about 0.5 s, and dropped when the rename is done or
+     anything else is asked; on Linux, `malloc_trim` then gives its memory
+     back, as glibc would keep it.
    - **The document's own table** replaces its file's
      (`Project::replace_table`), so the problems are those of the text in
      the editor; a document not on disk is added. The project is built
