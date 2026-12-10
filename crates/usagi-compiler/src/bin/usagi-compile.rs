@@ -14,7 +14,7 @@ use usagi_runtime::game::{Game, find_ci};
 use usagi_runtime::ini::Ini;
 
 const USAGE: &str = "usage: usagi-compile <game or mod dir> --out <dir> [--package NAME]... \
-[--lenient] [--global-order FILE] [--global-names FILE] [--global-objects FILE]";
+[--lenient] [--cache DIR] [--global-order FILE] [--global-names FILE] [--global-objects FILE]";
 
 #[derive(Default)]
 struct Options {
@@ -22,6 +22,7 @@ struct Options {
     out: Option<PathBuf>,
     packages: Vec<String>,
     lenient: bool,
+    cache: Option<PathBuf>,
     global_order: Option<PathBuf>,
     global_names: Option<PathBuf>,
     global_objects: Option<PathBuf>,
@@ -39,6 +40,7 @@ fn parse_args() -> Result<Options, String> {
             "--out" => options.out = Some(value("--out")?.into()),
             "--package" => options.packages.push(value("--package")?),
             "--lenient" => options.lenient = true,
+            "--cache" => options.cache = Some(value("--cache")?.into()),
             "--global-order" => options.global_order = Some(value("--global-order")?.into()),
             "--global-names" => options.global_names = Some(value("--global-names")?.into()),
             "--global-objects" => options.global_objects = Some(value("--global-objects")?.into()),
@@ -92,6 +94,9 @@ fn run() -> Result<(), String> {
     let global_names = lines(&options.global_names)?;
     let global_objects = lines(&options.global_objects)?;
     let mut make = Make::new(&game, &edit_packages, &system_ini, user_ini.as_ref());
+    if let Some(cache) = &options.cache {
+        make = make.with_cache(cache.clone());
+    }
     make.lenient = options.lenient;
     make.global_order = global_order;
     make.global_names = global_names;
@@ -101,9 +106,10 @@ fn run() -> Result<(), String> {
             .get(name)
             .is_some()
     };
+    let mut wanted = Vec::new();
     for name in &edit_packages {
         let classes = find_ci(&game.root, name).and_then(|p| find_ci(&p, "Classes"));
-        let wanted = if options.packages.is_empty() {
+        let compile = if options.packages.is_empty() {
             // As UCC does, leave alone a package that's already compiled.
             if classes.is_some() && built(name) {
                 eprintln!(
@@ -117,9 +123,12 @@ fn run() -> Result<(), String> {
                 .iter()
                 .any(|p| p.eq_ignore_ascii_case(name))
         };
-        let Some(classes) = classes.filter(|_| wanted) else {
-            continue;
-        };
+        if let Some(classes) = classes.filter(|_| compile) {
+            wanted.push((name, classes));
+        }
+    }
+    make.parse_ahead(wanted.iter().map(|(_, classes)| classes.clone()).collect());
+    for (name, classes) in wanted {
         eprintln!("compiling {name}");
         let file = make.package(name, &classes, &out, &mut |w| eprintln!("{w}"), &mut |_| {})?;
         eprintln!("wrote {}", file.display());

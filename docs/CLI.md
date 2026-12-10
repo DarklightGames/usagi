@@ -294,8 +294,9 @@ A build does the following:
    depend on it, unless `--ignore-dependencies` is given. A package without
    sources is never rebuilt; if it isn't compiled either, that's an error.
 7. Checks the locked packages (see below).
-8. Parses the sources of the packages it will compile, and stops if a file
-   doesn't parse, unless `--no-check` is given. `strict` applies.
+8. With `--check`, parses the sources of the packages it will compile, and
+   stops if a file doesn't parse. `strict` applies. Without it, the
+   compiler reports what doesn't parse.
 9. Removes the out-of-date packages and runs UCC. UCC's progress messages
    are hidden unless `--verbose` is given; on a terminal, they drive the
    progress bars (see [Output](#output)).
@@ -339,6 +340,23 @@ A build does the following:
 12. Records each compiled package's sources in `.usagi-build.toml`, in the
     mod folder or the game directory. A package that failed to compile isn't
     recorded, so it's rebuilt next time.
+
+#### Reusing compiled packages
+
+With `--compiler=usagi`, a build keeps each package it compiles in
+`.usagi-cache`, next to `.usagi-build.toml` (in the mod folder or the game
+directory), with a `.gitignore` that leaves the folder out of Git. A package
+that's out of date is used again, rather than compiled, when nothing it was
+made from has changed: its sources, the `.ini` files, the compiler, and what
+it could see of the packages it was compiled against. What it can see of an
+earlier package of the build is its declarations and defaults, not the code
+of its functions and states: so after changing only a function's body, the
+packages after it are used again, with the checksums of their dependencies
+worked out again, and each is byte-for-byte what compiling it would make
+(see [COMPILER.md](COMPILER.md#reusing-packages)). The last 8 versions of
+each package are kept, so undoing a change uses the packages from before it
+again. `--clean` empties the folder, and `--no-cache` neither reads nor
+writes it.
 
 #### The build lock
 
@@ -409,7 +427,8 @@ removed (step 3), even if it matches `locked`. Nothing is locked by default.
 | `--ucc-dumpint` | Export localization with UCC's DumpInt commandlet, one UCC for each package, rather than in-process. |
 | `--debug` | Compile debug packages, for UDebugger. |
 | `--ignore-dependencies` | Don't rebuild the packages after one that changed. |
-| `--no-check` | Don't parse the sources before compiling. |
+| `--no-cache` | With `--compiler=usagi`, compile every out-of-date package, rather than using one compiled before again (see [Reusing compiled packages](#reusing-compiled-packages)). |
+| `--check` | Parse the sources before compiling, and stop if a file doesn't parse. |
 | `-v`, `--verbose` | Show all of UCC's output. |
 | `--progress WHEN` | When to show live progress bars: `auto` (the default: when standard output is a terminal), `always` or `never`. Overrides `build.progress`. |
 

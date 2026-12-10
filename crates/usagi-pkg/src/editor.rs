@@ -152,6 +152,47 @@ pub struct PackageEditor {
     data: Vec<Data>,
     snapshot: SnapshotCache,
     names: NameIndex,
+    /// The versioned exports that may have changed since the last snapshot,
+    /// if the editor is told ([`track_changes`](PackageEditor::track_changes)).
+    changes: Option<Arc<Changes>>,
+}
+
+/// Which versioned exports' data may have changed, as whoever changes them
+/// says: a [`snapshot`](PackageEditor::snapshot) then asks only those for
+/// their version (see [`PackageEditor::track_changes`]).
+#[derive(Debug, Default)]
+pub struct Changes {
+    marked: std::sync::Mutex<Vec<usize>>,
+    all: std::sync::atomic::AtomicBool,
+}
+
+impl Changes {
+    /// The version of export `export` (its index in the export table) may
+    /// have changed.
+    pub fn mark(&self, export: usize) {
+        self.marked.lock().expect("lock").push(export);
+    }
+
+    /// Any export's version may have changed.
+    pub fn mark_all(&self) {
+        self.all.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Which exports, of `len`, may have changed since this was last asked:
+    /// `None` for all of them.
+    fn take(&self, len: usize) -> Option<Vec<bool>> {
+        let marked = std::mem::take(&mut *self.marked.lock().expect("lock"));
+        if self.all.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            return None;
+        }
+        let mut changed = vec![false; len];
+        for export in marked {
+            if let Some(changed) = changed.get_mut(export) {
+                *changed = true;
+            }
+        }
+        Some(changed)
+    }
 }
 
 /// The name table's first index of each name, as it is and with ASCII
@@ -193,6 +234,7 @@ impl PackageEditor {
             tables,
             data,
             snapshot: SnapshotCache::default(),
+            changes: None,
         }
     }
 
@@ -329,7 +371,7 @@ impl PackageEditor {
             Some(index) => index,
             None => {
                 self.tables.names.push(NameEntry {
-                    name: name.to_string(),
+                    name: name.into(),
                     flags: NEW_NAME_FLAGS,
                 });
                 let at = self.tables.names.len() - 1;
@@ -422,6 +464,19 @@ impl PackageEditor {
         self.push(class, outer, name, flags, Data::New(Box::new(data)))
     }
 
+    /// From now on, a versioned export's
+    /// ([`add_versioned`](PackageEditor::add_versioned)) version only
+    /// changes when the [`Changes`] returned are told so: a
+    /// [`snapshot`](PackageEditor::snapshot) asks only the exports marked
+    /// since the last one (and new ones) for their version, rather than
+    /// every export.
+    pub fn track_changes(&mut self) -> Arc<Changes> {
+        let changes = Arc::new(Changes::default());
+        changes.mark_all();
+        self.changes = Some(Arc::clone(&changes));
+        changes
+    }
+
     /// Adds an export as [`add`](PackageEditor::add) does, whose data
     /// doesn't depend on its offset and is the same as long as `version`
     /// returns the same: [`snapshot`](PackageEditor::snapshot) makes it
@@ -480,8 +535,23 @@ impl PackageEditor {
         // What's made this time, after the rest.
         let mut pending = Vec::new();
         let mut tables = self.tables.clone();
+        let changed = self
+            .changes
+            .as_ref()
+            .and_then(|changes| changes.take(self.data.len()));
         for (i, data) in self.data.iter().enumerate() {
             let kept = cache.at[i];
+            // Unchanged since the last time, as it says.
+            if let (Some(changed), Some((Some(was), at, size)), Data::Versioned(_, version)) =
+                (&changed, kept, data)
+                && !changed[i]
+            {
+                debug_assert_eq!(was, version(), "export {i} changed unmarked");
+                let export = &mut tables.exports[i];
+                export.serial_size = u32::try_from(size).expect("an export's data is under 4 GiB");
+                export.serial_offset = (size != 0).then_some(at as u32);
+                continue;
+            }
             let make = |at: usize| match data {
                 Data::Original(original) => packages
                     .resave(&self.package, *original, at)
