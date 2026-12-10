@@ -1622,7 +1622,7 @@ fn build_live(dir: &Path, args: &[&str], lang: &str) -> (i32, String) {
 fn build_shows_live_progress() {
     let dir = game();
     let root = dir.path();
-    let (code, out) = build_live(root, &[], "C.UTF-8");
+    let (code, out) = build_live(root, &["--check"], "C.UTF-8");
     assert_eq!(code, 0, "{}", out);
     assert!(out.contains("usagi build mod: Mod"), "{}", out);
     assert!(out.contains("(3 of 3 packages out of date)"), "{}", out);
@@ -1648,6 +1648,8 @@ fn build_shows_live_progress() {
     assert_eq!(code, 0, "{}", out);
     assert!(out.contains("Compiling C"), "{}", out);
     assert!(out.contains("1 compiled · 2 up to date"), "{}", out);
+    // The sources aren't checked without --check.
+    assert!(!out.contains("Checked sources"), "{}", out);
 
     let (code, out) = build_live(root, &[], "C.UTF-8");
     assert_eq!(code, 0, "{}", out);
@@ -1690,7 +1692,7 @@ fn build_live_progress_collects_errors() {
         "class B extends A;\nfunction {\n",
     )
     .unwrap();
-    let (code, out) = build_live(root, &[], "C");
+    let (code, out) = build_live(root, &["--check"], "C");
     assert_eq!(code, 1, "{}", out);
     assert!(out.contains("x Checked sources"), "{}", out);
     assert!(out.contains("1 of 4 files didn't parse"), "{}", out);
@@ -1740,7 +1742,7 @@ fn build_progress_setting() {
 
 #[cfg(unix)]
 #[test]
-fn build_stops_on_syntax_errors() {
+fn build_with_check_stops_on_syntax_errors() {
     let dir = game();
     let root = dir.path();
     fs::write(
@@ -1748,13 +1750,16 @@ fn build_stops_on_syntax_errors() {
         "class B extends A;\nfunction {\n",
     )
     .unwrap();
-    let (code, out) = build(root, &[]);
+    let (code, out) = build(root, &["--check"]);
     assert_eq!(code, 1, "{}", out);
     assert!(out.contains("1 file didn't parse"), "{}", out);
+    assert!(out.contains("leave out --check"), "{}", out);
     assert!(out.contains("B.uc"), "{}", out);
     assert_eq!(made(root), "");
-    let (code, out) = build(root, &["--no-check"]);
+    // Without it, the sources go to the compiler as they are.
+    let (code, out) = build(root, &[]);
     assert_eq!(code, 0, "{}", out);
+    assert!(!out.contains("didn't parse"), "{}", out);
     assert_eq!(made(root), "A\nB\nC\n");
 }
 

@@ -972,7 +972,7 @@ fn check_sources(
     )
     .map_err(|e| e.to_string())?;
     println!(
-        "Not compiling: {} {} didn't parse (use --no-check to compile anyway)",
+        "Not compiling: {} {} didn't parse (leave out --check to compile anyway)",
         reports.len(),
         if reports.len() == 1 { "file" } else { "files" }
     );

@@ -658,9 +658,10 @@ pub struct BuildArgs {
     #[arg(long)]
     pub no_cache: bool,
 
-    /// Don't parse the packages before compiling them.
+    /// Parse the packages' sources before compiling them, and don't compile
+    /// if a file doesn't parse.
     #[arg(long)]
-    pub no_check: bool,
+    pub check: bool,
 
     /// Print all of UCC's output.
     #[arg(long, short)]

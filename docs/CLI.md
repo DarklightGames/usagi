@@ -294,8 +294,9 @@ A build does the following:
    depend on it, unless `--ignore-dependencies` is given. A package without
    sources is never rebuilt; if it isn't compiled either, that's an error.
 7. Checks the locked packages (see below).
-8. Parses the sources of the packages it will compile, and stops if a file
-   doesn't parse, unless `--no-check` is given. `strict` applies.
+8. With `--check`, parses the sources of the packages it will compile, and
+   stops if a file doesn't parse. `strict` applies. Without it, the
+   compiler reports what doesn't parse.
 9. Removes the out-of-date packages and runs UCC. UCC's progress messages
    are hidden unless `--verbose` is given; on a terminal, they drive the
    progress bars (see [Output](#output)).
@@ -427,7 +428,7 @@ removed (step 3), even if it matches `locked`. Nothing is locked by default.
 | `--debug` | Compile debug packages, for UDebugger. |
 | `--ignore-dependencies` | Don't rebuild the packages after one that changed. |
 | `--no-cache` | With `--compiler=usagi`, compile every out-of-date package, rather than using one compiled before again (see [Reusing compiled packages](#reusing-compiled-packages)). |
-| `--no-check` | Don't parse the sources before compiling. |
+| `--check` | Parse the sources before compiling, and stop if a file doesn't parse. |
 | `-v`, `--verbose` | Show all of UCC's output. |
 | `--progress WHEN` | When to show live progress bars: `auto` (the default: when standard output is a terminal), `always` or `never`. Overrides `build.progress`. |
 
