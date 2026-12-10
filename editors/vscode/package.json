@@ -4,6 +4,7 @@
   "description": "UnrealScript (Unreal Engine 2) diagnostics, fixes and formatting from usagi's language server",
   "version": "0.6.0",
   "publisher": "darklightgames",
+  "icon": "icon.png",
   "private": true,
   "license": "MIT",
   "repository": {
