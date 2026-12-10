@@ -14,7 +14,8 @@
 //! `USAGI_MUTATE_PACKAGES` lists the packages to mutate (default
 //! `DH_Artillery`), `USAGI_MUTATE_STRIDE` takes every nth site (default 1),
 //! `USAGI_MUTATE_EXAMPLES` how many examples to show of each kind of
-//! disagreement (default 3).
+//! disagreement (default 3), and `USAGI_MUTATE_VERBOSE` lists the functions
+//! left out, and why.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -593,6 +594,9 @@ fn lints_agree_with_the_compiler_on_mutated_code() {
                     &job,
                 );
                 if !matches!(base, Some(Ok(()))) {
+                    if std::env::var("USAGI_MUTATE_VERBOSE").is_ok() {
+                        eprintln!("left out {path}.{}: {:?}", job.name, base);
+                    }
                     tally.skipped_functions += 1;
                     continue;
                 }

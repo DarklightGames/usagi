@@ -2803,6 +2803,53 @@ fn types_it_cant_know_arent_checked() {
 }
 
 #[test]
+fn whole_arrays_fit_only_arrays_of_the_same_kind() {
+    let items = "class Item extends Object;\n";
+    let big = "class Big extends Item;\n";
+    let source = "class T extends Object;\n\
+        var array<int> Ints;\n\
+        var array<float> Floats;\n\
+        var array<Item> Items;\n\
+        var array<Big> Bigs;\n\
+        var array<int> Pair[2];\n\
+        var int Fixed[3];\n\
+        function Take(array<Item> A) {}\n\
+        function TakeOut(out array<Item> A) {}\n\
+        function array<int> Give() { return Fixed; }\n\
+        function Total() { local int I; local float F; local string S;\n\
+        \x20   Ints = Floats;\n\
+        \x20   Ints = Ints;\n\
+        \x20   Ints = 1;\n\
+        \x20   I = Ints;\n\
+        \x20   Take(Bigs);\n\
+        \x20   TakeOut(Bigs);\n\
+        \x20   Take(Ints);\n\
+        \x20   Take(None);\n\
+        \x20   Pair[0] = I;\n\
+        \x20   Pair = Fixed;\n\
+        \x20   I = ArrayCount(Fixed) + ArrayCount(Pair);\n\
+        \x20   I = ArrayCount(Ints);\n\
+        \x20   I = ArrayCount(I);\n\
+        \x20   I = ArrayCount(Fixed[0]);\n\
+        }\n";
+    let sources = [TYPED_OBJECT, items, big, source];
+    assert_eq!(
+        problems_of(Lint::TypeMismatch, &sources),
+        found(&[
+            (10, "Fixed"),
+            (12, "Floats"),
+            (14, "1"),
+            (15, "Ints"),
+            (23, "Ints"),
+            (24, "I"),
+            (25, "Fixed[0]"),
+            (18, "Ints"),
+            (19, "None"),
+        ])
+    );
+}
+
+#[test]
 fn operators_are_the_overload_ucc_picks() {
     let object = "class Object;\n\
         struct Vector { var float X, Y, Z; };\n\
@@ -2872,6 +2919,7 @@ fn operators_are_the_overload_ucc_picks() {
             (8, "-Fl"),
             (10, "-HALF"),
             (12, "rot(1, 2, 3)"),
+            (13, "1"),
             (14, "P.default.Health"),
             (15, "default.Health"),
             (19, "V + V"),
@@ -2885,6 +2933,7 @@ fn operators_are_the_overload_ucc_picks() {
             (33, "V + Pl"),
             // An operator no overload takes is reported after the places.
             (24, "P == 1"),
+            (29, "I ** I"),
         ])
     );
     assert_eq!(

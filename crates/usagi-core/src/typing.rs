@@ -121,7 +121,12 @@ fn declared(project: &Project, lookup: Lookup) -> Option<Typed> {
 pub(crate) fn typed(kind: &SymbolKind, class: ClassId) -> Option<Typed> {
     let (type_, static_array) = match kind {
         SymbolKind::Function { return_type, .. } => (return_type.clone()?, false),
-        _ => (kind.type_()?.clone(), kind.array_size().is_some()),
+        // `array<int> X[2]` is a static array of `int`: UCC sets the size
+        // after the `array`, which it forgets (`GetVarType`).
+        _ => match (kind.type_()?, kind.array_size()) {
+            (TypeRef::Array(element), Some(_)) => (element.as_ref().clone(), true),
+            (type_, size) => (type_.clone(), size.is_some()),
+        },
     };
     Some(Typed {
         type_,

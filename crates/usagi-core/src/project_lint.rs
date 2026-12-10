@@ -1021,6 +1021,30 @@ fn type_mismatches(context: &Context, class: ClassId, errors: &mut Vec<ProgramEr
                     Site::Named(what.clone()),
                 )
             }
+            Target::StaticArray => {
+                // `ArrayCount` of a function that's declared is a call.
+                let name = crate::ast::Identifier::new("arraycount");
+                if project
+                    .lookup(class, Namespace::Function, &name)
+                    .found()
+                    .is_some()
+                {
+                    continue;
+                }
+                if let Some(value) = tc::value_of(project, class, typed.scope, &typed.value)
+                    && !matches!(value.ty, tc::Ty::Fixed(_))
+                {
+                    report(
+                        Lint::TypeMismatch,
+                        format!(
+                            "the argument of `ArrayCount` must be a static array, not a `{}`",
+                            value.ty.display(project)
+                        ),
+                        typed.span,
+                    );
+                }
+                continue;
+            }
             Target::Case { subject } => match tc::value_of(project, class, typed.scope, subject) {
                 // A `None` subject has no type to hold the labels to.
                 Some(subject) if subject.ty != tc::Ty::None => {

@@ -33,6 +33,11 @@ pub enum Ty {
     Class(ClassId),
     /// The literal `None`, which fits any object.
     None,
+    /// A dynamic array of elements of a type.
+    Array(Box<Ty>),
+    /// A static array (`var int X[4]`) of elements of a type. Its size isn't
+    /// tracked: two static arrays are taken to be the same size.
+    Fixed(Box<Ty>),
 }
 
 /// A value: its type and, if it's a constant number, its value.
@@ -59,7 +64,21 @@ impl Ty {
             Ty::Pod(PodType::Name) => BaseType::Name,
             Ty::Struct(declaration) => BaseType::of_struct(&project.symbol(*declaration).name),
             Ty::Object(_) | Ty::Class(_) | Ty::None => BaseType::Object,
+            // Arrays take no conversion: callers see that first.
+            Ty::Array(_) | Ty::Fixed(_) => BaseType::Object,
         }
+    }
+
+    /// An array's elements' type, or the type itself.
+    fn innermost(&self) -> &Ty {
+        match self {
+            Ty::Array(element) | Ty::Fixed(element) => element.innermost(),
+            other => other,
+        }
+    }
+
+    fn is_array(&self) -> bool {
+        matches!(self, Ty::Array(_) | Ty::Fixed(_))
     }
 
     /// The type as source writes it.
@@ -90,6 +109,8 @@ impl fmt::Display for Display<'_> {
             Ty::Object(class) => write!(f, "{}", self.project.name(*class)),
             Ty::Class(class) => write!(f, "class<{}>", self.project.name(*class)),
             Ty::None => write!(f, "None"),
+            Ty::Array(element) => write!(f, "array<{}>", element.display(self.project)),
+            Ty::Fixed(element) => write!(f, "{}[]", element.display(self.project)),
         }
     }
 }
@@ -117,17 +138,20 @@ pub enum Fit {
 
 /// The type a declaration's `TypeRef` names, in `class`.
 pub fn resolve(project: &Project, typed: &Typed) -> Option<Ty> {
-    if typed.static_array {
-        return None;
-    }
-    resolve_ref(project, typed.class, &typed.type_)
+    let ty = resolve_ref(project, typed.class, &typed.type_)?;
+    Some(if typed.static_array {
+        Ty::Fixed(Box::new(ty))
+    } else {
+        ty
+    })
 }
 
 fn resolve_ref(project: &Project, class: ClassId, type_: &TypeRef) -> Option<Ty> {
     match type_ {
         TypeRef::Pod(pod) => Some(Ty::Pod(*pod)),
-        // Dynamic arrays aren't checked.
-        TypeRef::Array(_) => None,
+        TypeRef::Array(element) => {
+            resolve_ref(project, class, element).map(|e| Ty::Array(Box::new(e)))
+        }
         TypeRef::Class(name) => project.class_from(class, name).map(Ty::Class),
         // A class of that name hides a struct or enum (`FindObject` before
         // `FindField` in `GetVarType`, `Editor/Src/UnScrCom.cpp`).
@@ -478,14 +502,24 @@ pub fn parameters(project: &Project, function: Declaration) -> Vec<Parameter<'_>
             };
             Some(Parameter {
                 name: symbol.name.as_str(),
-                ty: if array_size.is_some() {
-                    None
-                } else {
-                    resolve_ref(project, function.class, type_)
+                ty: match (type_, array_size) {
+                    // `array<int> X[2]` is a static array of `int`.
+                    (TypeRef::Array(element), Some(_)) => {
+                        resolve_ref(project, function.class, element)
+                            .map(|ty| Ty::Fixed(Box::new(ty)))
+                    }
+                    (type_, Some(_)) => resolve_ref(project, function.class, type_)
+                        .map(|ty| Ty::Fixed(Box::new(ty))),
+                    (type_, None) => resolve_ref(project, function.class, type_),
                 },
                 wants: Wants {
                     coerce: modifiers.contains(&FunctionArgumentModifier::Coerce),
-                    out: modifiers.contains(&FunctionArgumentModifier::Out),
+                    // A dynamic array's elements keep only some of the
+                    // parameter's flags (`CPF_PropagateToArrayInner`), not
+                    // `out`: what's matched is no l-value, and the elements
+                    // generalize as in any other place.
+                    out: modifiers.contains(&FunctionArgumentModifier::Out)
+                        && !(matches!(type_, TypeRef::Array(_)) && array_size.is_none()),
                 },
             })
         })
@@ -508,7 +542,7 @@ pub fn return_type(project: &Project, function: Declaration) -> Option<Ty> {
 pub fn fit(project: &Project, place: &Ty, value: &Ty, wants: Wants) -> Fit {
     if wants.out {
         // An l-value of exactly the type; a struct may extend it.
-        let identity = !matches!(place, Ty::Struct(_));
+        let identity = !matches!(place.innermost(), Ty::Struct(_));
         return if matches(project, place, value, identity) {
             Fit::Matches
         } else {
@@ -517,6 +551,10 @@ pub fn fit(project: &Project, place: &Ty, value: &Ty, wants: Wants) -> Fit {
     }
     if matches(project, place, value, false) {
         return Fit::Matches;
+    }
+    // Arrays can't be converted (`Array mismatch`).
+    if place.is_array() || value.is_array() {
+        return Fit::Mismatch;
     }
     if matches!(place, Ty::Enum(_) | Ty::Object(_) | Ty::Class(_)) {
         return Fit::Mismatch;
@@ -545,6 +583,10 @@ fn matches(project: &Project, place: &Ty, value: &Ty, identity: bool) -> bool {
         (Ty::Class(a), Ty::Class(b)) => project.is_subclass(*b, *a),
         // A class is an object of the class `Class`, which extends `Object`.
         (Ty::Object(a), Ty::Class(_)) => !identity && is_root(project, *a),
+        // The same kind of array, of elements that match.
+        (Ty::Array(a), Ty::Array(b)) | (Ty::Fixed(a), Ty::Fixed(b)) => {
+            matches(project, a, b, identity)
+        }
         _ => false,
     }
 }
@@ -588,6 +630,9 @@ fn cost(project: &Project, place: &Ty, value: &Ty, wants: Wants) -> Option<u32> 
             _ => 0,
         };
         return Some(1 + depth);
+    }
+    if place.is_array() || value.is_array() {
+        return None;
     }
     if matches!(place, Ty::Enum(_) | Ty::Object(_) | Ty::Class(_)) {
         return None;

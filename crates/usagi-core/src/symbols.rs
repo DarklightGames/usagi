@@ -494,6 +494,8 @@ pub enum Target {
     /// An argument of `Insert` or `Remove`, an `int`, if `receiver` is a
     /// dynamic array.
     ArrayMethod { receiver: Operand, what: String },
+    /// The argument of `ArrayCount`, which must be a static array.
+    StaticArray,
 }
 
 /// The type a [`Target::Wants`] wants.
@@ -2471,6 +2473,11 @@ impl Resolver<'_> {
             Expression::Identifier(name) if name.eq_ignore_ascii_case("assert") => {
                 if let [condition] = arguments[..] {
                     self.condition("assert", condition);
+                }
+            }
+            Expression::Identifier(name) if name.eq_ignore_ascii_case("arraycount") => {
+                if let [argument] = arguments[..] {
+                    self.typed(argument, Target::StaticArray);
                 }
             }
             Expression::MemberAccess { operand, target }
