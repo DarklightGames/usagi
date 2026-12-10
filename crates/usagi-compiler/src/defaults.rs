@@ -42,6 +42,24 @@ pub(crate) struct Building {
     /// The game's `.ini` files, which UCC applies to the defaults of the
     /// classes it loaded from packages (`UObject::LoadConfig`).
     pub config: Option<Arc<Config>>,
+    /// Where the lookups by load order are noted, if anywhere.
+    pub queries: Option<QueryLog>,
+}
+
+/// Where lookups by load order are noted.
+pub(crate) type QueryLog = Arc<std::sync::Mutex<Vec<LoadOrderQuery>>>;
+
+/// A lookup of an object by its name among the packages loaded so far
+/// ([`loaded_named_by_load_order`]), whose answer depends on what was loaded
+/// before it, and in what order: what was asked, how many packages had been
+/// asked for since the build started (`Packages::request_count`), and the
+/// answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadOrderQuery {
+    pub requests: usize,
+    pub class: Option<String>,
+    pub name: String,
+    pub answer: Option<String>,
 }
 
 /// The `.ini` files that give config properties' values, and which packages
@@ -339,36 +357,17 @@ impl Resolver<'_> {
     /// first. One of the class given, if any, else the first of the name.
     fn loaded_named_by_load_order(&self, class: Option<&str>, name: &str) -> Option<String> {
         let packages = self.building.compiled.packages();
-        let mut other = None;
-        for package in packages.load_order().iter().rev() {
-            let Some(loaded) = packages.get(package) else {
-                continue;
-            };
-            for (i, export) in loaded.exports().iter().enumerate().rev() {
-                if !loaded.name(export.object_name).eq_ignore_ascii_case(name) {
-                    continue;
-                }
-                // A class's class is `Core.Class`, written as no class.
-                let class_name = match export.class {
-                    ObjectRef::Null => "class".to_string(),
-                    of => loaded
-                        .full_path(of)
-                        .map(|p| p.rsplit('.').next().unwrap_or_default().to_lowercase())
-                        .unwrap_or_default(),
-                };
-                if class_name == "package" {
-                    continue;
-                }
-                let Some(full) = loaded.full_path(ObjectRef::Export(i)) else {
-                    continue;
-                };
-                if class.is_none_or(|c| c.eq_ignore_ascii_case(&class_name)) {
-                    return Some(full);
-                }
-                other.get_or_insert(full);
-            }
+        let requests = packages.request_count();
+        let answer = loaded_named_by_load_order(packages, class, name);
+        if let Some(queries) = &self.building.queries {
+            queries.lock().expect("lock").push(LoadOrderQuery {
+                requests,
+                class: class.map(str::to_string),
+                name: name.to_string(),
+                answer: answer.clone(),
+            });
         }
-        other
+        answer
     }
 
     /// The full path of the object `Package.Name` stands for when the package
@@ -386,7 +385,11 @@ impl Resolver<'_> {
         let suffix = format!(".{}", name.to_lowercase());
         let mut exact = false;
         let mut found: Vec<(bool, Option<usize>, usize, String)> = Vec::new();
-        for (i, export) in loaded.exports().iter().enumerate() {
+        // Only the objects of that name can be it.
+        let index = self.building.compiled.packages().export_index(package)?;
+        let named = index.by_name.get(&name.to_lowercase());
+        for &i in named.into_iter().flatten() {
+            let export = &loaded.exports()[i];
             let Some(full) = loaded.full_path(ObjectRef::Export(i)) else {
                 continue;
             };
@@ -793,4 +796,62 @@ pub(crate) fn serialize(
         &mut |o| hooks.map_or(o, |h| h.object(o)),
     );
     usagi_pkg::write_properties(&mapped, &mut Indexes(indexes))
+}
+
+/// [`Resolver::loaded_named`] without the global object array: the objects
+/// of the packages loaded so far, the newest package first (a package named
+/// `Package.Name` earlier, as a value or by the code, is loaded, as UCC loads
+/// it), and in a package the last export first. One of the class given, if
+/// any, else the first of the name.
+pub(crate) fn loaded_named_by_load_order(
+    packages: &usagi_pkg::Packages,
+    class: Option<&str>,
+    name: &str,
+) -> Option<String> {
+    loaded_named_in(
+        &packages.load_order(),
+        &mut |p| packages.get(p),
+        class,
+        name,
+    )
+}
+
+/// [`loaded_named_by_load_order`] with the packages loaded in `order`, each
+/// got by `get`.
+pub(crate) fn loaded_named_in(
+    order: &[String],
+    get: &mut dyn FnMut(&str) -> Option<Arc<usagi_pkg::Package>>,
+    class: Option<&str>,
+    name: &str,
+) -> Option<String> {
+    let mut other = None;
+    for package in order.iter().rev() {
+        let Some(loaded) = get(package) else {
+            continue;
+        };
+        for (i, export) in loaded.exports().iter().enumerate().rev() {
+            if !loaded.name(export.object_name).eq_ignore_ascii_case(name) {
+                continue;
+            }
+            // A class's class is `Core.Class`, written as no class.
+            let class_name = match export.class {
+                ObjectRef::Null => "class".to_string(),
+                of => loaded
+                    .full_path(of)
+                    .map(|p| p.rsplit('.').next().unwrap_or_default().to_lowercase())
+                    .unwrap_or_default(),
+            };
+            if class_name == "package" {
+                continue;
+            }
+            let Some(full) = loaded.full_path(ObjectRef::Export(i)) else {
+                continue;
+            };
+            if class.is_none_or(|c| c.eq_ignore_ascii_case(&class_name)) {
+                return Some(full);
+            }
+            other.get_or_insert(full);
+        }
+    }
+    other
 }

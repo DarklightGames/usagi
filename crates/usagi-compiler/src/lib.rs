@@ -11,6 +11,7 @@
 //! against one UCC wrote.
 
 mod build;
+mod cache;
 mod compile;
 mod declare;
 mod defaults;

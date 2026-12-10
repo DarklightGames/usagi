@@ -197,16 +197,19 @@ impl Values {
     /// subclass's own (`UObject::InitProperties`, which copies the
     /// superclass's defaults).
     pub fn inherit(layout: Arc<Layout>, parent: &Values) -> Values {
-        let mut values = Values::zero(layout);
-        for (i, property) in values.layout.clone().properties().iter().enumerate() {
+        // Each slot made once: the parent's value, or else zero.
+        let mut slots = Vec::with_capacity(layout.slots());
+        for (i, property) in layout.properties().iter().enumerate() {
+            let from = layout.inherited(&parent.layout, i);
             for index in 0..property.array_dim {
-                if let Some(value) = values.inherited(parent, i, index) {
-                    let value = value.clone();
-                    values.set(i, index, value);
-                }
+                slots.push(
+                    from.and_then(|p| parent.get(p, index))
+                        .cloned()
+                        .unwrap_or_else(|| Value::zero(&property.ty)),
+                );
             }
         }
-        values
+        Values { layout, slots }
     }
 
     pub fn layout(&self) -> &Arc<Layout> {

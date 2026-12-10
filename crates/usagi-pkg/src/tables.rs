@@ -52,7 +52,7 @@ impl ObjectRef {
 /// An entry of the name table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NameEntry {
-    pub name: String,
+    pub name: std::sync::Arc<str>,
     /// Object flags (`RF_*`); the engine only loads a name whose flags have
     /// one of the `LoadFor*` bits of the current context.
     pub flags: u32,
@@ -101,10 +101,19 @@ pub struct Tables {
 /// Reads and checks the tables of the package `bytes`, whose summary is
 /// `summary`.
 pub fn read(bytes: &[u8], summary: &Summary) -> Result<Tables> {
-    let mut r = Reader::new(bytes);
+    read_parts(Reader::new(bytes), Reader::new(bytes), bytes.len(), summary)
+}
 
-    r.seek(summary.name_offset as usize);
-    let names = read_names(&mut r, summary)?;
+/// The tables, from the parts of a file of `size` bytes with the names
+/// (`names`) and with the import and export tables (`r`).
+pub(crate) fn read_parts(
+    mut names: Reader,
+    mut r: Reader,
+    size: usize,
+    summary: &Summary,
+) -> Result<Tables> {
+    names.seek(summary.name_offset as usize);
+    let names = read_names(&mut names, summary)?;
     let name_count = names.len();
     let name = |r: &mut Reader, object: &dyn Fn() -> String, field: &str| {
         let index = r.index("import or export table")?;
@@ -155,14 +164,14 @@ pub fn read(bytes: &[u8], summary: &Summary) -> Result<Tables> {
             .map(|offset| {
                 u32::try_from(offset)
                     .ok()
-                    .filter(|&o| u64::from(o) + u64::from(serial_size) <= bytes.len() as u64)
+                    .filter(|&o| u64::from(o) + u64::from(serial_size) <= size as u64)
                     .ok_or_else(|| {
                         invalid(format!(
                             "{}: its data ({} bytes at offset {}) isn't in the file ({} bytes)",
                             object(),
                             serial_size,
                             offset,
-                            bytes.len()
+                            size
                         ))
                     })
             })
@@ -197,7 +206,7 @@ fn read_names(r: &mut Reader, summary: &Summary) -> Result<Vec<NameEntry>> {
             r.c_string("name table")?
         };
         names.push(NameEntry {
-            name: name.chars().take(MAX_NAME_LEN).collect(),
+            name: name.chars().take(MAX_NAME_LEN).collect::<String>().into(),
             flags: r.u32("name table")?,
         });
     }

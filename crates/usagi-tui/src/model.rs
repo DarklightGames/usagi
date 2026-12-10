@@ -782,7 +782,7 @@ pub fn names(package: &Package) -> Table {
             .map(|(i, entry)| {
                 vec![
                     i.to_string(),
-                    entry.name.clone(),
+                    entry.name.to_string(),
                     format!("0x{:08X}", entry.flags),
                 ]
             })

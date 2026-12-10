@@ -254,6 +254,8 @@ struct FunctionsInfo {
 struct ClassIndex {
     exports: usize,
     classes: Arc<HashMap<String, usize>>,
+    /// Each class's export and name, as the package names it.
+    names: Arc<Vec<(usize, Arc<str>)>>,
 }
 
 impl ClassIndex {
@@ -261,6 +263,7 @@ impl ClassIndex {
         ClassIndex {
             exports: 0,
             classes: Arc::default(),
+            names: Arc::default(),
         }
         .extended(package)
     }
@@ -277,7 +280,11 @@ impl ClassIndex {
                     added
                         .get_or_insert_with(|| (*self.classes).clone())
                         .entry(name)
-                        .or_insert(i);
+                        .or_insert_with(|| {
+                            Arc::make_mut(&mut self.names)
+                                .push((i, Arc::clone(&package.names()[export.object_name].name)));
+                            i
+                        });
                 }
             }
         }
@@ -294,11 +301,13 @@ impl ClassIndex {
     fn replaced_by(self, package: &Package) -> ClassIndex {
         let exports = package.exports();
         let kept = self.exports <= exports.len()
-            && self.classes.iter().all(|(name, &i)| {
-                let export = &exports[i];
+            && self.names.iter().all(|(i, name)| {
+                let export = &exports[*i];
+                // A name kept from the package before is the same `Arc`.
+                let now = &package.names()[export.object_name].name;
                 export.class == ObjectRef::Null
                     && export.outer == ObjectRef::Null
-                    && package.name(export.object_name).eq_ignore_ascii_case(name)
+                    && (Arc::ptr_eq(now, name) || now.eq_ignore_ascii_case(name))
             });
         if kept {
             self.extended(package)
@@ -353,6 +362,55 @@ pub struct Packages {
     /// Each package's classes (exports of no class and no outer), by
     /// lowercase name: the first of a name.
     classes: RwLock<HashMap<String, ClassIndex>>,
+    /// Each package's [`ExportIndex`], with the package it's of.
+    indexes: RwLock<HashMap<String, IndexOf>>,
+    /// Whether [`get`](Packages::get) notes the packages it's asked for,
+    /// and those it has: by lowercase name, each once, first asked first.
+    recording: std::sync::atomic::AtomicBool,
+    requests: Mutex<(Vec<Request>, std::collections::HashSet<String>)>,
+}
+
+/// What [`Packages`] was asked to do, as noted since
+/// [`record_requests`](Packages::record_requests).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Request {
+    /// The first [`get`](Packages::get) of a package, by lowercase name,
+    /// whether it was found or not.
+    Get(String),
+    /// An [`add`](Packages::add) of a package, by lowercase name, that
+    /// loaded it: none of that name had been.
+    Add(String),
+}
+
+/// A package, and its exports' index.
+type IndexOf = (Arc<Package>, Arc<ExportIndex>);
+
+/// A package's exports by path and by name, to find objects without going
+/// through every export (see [`Packages::export_index`]).
+#[derive(Debug, Default)]
+pub struct ExportIndex {
+    /// Each export by its lowercase [full path](Package::full_path); of
+    /// exports at one path, the last.
+    pub by_path: HashMap<String, usize>,
+    /// The exports whose lowercase full path ends in each name (after its
+    /// last `.`), in order.
+    pub by_name: HashMap<String, Vec<usize>>,
+}
+
+impl ExportIndex {
+    fn of(package: &Package) -> ExportIndex {
+        let mut index = ExportIndex::default();
+        for i in 0..package.exports().len() {
+            let path = package
+                .full_path(ObjectRef::Export(i))
+                .expect("an export has a name, so a path")
+                .to_lowercase();
+            let name = path.rsplit('.').next().unwrap_or_default();
+            index.by_name.entry(name.to_string()).or_default().push(i);
+            index.by_path.insert(path, i);
+        }
+        index
+    }
 }
 
 impl Packages {
@@ -373,6 +431,7 @@ impl Packages {
         self.structs.remove(&name);
         self.functions.remove(&name);
         self.resolved.remove(&name);
+        self.indexes.write().expect("lock").remove(&name);
         {
             let mut classes = self.classes.write().expect("lock");
             if let Some(index) = classes.remove(&name) {
@@ -385,9 +444,33 @@ impl Packages {
             .expect("lock")
             .insert(name.clone(), Some(Arc::clone(&package)));
         if !matches!(replaced, Some(Some(_))) {
+            if self.recording.load(std::sync::atomic::Ordering::Relaxed) {
+                let mut requests = self.requests.lock().expect("lock");
+                requests.1.insert(name.clone());
+                requests.0.push(Request::Add(name.clone()));
+            }
             self.order.write().expect("lock").push(name);
         }
         package
+    }
+
+    /// The exports of package `name` by path and by name, worked out the
+    /// first time they're asked for and kept until the package is replaced
+    /// ([`add`](Packages::add)). `None` if there's no such package.
+    pub fn export_index(&self, name: &str) -> Option<Arc<ExportIndex>> {
+        let package = self.get(name)?;
+        let key = name.to_lowercase();
+        if let Some((of, index)) = self.indexes.read().expect("lock").get(&key)
+            && Arc::ptr_eq(of, &package)
+        {
+            return Some(Arc::clone(index));
+        }
+        let index = Arc::new(ExportIndex::of(&package));
+        self.indexes
+            .write()
+            .expect("lock")
+            .insert(key, (package, Arc::clone(&index)));
+        Some(index)
     }
 
     /// The names (lower case) of the packages read or added so far, in the
@@ -403,6 +486,12 @@ impl Packages {
     /// if there's none, or it can't be read.
     pub fn get(&self, name: &str) -> Option<Arc<Package>> {
         let key = name.to_lowercase();
+        if self.recording.load(std::sync::atomic::Ordering::Relaxed) {
+            let mut requests = self.requests.lock().expect("lock");
+            if requests.1.insert(key.clone()) {
+                requests.0.push(Request::Get(key.clone()));
+            }
+        }
         if let Some(package) = self.loaded.read().expect("lock").get(&key) {
             return package.clone();
         }
@@ -428,6 +517,56 @@ impl Packages {
                 package
             })
             .clone()
+    }
+
+    /// Starts noting what the packages are asked for (see
+    /// [`requests`](Packages::requests)), forgetting any noted before.
+    pub fn record_requests(&self) {
+        *self.requests.lock().expect("lock") = Default::default();
+        self.recording
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Stops noting the packages asked for.
+    pub fn stop_recording(&self) {
+        self.recording
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// What's been asked of the packages since
+    /// [`record_requests`](Packages::record_requests), in order: each
+    /// package the first time it's asked for, and each added that wasn't
+    /// loaded. Doing the same again, in the same state, loads the same
+    /// packages in the same order.
+    pub fn requests(&self) -> Vec<Request> {
+        self.requests.lock().expect("lock").0.clone()
+    }
+
+    /// How many packages [`requests`](Packages::requests) has.
+    pub fn request_count(&self) -> usize {
+        self.requests.lock().expect("lock").0.len()
+    }
+
+    /// The file [`get`](Packages::get) would read package `name` from,
+    /// without reading it: `None` if there's none. A package that's been
+    /// [added](Packages::add) or read already is still looked for in the
+    /// directories.
+    pub fn locate(&self, name: &str) -> Option<PathBuf> {
+        let key = name.to_lowercase();
+        self.paths.iter().find_map(|search| {
+            let file = format!("{}{}", key, search.extension.to_lowercase());
+            self.find_file(&search.dir, &file)
+        })
+    }
+
+    /// Whether package `name` has been added or read, or looked for and
+    /// not found.
+    pub fn is_loaded(&self, name: &str) -> Option<bool> {
+        self.loaded
+            .read()
+            .expect("lock")
+            .get(&name.to_lowercase())
+            .map(Option::is_some)
     }
 
     /// Every package file in the directories that [`get`](Packages::get)

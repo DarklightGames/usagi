@@ -49,6 +49,11 @@ use progress::Reporter;
 /// or the game directory.
 pub const MANIFEST_FILE_NAME: &str = ".usagi-build.toml";
 
+/// The folder, next to the manifest, where usagi's compiler keeps the
+/// packages it compiles, to use one again when nothing it was made from has
+/// changed (`usagi_compiler::Make::with_cache`).
+pub const CACHE_DIR_NAME: &str = ".usagi-cache";
+
 const EDITOR_SECTION: &str = "Editor.EditorEngine";
 
 pub struct Options {
@@ -69,6 +74,9 @@ pub struct Options {
     pub compiler: crate::cli::Compiler,
     pub debug: bool,
     pub ignore_dependencies: bool,
+    /// With usagi's compiler, use packages compiled before again (see
+    /// `CACHE_DIR_NAME`).
+    pub cache: bool,
     pub check: bool,
     pub strict: bool,
     /// How many files to parse, or UCC processes to run, at once.
@@ -539,7 +547,27 @@ fn usagi_make(
         .file_stem()
         .map(|stem| format!("{}User.ini", stem.to_string_lossy()))
         .and_then(|file| Ini::read(&target.ini_path.with_file_name(file)).ok());
-    let make = usagi_compiler::Make::new(&game, &target.packages, &system_ini, user_ini.as_ref());
+    let mut make =
+        usagi_compiler::Make::new(&game, &target.packages, &system_ini, user_ini.as_ref());
+    if options.cache {
+        let dir = target.manifest_path.with_file_name(CACHE_DIR_NAME);
+        // A clean build compiles everything again.
+        if options.clean && dir.is_dir() {
+            fs::remove_dir_all(&dir).map_err(|e| format!("{}: {}", dir.display(), e))?;
+        }
+        // It's only of use on this machine.
+        if fs::create_dir_all(&dir).is_ok() {
+            let _ = fs::write(dir.join(".gitignore"), "*\n");
+        }
+        make = make.with_cache(dir);
+    }
+    // Each package's sources are parsed while the ones before it compile.
+    make.parse_ahead(
+        packages
+            .iter()
+            .filter_map(|p| find_ci(root, &p.name).and_then(|dir| find_ci(&dir, "Classes")))
+            .collect(),
+    );
     let kind = if options.debug { "Debug" } else { "Release" };
     for package in packages {
         line(&format!(
@@ -944,7 +972,7 @@ fn check_sources(
     )
     .map_err(|e| e.to_string())?;
     println!(
-        "Not compiling: {} {} didn't parse (use --no-check to compile anyway)",
+        "Not compiling: {} {} didn't parse (leave out --check to compile anyway)",
         reports.len(),
         if reports.len() == 1 { "file" } else { "files" }
     );

@@ -2,6 +2,7 @@
 //! the sources in UCC's order, the config UCC read, and the packages before
 //! it in `EditPackages`. Used by `usagi-compile` and `usagi build`.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -9,6 +10,7 @@ use usagi_core::source::decode;
 use usagi_runtime::Game;
 use usagi_runtime::ini::Ini;
 
+use crate::cache::{Cache, Digest, Entry, Fingerprint, Hasher, patch_crcs};
 use crate::{Builder, Source};
 
 /// The packages `ucc make` had loaded before it stopped loading config
@@ -39,6 +41,32 @@ pub struct Make<'a> {
     /// keeps them loaded from one package to the next, and a bare name in
     /// code (`Font'SmallFont'`) finds objects in them.
     obj_loaded: std::sync::Mutex<Vec<String>>,
+    /// Packages' sources being parsed ahead of their turn
+    /// (`parse_ahead`), by their `Classes` folder: none while they're still
+    /// being parsed.
+    ahead: Arc<Ahead>,
+    /// Where packages compiled before are kept, to be used again when
+    /// nothing they were made from has changed (`with_cache`).
+    cache: Option<Cache>,
+    /// The interfaces of the packages compiled (or used again) so far.
+    interfaces: std::sync::Mutex<HashMap<String, Digest>>,
+    /// The packages the interfaces' declarations are looked up in: not the
+    /// build's, so that looking changes nothing the build sees. With the
+    /// packages compiled so far.
+    probe: std::sync::Mutex<Option<(PathBuf, Arc<usagi_pkg::Packages>)>>,
+    /// The checksums of compiled classes' script texts, by lowercase path,
+    /// with the package each was worked out from.
+    crcs: std::sync::Mutex<HashMap<String, (Arc<usagi_pkg::Package>, u32)>>,
+}
+
+/// A package's source files, each read and parsed: what it warns about, the
+/// packages its `#exec OBJ LOAD` lines load, and the source.
+type Parsed = Vec<(Vec<String>, Vec<String>, Result<Source, String>)>;
+
+#[derive(Default)]
+struct Ahead {
+    parsed: std::sync::Mutex<HashMap<PathBuf, Option<Parsed>>>,
+    done: std::sync::Condvar,
 }
 
 impl<'a> Make<'a> {
@@ -61,13 +89,104 @@ impl<'a> Make<'a> {
             global_objects: Vec::new(),
             loaded: std::sync::Mutex::default(),
             obj_loaded: std::sync::Mutex::default(),
+            ahead: Arc::default(),
+            cache: None,
+            interfaces: std::sync::Mutex::default(),
+            probe: std::sync::Mutex::default(),
+            crcs: std::sync::Mutex::default(),
         }
+    }
+
+    /// The checksum of the script text of the compiled class at `path`, as
+    /// `Builder` works it out for a class of another package, once for each
+    /// version of its package.
+    fn script_crc(&self, packages: &usagi_pkg::Packages, path: &str) -> u32 {
+        let key = path.to_lowercase();
+        let package = key.split('.').next().and_then(|p| packages.get(p));
+        if let Some(package) = &package
+            && let Some((of, crc)) = self.crcs.lock().expect("lock").get(&key)
+            && Arc::ptr_eq(of, package)
+        {
+            return *crc;
+        }
+        let crc = crate::build::compiled_script_crc(packages, path);
+        if let Some(package) = package {
+            self.crcs.lock().expect("lock").insert(key, (package, crc));
+        }
+        crc
+    }
+
+    /// Keeps the packages it compiles in `dir`, and uses one again instead
+    /// of compiling it when its sources, the `.ini` files, the compiler and
+    /// what it can see of the packages it looked into are what they were
+    /// (see `docs/COMPILER.md`).
+    pub fn with_cache(mut self, dir: PathBuf) -> Self {
+        self.cache = Some(Cache::new(dir));
+        self
+    }
+
+    /// Starts reading and parsing the sources in each of `folders` (the
+    /// `Classes` folders of the packages to compile), in order, on another
+    /// thread, so that a package's sources are ready when its turn comes.
+    /// What they say is still said when the package is compiled.
+    pub fn parse_ahead(&self, folders: Vec<PathBuf>) {
+        {
+            let mut parsed = self.ahead.parsed.lock().expect("lock");
+            for folder in &folders {
+                parsed.entry(folder.clone()).or_insert(None);
+            }
+        }
+        let ahead = Arc::clone(&self.ahead);
+        std::thread::spawn(move || {
+            for folder in folders {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    parse_folder(&folder)
+                }));
+                let mut parsed = ahead.parsed.lock().expect("lock");
+                match result {
+                    Ok(result) => {
+                        parsed.insert(folder, Some(result));
+                    }
+                    // Parsed again when it's needed, where it panics again.
+                    Err(_) => {
+                        parsed.remove(&folder);
+                    }
+                }
+                ahead.done.notify_all();
+            }
+        });
+    }
+
+    /// The sources in `classes`, parsed ahead or now.
+    fn parsed(&self, classes: &Path) -> Parsed {
+        let mut parsed = self.ahead.parsed.lock().expect("lock");
+        loop {
+            match parsed.get(classes) {
+                None => break,
+                Some(None) => parsed = self.ahead.done.wait(parsed).expect("lock"),
+                Some(Some(_)) => {
+                    return parsed.remove(classes).flatten().expect("parsed ahead");
+                }
+            }
+        }
+        drop(parsed);
+        parse_folder(classes)
     }
 
     /// The packages, read from the game's paths with `out` first, shared
     /// by every package compiled into `out`.
     fn packages(&self, out: &Path) -> Arc<usagi_pkg::Packages> {
-        let mut loaded = self.loaded.lock().expect("the packages");
+        self.packages_in(&self.loaded, out)
+    }
+
+    /// A set of packages read from the game's paths with `out` first, kept
+    /// in `loaded` for the packages compiled into `out`.
+    fn packages_in(
+        &self,
+        loaded: &std::sync::Mutex<Option<(PathBuf, Arc<usagi_pkg::Packages>)>>,
+        out: &Path,
+    ) -> Arc<usagi_pkg::Packages> {
+        let mut loaded = loaded.lock().expect("the packages");
         if let Some((dir, packages)) = &*loaded
             && dir == out
         {
@@ -108,36 +227,7 @@ impl<'a> Make<'a> {
             .iter()
             .position(|p| p.eq_ignore_ascii_case(name))
             .unwrap_or(self.edit_packages.len());
-        let mut files = Vec::new();
-        source_files(classes, &mut files);
-        let precedences = usagi_core::Precedences::stock();
-        // Each file read and parsed on its own, all at once; what they say
-        // is said in their order.
-        use rayon::prelude::*;
-        let parsed: Vec<(Vec<String>, Vec<String>, Result<Source, String>)> = files
-            .par_iter()
-            .map(|file| {
-                let mut warnings = Vec::new();
-                let mut loads = Vec::new();
-                let source = (|| {
-                    let bytes =
-                        std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
-                    let text = decode(&bytes);
-                    check_execs(file, &text, &mut |w| warnings.push(w), &mut |p| {
-                        loads.push(p)
-                    })?;
-                    let program = usagi_core::parse_program_with_precedences(
-                        &text,
-                        &Default::default(),
-                        &precedences,
-                    )
-                    .map_err(|e| format!("{}: {e:?}", file.display()))?
-                    .program;
-                    Ok(Source { text, program })
-                })();
-                (warnings, loads, source)
-            })
-            .collect();
+        let parsed = self.parsed(classes);
         let mut sources = Vec::new();
         let mut obj_loaded = self.obj_loaded.lock().expect("lock");
         for (warnings, loads, source) in parsed {
@@ -160,6 +250,36 @@ impl<'a> Make<'a> {
             .collect();
         // Compiled packages go first on the search path, so later ones see them.
         let packages = self.packages(out);
+        let file = out.join(format!("{name}.u"));
+        let cached = self.cache.as_ref();
+        let key = cached
+            .map(|cache| self.key(cache, name, classes, out, &sources, &obj_loaded, &visible));
+        let reused = match (cached, key) {
+            (Some(cache), Some(key)) => {
+                cache
+                    .load(name, key)
+                    .into_iter()
+                    .find_map(|(bytes, entry)| {
+                        let bytes = self.reuse(name, out, &packages, bytes, &entry)?;
+                        Some((bytes, entry))
+                    })
+            }
+            _ => None,
+        };
+        if let Some((bytes, entry)) = reused {
+            if std::env::var("USAGI_BUILD_TRACE").is_ok_and(|v| v == "cache") {
+                eprintln!("cache: {name}: reused");
+            }
+            std::fs::write(&file, &bytes).map_err(|e| format!("{}: {e}", file.display()))?;
+            let written = self.written(name, &bytes)?;
+            self.remember(name, out, &file, written.clone(), Some(entry.interface));
+            packages.add(written);
+            return Ok(file);
+        }
+        let queries = Arc::new(std::sync::Mutex::new(Vec::new()));
+        if cached.is_some() {
+            packages.record_requests();
+        }
         let mut builder = Builder::new(Arc::clone(&packages), name, visible)
             .map_err(|e| format!("{name}: {e}"))?
             .with_global_order(self.global_order.clone())
@@ -170,26 +290,270 @@ impl<'a> Make<'a> {
                 self.user_ini.cloned(),
                 config_packages,
             )
+            .with_queries(Arc::clone(&queries))
             .with_progress(progress);
         if self.lenient {
             builder = builder.lenient();
         }
-        let editor = builder
-            .build(&sources)
-            .map_err(|e| format!("{name}: {e}"))?;
+        let built = builder.build(&sources);
+        let requests = packages.requests();
+        packages.stop_recording();
+        let editor = built.map_err(|e| format!("{name}: {e}"))?;
         let bytes = editor
             .to_bytes(&packages)
             .map_err(|e| format!("{name}: {e}"))?;
-        let file = out.join(format!("{name}.u"));
         std::fs::write(&file, &bytes).map_err(|e| format!("{}: {e}", file.display()))?;
         // The later packages see it as it was written, as they would read
         // it from the file.
-        let mut written =
-            usagi_pkg::Package::from_bytes(&bytes).map_err(|e| format!("{name}: {e}"))?;
-        written.name = name.to_string();
-        packages.add(written);
+        let written = self.written(name, &bytes)?;
+        if let (Some(cache), Some(key)) = (cached, key) {
+            let interface = self.remember(name, out, &file, written.clone(), None);
+            packages.add(written);
+            // Kept unless its own package was only partly made when it looked
+            // an object up by the order packages were loaded in, or it asked
+            // for its own package before adding it, which found what was
+            // there before.
+            let own = name.to_lowercase();
+            let read_own = requests.iter().find_map(|request| match request {
+                usagi_pkg::Request::Get(other) if *other == own => Some(true),
+                usagi_pkg::Request::Add(added) if *added == own => Some(false),
+                _ => None,
+            });
+            if queries.lock().expect("lock").is_empty() && read_own != Some(true) {
+                let requests = requests
+                    .into_iter()
+                    .map(|request| {
+                        let fingerprint = match &request {
+                            usagi_pkg::Request::Get(other) => {
+                                self.fingerprint(other, name, out, &packages)
+                            }
+                            usagi_pkg::Request::Add(_) => Fingerprint::Missing,
+                        };
+                        (request, fingerprint)
+                    })
+                    .collect();
+                let entry = Entry {
+                    interface,
+                    requests,
+                };
+                // Kept only if working the checksums out again would leave it
+                // as it is.
+                let mut crc = |path: &str| self.script_crc(&packages, path);
+                if patch_crcs(&bytes, name, &mut crc).as_deref() == Ok(&bytes[..]) {
+                    cache.store(name, key, &bytes, &entry);
+                }
+            }
+        } else {
+            packages.add(written);
+        }
         Ok(file)
     }
+
+    /// The package in `bytes`, named `name`.
+    fn written(&self, name: &str, bytes: &[u8]) -> Result<usagi_pkg::Package, String> {
+        let mut written =
+            usagi_pkg::Package::from_bytes(bytes).map_err(|e| format!("{name}: {e}"))?;
+        written.name = name.to_string();
+        Ok(written)
+    }
+
+    /// What package `name`, compiled into `out` and written to `file`, is
+    /// to the packages compiled after it: its interface, worked out unless
+    /// it's known. Returns it.
+    fn remember(
+        &self,
+        name: &str,
+        out: &Path,
+        file: &Path,
+        package: usagi_pkg::Package,
+        known: Option<Digest>,
+    ) -> Digest {
+        let probe = self.packages_in(&self.probe, out);
+        let package = probe.add(package);
+        let interface = known.unwrap_or_else(|| crate::cache::interface(&package, &probe));
+        self.interfaces
+            .lock()
+            .expect("lock")
+            .insert(name.to_lowercase(), interface);
+        if let (Some(cache), Some(file)) = (&self.cache, Fingerprint::of_file(file)) {
+            cache.remember_interface(&file, interface);
+        }
+        interface
+    }
+
+    /// What package `name` is now, to package `own` being compiled into
+    /// `out`, for its cache entry.
+    fn fingerprint(
+        &self,
+        name: &str,
+        own: &str,
+        out: &Path,
+        packages: &usagi_pkg::Packages,
+    ) -> Fingerprint {
+        // There's none of its own while it's compiled.
+        if name.eq_ignore_ascii_case(own) {
+            return Fingerprint::Missing;
+        }
+        if let Some(&interface) = self
+            .interfaces
+            .lock()
+            .expect("lock")
+            .get(&name.to_lowercase())
+        {
+            return Fingerprint::Interface(interface);
+        }
+        if packages.is_loaded(name) == Some(false) {
+            return Fingerprint::Missing;
+        }
+        let Some(file) = packages
+            .locate(name)
+            .and_then(|path| Fingerprint::of_file(&path))
+        else {
+            return Fingerprint::Missing;
+        };
+        let (Some(cache), true) = (
+            &self.cache,
+            self.edit_packages
+                .iter()
+                .any(|p| p.eq_ignore_ascii_case(name)),
+        ) else {
+            return file;
+        };
+        if let Some(interface) = cache.interface_of(&file) {
+            return Fingerprint::Interface(interface);
+        }
+        let probe = self.packages_in(&self.probe, out);
+        match probe.get(name) {
+            Some(package) => {
+                let interface = crate::cache::interface(&package, &probe);
+                cache.remember_interface(&file, interface);
+                Fingerprint::Interface(interface)
+            }
+            None => file,
+        }
+    }
+
+    /// The key of package `name`'s cache entries: what it's compiled from
+    /// besides the packages it asks for.
+    #[allow(clippy::too_many_arguments)]
+    fn key(
+        &self,
+        cache: &Cache,
+        name: &str,
+        classes: &Path,
+        out: &Path,
+        sources: &[Source],
+        obj_loaded: &[String],
+        visible: &[String],
+    ) -> Digest {
+        let mut hasher = Hasher::new();
+        hasher.str(&cache.compiler);
+        hasher.str(&name.to_lowercase());
+        hasher.str(&out.display().to_string());
+        hasher.str(&format!("{:?}", self.game.paths));
+        for list in [
+            visible,
+            obj_loaded,
+            &self.global_order[..],
+            &self.global_names[..],
+            &self.global_objects[..],
+        ] {
+            hasher.str(&list.len().to_string());
+            for item in list {
+                hasher.str(item);
+            }
+        }
+        hasher.str(if self.lenient { "lenient" } else { "strict" });
+        hasher.bytes(&self.system_ini.to_bytes());
+        match self.user_ini {
+            Some(ini) => hasher.bytes(&ini.to_bytes()),
+            None => hasher.str("no user ini"),
+        }
+        let mut files = Vec::new();
+        source_files(classes, &mut files);
+        hasher.str(&files.len().to_string());
+        for (file, source) in files.iter().zip(sources) {
+            hasher.str(&file.strip_prefix(classes).unwrap_or(file).to_string_lossy());
+            hasher.str(&source.text);
+        }
+        hasher.finish()
+    }
+
+    /// Package `name`'s bytes kept in the cache, as compiling it now would
+    /// make them, if nothing it was made from has changed: the packages it
+    /// asked for are what they were. Asks for them again, in the same
+    /// order, so that the same packages are loaded, in the same order, as
+    /// compiling it would; then works out the checksums of the script texts
+    /// its classes depend on again.
+    fn reuse(
+        &self,
+        name: &str,
+        out: &Path,
+        packages: &usagi_pkg::Packages,
+        bytes: Vec<u8>,
+        entry: &Entry,
+    ) -> Option<Vec<u8>> {
+        use usagi_pkg::Request;
+        for (request, was) in &entry.requests {
+            if let Request::Get(other) = request
+                && self.fingerprint(other, name, out, packages) != *was
+            {
+                if std::env::var("USAGI_BUILD_TRACE").is_ok_and(|v| v == "cache") {
+                    eprintln!("cache: {name}: {other} changed");
+                }
+                return None;
+            }
+        }
+        let mut own = Some(self.written(name, &bytes).ok()?);
+        for (request, _) in &entry.requests {
+            match request {
+                Request::Get(other) => {
+                    packages.get(other);
+                }
+                // Where compiling it adds the package as it's made.
+                Request::Add(added) if added.eq_ignore_ascii_case(name) => {
+                    if let Some(own) = own.take() {
+                        packages.add(own);
+                    }
+                }
+                Request::Add(_) => {}
+            }
+        }
+        let mut crc = |path: &str| self.script_crc(packages, path);
+        patch_crcs(&bytes, name, &mut crc).ok()
+    }
+}
+
+/// Reads and parses each source file in `classes`, all at once, in the
+/// order UCC imports them.
+fn parse_folder(classes: &Path) -> Parsed {
+    let mut files = Vec::new();
+    source_files(classes, &mut files);
+    let precedences = usagi_core::Precedences::stock();
+    use rayon::prelude::*;
+    files
+        .par_iter()
+        .map(|file| {
+            let mut warnings = Vec::new();
+            let mut loads = Vec::new();
+            let source = (|| {
+                let bytes = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
+                let text = decode(&bytes);
+                check_execs(file, &text, &mut |w| warnings.push(w), &mut |p| {
+                    loads.push(p)
+                })?;
+                let program = usagi_core::parse_program_with_precedences(
+                    &text,
+                    &Default::default(),
+                    &precedences,
+                )
+                .map_err(|e| format!("{}: {e:?}", file.display()))?
+                .program;
+                Ok(Source { text, program })
+            })();
+            (warnings, loads, source)
+        })
+        .collect()
 }
 
 /// The package an `#exec OBJ LOAD` line loads: its `PACKAGE=`, or else the
