@@ -175,7 +175,10 @@ which a compiler checks calls against. `CompiledClasses::operators` gives the
 operators a class can use as an `OperatorTable`, in the order UCC looks at
 them (the class's own, then each superclass's), each with its symbol, kind
 (binary, prefix or postfix), precedence and overloads; `precedence` is that
-of the last overload, as UCC takes it.
+of the last overload, as UCC takes it. `conversion` is UCC's table of the
+conversions between base types (`GConversions`): which exist, which it makes
+without a cast, and which truncate. The compiler and the type-checking lints
+(C025, S024) both read it.
 
 ### Objects
 

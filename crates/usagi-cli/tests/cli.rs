@@ -349,6 +349,41 @@ const PAWN: &str = "class Pawn extends Object;\nvar int Own;\n\
     defaultproperties\n{\n    Own=1\n    flags=2\n    OnTick=Foo.Bar\n    Typo=3\n}\n";
 
 #[test]
+fn undeclared_names_are_reported_by_default() {
+    let pawn = "class Pawn extends Object;\nfunction F() {\n    A = Flags;\n    Missing();\n}\n";
+    let dir = project(&[
+        ("Core/Classes/Object.uc", BASE),
+        ("Mod/Classes/Pawn.uc", pawn),
+    ]);
+    let run = || {
+        let output = usagi(dir.path())
+            .args(["lint", "--format", "concise", "--select", "C022"])
+            .output()
+            .unwrap();
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let assigned =
+        "Mod/Classes/Pawn.uc:3:5: C022 `A` isn't declared in `Pawn` or any class it extends\n";
+    let called = "Mod/Classes/Pawn.uc:4:5: C022 `Missing` isn't declared in `Pawn` or any class it extends\n";
+    // Without the game's packages, a call may be a cast to a class only
+    // they declare.
+    assert_eq!(run(), assigned);
+    // With them (here, none), calls are checked too.
+    std::fs::create_dir(dir.path().join("System")).unwrap();
+    std::fs::write(
+        dir.path().join("System").join("Default.ini"),
+        "[Core.System]\nPaths=../System/*.u\n",
+    )
+    .unwrap();
+    assert_eq!(run(), format!("{assigned}{called}"));
+    // On by default.
+    usagi(dir.path())
+        .args(["lint", "--format", "concise"])
+        .assert()
+        .stdout(predicate::str::contains("C022 `A`"));
+}
+
+#[test]
 fn undeclared_default_properties_are_opt_in() {
     let dir = project(&[
         ("Core/Classes/Object.uc", BASE),
@@ -6331,4 +6366,34 @@ fn build_compiler_must_be_ucc_or_usagi() {
         stderr.contains("ucc") && stderr.contains("usagi"),
         "{stderr}"
     );
+}
+
+/// `usagi lsp` speaks the language server protocol on standard input and
+/// output, and exits when the editor shuts it down.
+#[test]
+fn lsp_answers_on_stdio() {
+    let message = |body: &str| format!("Content-Length: {}\r\n\r\n{}", body.len(), body);
+    let input = [
+        message(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}"#),
+        message(r#"{"jsonrpc":"2.0","method":"initialized","params":{}}"#),
+        message(r#"{"jsonrpc":"2.0","id":2,"method":"shutdown"}"#),
+        message(r#"{"jsonrpc":"2.0","method":"exit"}"#),
+    ]
+    .concat();
+    // Language clients pass `--stdio`.
+    let output = Command::cargo_bin("usagi")
+        .unwrap()
+        .args(["lsp", "--stdio"])
+        .write_stdin(input)
+        .timeout(std::time::Duration::from_secs(60))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        stdout.contains(r#""serverInfo":{"name":"usagi""#),
+        "{stdout}"
+    );
+    assert!(stdout.contains(r#""textDocumentSync":2"#), "{stdout}");
+    assert!(stdout.contains(r#""id":2,"result":null"#), "{stdout}");
 }

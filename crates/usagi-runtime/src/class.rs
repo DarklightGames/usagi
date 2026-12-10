@@ -1,7 +1,7 @@
 //! What a class is, beyond its properties ([`ClassInfo`]), and which classes
 //! extend which ([`ClassIndex`]), from compiled packages.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use usagi_pkg::{ObjectRef, Packages, Scope};
@@ -276,6 +276,27 @@ impl ClassIndex {
 }
 
 /// Whether a file is a script package: its extension is `.u`, in any case.
+/// The names of every class in the script packages (`.u`) on `packages`'s
+/// search paths, and of those the engine declares in C++ alone
+/// ([`usagi_pkg::NATIVE_CLASSES`]), in lowercase. Only the packages' tables
+/// are read.
+pub fn class_names(packages: &Packages) -> HashSet<String> {
+    let mut names: HashSet<String> = (usagi_pkg::NATIVE_CLASSES.iter())
+        .map(|native| native.name().to_lowercase())
+        .collect();
+    let scripts = (packages.available().into_iter()).filter(|path| is_script(path));
+    // A package that can't be read has no classes to add.
+    for package in scripts.flat_map(|path| packages.get(&usagi_pkg::package_name(&path))) {
+        for (e, export) in package.exports().iter().enumerate() {
+            if export.class == ObjectRef::Null {
+                let name = package.object_name(ObjectRef::Export(e));
+                names.extend(name.map(str::to_lowercase));
+            }
+        }
+    }
+    names
+}
+
 fn is_script(path: &Path) -> bool {
     path.extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("u"))

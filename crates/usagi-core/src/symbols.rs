@@ -78,7 +78,7 @@ impl From<&Type> for TypeRef {
             Type::Class(name) => TypeRef::Class(name.data.clone()),
             Type::Struct(s) => TypeRef::Named(s.name.data.clone()),
             Type::Enum(e) => TypeRef::Named(e.name.data.clone()),
-            Type::Identifier(name) => TypeRef::Named(name.clone()),
+            Type::Identifier(name) => TypeRef::Named(name.data.clone()),
         }
     }
 }
@@ -294,24 +294,76 @@ pub enum Operand {
     Name(Identifier),
     /// `Self`.
     This,
+    /// `Super` (`None`, the parent class) or `Super(Class)`: the class whose
+    /// version of a function a call runs.
+    Super(Option<Identifier>),
     /// `operand.name`.
     Member(Box<Operand>, Identifier),
     /// `operand[...]`.
     Index(Box<Operand>),
-    /// A call of the function `operand` names, or a cast to the type it names.
-    Call(Box<Operand>),
+    /// A call of the function `operand` names, or a cast to the type it
+    /// names, with its arguments ([`Operand::Unknown`] for one left out).
+    Call(Box<Operand>, Vec<Operand>),
     /// A value whose type the expression says: a cast to a type that isn't
     /// a name, such as `byte(X)`, or a class literal, `class'Foo'`, which is
     /// a `class<Foo>`.
     Cast(TypeRef),
+    /// A literal (but `class'...'`, which is a [`Operand::Cast`]).
+    Literal(LiteralValue),
+    /// An operator applied to one operand: `-X`, `!B`, `X++`.
+    Unary {
+        operator: String,
+        operand: Box<Operand>,
+        /// It comes after the operand (`X++`).
+        post: bool,
+    },
+    /// An operator between two operands: `A + B`.
+    Binary(Box<Operand>, String, Box<Operand>),
+    /// `default.X`, or `Obj.default.X` (`None` for the class's own).
+    Default(Option<Box<Operand>>, Identifier),
     /// Anything else, which has no type here.
     Unknown,
 }
 
+/// A literal's value, as far as its type needs it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LiteralValue {
+    Int(i32),
+    Float(f32),
+    Bool,
+    String,
+    Name,
+    None,
+    Vector,
+    Rotator,
+    /// `Texture'Pkg.Name'`: an object of the class named.
+    Object(Identifier),
+}
+
 impl Operand {
+    fn arguments(arguments: &AstNode<ExpressionList>) -> Vec<Operand> {
+        (arguments.expressions.iter())
+            .map(|argument| {
+                argument
+                    .as_ref()
+                    .map_or(Operand::Unknown, |a| Operand::of(&a.data))
+            })
+            .collect()
+    }
+
     pub(crate) fn of(expression: &Expression) -> Operand {
         match expression {
             Expression::Identifier(name) if name.eq_ignore_ascii_case("self") => Operand::This,
+            Expression::Identifier(name) if name.eq_ignore_ascii_case("super") => {
+                Operand::Super(None)
+            }
+            Expression::Call { operand, arguments }
+                if matches!(&operand.data, Expression::Identifier(n) if n.eq_ignore_ascii_case("super"))
+                    && let [Some(argument)] = arguments.expressions.as_slice()
+                    && let Expression::Identifier(class) = &argument.data =>
+            {
+                Operand::Super(Some(class.data.clone()))
+            }
             Expression::Identifier(name) => Operand::Name(name.data.clone()),
             Expression::ParentheticalExpression(inner) => Operand::of(&inner.data),
             Expression::MemberAccess { operand, target } => {
@@ -320,18 +372,61 @@ impl Operand {
             Expression::ArrayAccess { operand, .. } => {
                 Operand::Index(Box::new(Operand::of(&operand.data)))
             }
-            Expression::Call { operand, .. } => Operand::Call(Box::new(Operand::of(&operand.data))),
-            Expression::GlobalCall { name, .. } => {
-                Operand::Call(Box::new(Operand::Name(name.data.clone())))
-            }
+            Expression::Call { operand, arguments } => Operand::Call(
+                Box::new(Operand::of(&operand.data)),
+                Operand::arguments(arguments),
+            ),
+            Expression::GlobalCall { name, arguments } => Operand::Call(
+                Box::new(Operand::Name(name.data.clone())),
+                Operand::arguments(arguments),
+            ),
             Expression::Cast { type_, .. } => Operand::Cast(type_.into()),
             Expression::Literal(literal) => match &literal.data {
                 Literal::Object { type_, reference } if type_.eq_ignore_ascii_case("class") => {
                     let name = reference.trim_matches(['\'', '"']);
                     Operand::Cast(TypeRef::Class(Identifier::new(name)))
                 }
-                _ => Operand::Unknown,
+                Literal::Object { type_, .. } => {
+                    Operand::Literal(LiteralValue::Object(type_.data.clone()))
+                }
+                Literal::None => Operand::Literal(LiteralValue::None),
+                Literal::Numeric(n) => Operand::Literal(match n.data {
+                    NumericLiteral::Integer(i) => LiteralValue::Int(i),
+                    NumericLiteral::Float(f) => LiteralValue::Float(f),
+                }),
+                Literal::Boolean(_) => Operand::Literal(LiteralValue::Bool),
+                Literal::String(_) => Operand::Literal(LiteralValue::String),
+                Literal::Name(_) => Operand::Literal(LiteralValue::Name),
+                Literal::Vector(_) => Operand::Literal(LiteralValue::Vector),
+                Literal::Rotator(_) => Operand::Literal(LiteralValue::Rotator),
             },
+            Expression::MonadicPreExpression { operand, verb }
+            | Expression::MonadicPostExpression { operand, verb } => Operand::Unary {
+                operator: verb.to_string(),
+                operand: Box::new(Operand::of(&operand.data)),
+                post: matches!(expression, Expression::MonadicPostExpression { .. }),
+            },
+            Expression::DyadicExpression { lhs, verb, rhs } if *verb != DyadicVerb::Assign => {
+                Operand::Binary(
+                    Box::new(Operand::of(&lhs.data)),
+                    verb.to_string(),
+                    Box::new(Operand::of(&rhs.data)),
+                )
+            }
+            // `Class'Foo'.static.F`, `Obj.static.F`: a function of the class
+            // the operand is of, looked up as a member.
+            Expression::StaticAccess { operand, target } => match operand {
+                Some(operand) => {
+                    Operand::Member(Box::new(Operand::of(&operand.data)), target.data.clone())
+                }
+                None => Operand::Name(target.data.clone()),
+            },
+            Expression::DefaultAccess { operand, target } => Operand::Default(
+                (operand.as_ref())
+                    .filter(|o| !is_self(o))
+                    .map(|o| Box::new(Operand::of(&o.data))),
+                target.data.clone(),
+            ),
             _ => Operand::Unknown,
         }
     }
@@ -349,6 +444,83 @@ pub struct SwitchRecord {
     /// The expression of each `case`.
     pub labels: Vec<Operand>,
     pub has_default: bool,
+}
+
+/// A call of a function by name or as a member (`F(...)`, `Obj.F(...)`),
+/// with its arguments.
+#[derive(Debug, Clone)]
+pub struct Call {
+    /// The whole call, from the callee to the closing parenthesis.
+    pub span: AstSpan,
+    /// The scope the call is in, to look the callee's name up in.
+    pub scope: ScopeId,
+    /// The function called (a name or a member, `Obj.F`).
+    pub callee: Operand,
+    /// Each argument's span and, if it's a bare name, the name; `None` for
+    /// one left out (`F(A,,C)`).
+    pub arguments: Vec<Option<(AstSpan, Option<Identifier>)>>,
+    /// Each argument's value, for its type ([`Operand::Unknown`] for one
+    /// left out).
+    pub values: Vec<Operand>,
+}
+
+/// Where a value is put that has a type it must fit: an assignment's
+/// right-hand side, what a function returns, a condition or an index.
+#[derive(Debug, Clone)]
+pub struct TypedValue {
+    /// The value's span.
+    pub span: AstSpan,
+    /// The scope it's in, to look names up in.
+    pub scope: ScopeId,
+    pub value: Operand,
+    pub target: Target,
+}
+
+/// What a [`TypedValue`] is put in.
+#[derive(Debug, Clone)]
+pub enum Target {
+    /// `Target = value`.
+    Assignment(Operand),
+    /// `return value;` in this function.
+    Return(SymbolId),
+    /// `Target op= value`: `+=`, `-=`, `*=`, `/=`, `$=` or `@=`, an operator
+    /// whose first operand is `out`.
+    Compound { target: Operand, operator: String },
+    /// A place that wants a type of its own: a condition, an index, an
+    /// argument of `new`. `what` says which, as "the condition of `if`".
+    Wants { what: String, wanted: Wanted },
+    /// A `case` label, which is of the `switch` subject's type.
+    Case { subject: Operand },
+    /// An argument of `Insert` or `Remove`, an `int`, if `receiver` is a
+    /// dynamic array.
+    ArrayMethod { receiver: Operand, what: String },
+    /// The argument of `ArrayCount`, which must be a static array.
+    StaticArray,
+}
+
+/// The type a [`Target::Wants`] wants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wanted {
+    Bool,
+    Int,
+    String,
+    Name,
+    /// An object of any class (`Object`).
+    Object,
+    /// A class of any class (`class<Object>`).
+    Class,
+}
+
+/// An operator applied to its operands, `A + B` or `-A` (not an assignment,
+/// which is a [`TypedValue`]): some overload has to take their types.
+#[derive(Debug, Clone)]
+pub struct OperatorUse {
+    /// The whole expression.
+    pub span: AstSpan,
+    /// The scope it's in, to look names up in.
+    pub scope: ScopeId,
+    /// An [`Operand::Unary`] or [`Operand::Binary`].
+    pub operand: Operand,
 }
 
 /// A `default.X` (or `Obj.default.X`, or an element or member of it) given as an
@@ -372,6 +544,8 @@ pub struct ClassInfo {
     /// The span of the class's name.
     pub span: AstSpan,
     pub parent: Option<Identifier>,
+    /// The class it's `within`, if it says.
+    pub within: Option<Identifier>,
     /// Whether the class is `native` or `intrinsic`, so that native code may
     /// use its members.
     pub is_native: bool,
@@ -407,12 +581,23 @@ pub struct SymbolTable {
     instance_uses: HashMap<ScopeId, AstSpan>,
     switches: Vec<SwitchRecord>,
     default_arguments: Vec<DefaultArgument>,
+    calls: Vec<Call>,
+    typed_values: Vec<TypedValue>,
+    operator_uses: Vec<OperatorUse>,
     unassigned_reads: Vec<UnassignedRead>,
     flow_problems: Vec<FlowProblem>,
     default_value_names: Vec<Identifier>,
     /// The names assigned in the `Begin Object` blocks of `defaultproperties`,
     /// at any depth: properties of the objects' classes, not of this one.
     object_defaults: Vec<Identifier>,
+    /// The names assigned inside other values in `defaultproperties`.
+    default_members: Vec<DefaultMember>,
+    /// The names of types, classes and the like written in declarations
+    /// and literals.
+    written: Vec<WrittenName>,
+    /// The functions `defaultproperties` assigns (to delegates) that the
+    /// class doesn't declare, which a parent class may.
+    unresolved_default_functions: Vec<UnresolvedName>,
     /// The functions whose body does nothing, or only returns a literal.
     stubs: std::collections::HashSet<SymbolId>,
     /// The structs that extend another, and the one each extends.
@@ -420,6 +605,9 @@ pub struct SymbolTable {
     /// The text of the `defaultproperties` block, between its braces, and
     /// where it starts in the file.
     default_properties: Option<(usize, String)>,
+    /// Whether [`SymbolTable::trim`] dropped what only the class's own
+    /// checks and a rename read.
+    trimmed: bool,
 }
 
 /// A name that a file uses but doesn't declare.
@@ -444,6 +632,102 @@ pub struct UnresolvedUse {
     /// Whether it needs an object: false for `Default.X` and `Static.F()`,
     /// which a `static` function may use.
     pub instance: bool,
+}
+
+/// A step from a property of `defaultproperties` to a value inside it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DefaultStep {
+    /// A member of a struct.
+    Member(Identifier),
+    /// An element of an array.
+    Index,
+}
+
+/// A name `defaultproperties` assigns inside another value: a member of a
+/// struct (`Hurt=(Depth=3)`), or a property of the class of a `Begin Object`
+/// block's object.
+#[derive(Debug, Clone)]
+pub struct DefaultMember {
+    /// The class the object is of, for a name in a `Begin Object` block; the
+    /// file's class otherwise.
+    pub class: Option<Identifier>,
+    /// The way down from a property of the class to the struct the name is a
+    /// member of; empty for a property of an object's class.
+    pub path: Vec<DefaultStep>,
+    pub name: Identifier,
+    pub span: AstSpan,
+}
+
+impl DefaultMember {
+    /// The first `steps` steps of the path, as an operand: what the value
+    /// the name is assigned in is.
+    pub fn operand(&self, steps: usize) -> Option<Operand> {
+        let mut steps = self.path[..steps].iter();
+        let Some(DefaultStep::Member(first)) = steps.next() else {
+            return None;
+        };
+        Some(
+            steps.fold(Operand::Name(first.clone()), |operand, step| match step {
+                DefaultStep::Member(name) => Operand::Member(Box::new(operand), name.clone()),
+                DefaultStep::Index => Operand::Index(Box::new(operand)),
+            }),
+        )
+    }
+}
+
+/// What a name written in a declaration, or in a literal, is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameRole {
+    /// A type: a class, or a struct or enum (`Name`, `Class.Name`).
+    Type,
+    /// The class in `class<Name>`.
+    ClassLimit,
+    /// The class a class `extends`.
+    Parent,
+    /// The class a class is `within`.
+    Within,
+    /// A class named in `dependson(...)`.
+    DependsOn,
+    /// The struct a struct `extends`.
+    StructParent,
+    /// The state a state `extends`.
+    StateParent,
+    /// A function in a state's `ignores` list.
+    Ignores,
+    /// The class in an object literal's `Class'...'`, or a `Begin Object`
+    /// block's `Class=`.
+    ObjectClass,
+    /// The class a class literal, `class'Name'` or `class'Package.Name'`,
+    /// names by its path.
+    ClassPath,
+}
+
+/// A name written in a declaration or a literal, with where.
+#[derive(Debug, Clone)]
+pub struct WrittenName {
+    /// As written: a name, `Class.Name` or `Package.Class`.
+    pub name: Identifier,
+    /// The span of the whole name.
+    pub span: AstSpan,
+    pub role: NameRole,
+}
+
+impl WrittenName {
+    /// The parts of the name, split at its dots, each with its span.
+    pub fn parts(&self) -> Vec<(&str, AstSpan)> {
+        let mut start = self.span.start;
+        (self.name.as_str().split('.'))
+            .map(|part| {
+                let span = AstSpan {
+                    start,
+                    end: start + part.len(),
+                    line: self.span.line,
+                };
+                start += part.len() + 1;
+                (part, span)
+            })
+            .collect()
+    }
 }
 
 /// What a [`MemberUse`] is a member of.
@@ -496,13 +780,20 @@ impl SymbolTable {
             instance_uses: HashMap::new(),
             switches: Vec::new(),
             default_arguments: Vec::new(),
+            calls: Vec::new(),
+            typed_values: Vec::new(),
+            operator_uses: Vec::new(),
             unassigned_reads: Vec::new(),
             flow_problems: Vec::new(),
             default_value_names: Vec::new(),
             object_defaults: Vec::new(),
+            default_members: Vec::new(),
+            written: Vec::new(),
+            unresolved_default_functions: Vec::new(),
             stubs: std::collections::HashSet::new(),
             struct_parents: HashMap::new(),
             default_properties: None,
+            trimmed: false,
         };
         table.add_scope(ScopeKind::Class, None);
         table.declare_program(program);
@@ -562,6 +853,17 @@ impl SymbolTable {
 
     /// The nearest scope, starting at `scope`, that is a state's or the
     /// class's: where `Self.X` is looked up.
+    /// The function whose scope `scope` is, or is in, if any.
+    pub fn function_of(&self, mut scope: ScopeId) -> Option<SymbolId> {
+        loop {
+            let s = self.scope(scope);
+            match s.kind {
+                ScopeKind::Function(function) => return Some(function),
+                _ => scope = s.parent?,
+            }
+        }
+    }
+
     pub fn object_scope(&self, mut scope: ScopeId) -> ScopeId {
         loop {
             let s = self.scope(scope);
@@ -629,13 +931,67 @@ impl SymbolTable {
         self.instance_uses.get(&scope).copied()
     }
 
+    /// Drops what only checks of the class itself, and a rename, read:
+    /// switches, calls, typed values, operators, `default` arguments,
+    /// unassigned reads, written names, and `defaultproperties`' members
+    /// and functions; about half its memory. What other classes are checked
+    /// with stays: declarations and scopes, and the uses of names (for
+    /// what's unused) and `defaultproperties`. A project of every class in
+    /// a game holds the others' trimmed. Reading what was dropped is a
+    /// mistake, caught in debug builds.
+    pub fn trim(&mut self) {
+        self.switches = Vec::new();
+        self.calls = Vec::new();
+        self.typed_values = Vec::new();
+        self.operator_uses = Vec::new();
+        self.default_arguments = Vec::new();
+        self.unassigned_reads = Vec::new();
+        self.written = Vec::new();
+        self.unresolved_default_functions = Vec::new();
+        self.default_members = Vec::new();
+        self.trimmed = true;
+    }
+
+    /// Whether [`SymbolTable::trim`] was called.
+    pub fn is_trimmed(&self) -> bool {
+        self.trimmed
+    }
+
+    /// Checks, in debug builds, that `what` wasn't trimmed.
+    fn untrimmed(&self, what: &str) {
+        debug_assert!(!self.trimmed, "{what} of a trimmed table");
+    }
+
     /// The `switch` statements, in order.
     pub fn switches(&self) -> &[SwitchRecord] {
+        self.untrimmed("switches");
         &self.switches
     }
 
     /// The `default` accesses given as arguments of calls, in order.
+    /// The calls of functions by name or as members, in the order they're
+    /// in the file.
+    pub fn calls(&self) -> &[Call] {
+        self.untrimmed("calls");
+        &self.calls
+    }
+
+    /// The assignments (`=`), the `return`s of a value, the conditions and the
+    /// array indexes in function bodies, in the order they're in the file.
+    pub fn typed_values(&self) -> &[TypedValue] {
+        self.untrimmed("typed values");
+        &self.typed_values
+    }
+
+    /// Every operator applied in function bodies, in the order they're in
+    /// the file.
+    pub fn operator_uses(&self) -> &[OperatorUse] {
+        self.untrimmed("operator uses");
+        &self.operator_uses
+    }
+
     pub fn default_arguments(&self) -> &[DefaultArgument] {
+        self.untrimmed("default arguments");
         &self.default_arguments
     }
 
@@ -643,6 +999,7 @@ impl SymbolTable {
     /// `class<...>`, and not an array) that no assignment reaches, unless one
     /// of the calls each lists assigns it (an `out` argument). In order.
     pub fn unassigned_reads(&self) -> &[UnassignedRead] {
+        self.untrimmed("unassigned reads");
         &self.unassigned_reads
     }
 
@@ -656,6 +1013,28 @@ impl SymbolTable {
     /// any depth, in order: properties of the objects' classes.
     pub fn object_defaults(&self) -> &[Identifier] {
         &self.object_defaults
+    }
+
+    /// The names of types, classes and the like written in declarations and
+    /// literals, in order.
+    pub fn written_names(&self) -> &[WrittenName] {
+        self.untrimmed("written names");
+        &self.written
+    }
+
+    /// The functions `defaultproperties` assigns to delegates that the class
+    /// doesn't declare, in order.
+    pub fn unresolved_default_functions(&self) -> &[UnresolvedName] {
+        self.untrimmed("unresolved default functions");
+        &self.unresolved_default_functions
+    }
+
+    /// The names `defaultproperties` assigns inside other values, in order:
+    /// members of structs, and properties of the classes of `Begin Object`
+    /// blocks' objects.
+    pub fn default_members(&self) -> &[DefaultMember] {
+        self.untrimmed("default members");
+        &self.default_members
     }
 
     /// The bare names given as values in `defaultproperties`, at any depth:
@@ -814,6 +1193,25 @@ impl SymbolTable {
         self.add(scope, &c.name, SymbolKind::Const { value }, Access::Public);
     }
 
+    /// Records a name written in a declaration.
+    fn write_name(&mut self, name: &AstNode<Identifier>, role: NameRole) {
+        self.written.push(WrittenName {
+            name: name.data.clone(),
+            span: name.span,
+            role,
+        });
+    }
+
+    /// Records the names a declared type writes.
+    fn write_type(&mut self, type_: &Type) {
+        match type_ {
+            Type::Identifier(name) => self.write_name(name, NameRole::Type),
+            Type::Class(name) => self.write_name(name, NameRole::ClassLimit),
+            Type::Array(inner) => self.write_type(inner),
+            Type::Pod(_) | Type::Struct(_) | Type::Enum(_) => {}
+        }
+    }
+
     /// Declares the structs and enums declared inline in `type_`.
     fn declare_inline_types(&mut self, type_: &Type) {
         match type_ {
@@ -840,10 +1238,12 @@ impl SymbolTable {
         let id = self.add(ScopeId::CLASS, &s.name, SymbolKind::Struct, Access::Public);
         if let Some(parent) = &s.parent {
             self.struct_parents.insert(id, parent.data.clone());
+            self.write_name(parent, NameRole::StructParent);
         }
         let scope = self.add_scope(ScopeKind::Struct(id), Some(ScopeId::CLASS));
         for member in &s.members {
             self.declare_inline_types(&member.type_);
+            self.write_type(&member.type_);
             let access = struct_member_access(&member.modifiers);
             for name in &member.names {
                 let kind = SymbolKind::StructMember {
@@ -869,6 +1269,9 @@ impl SymbolTable {
             has_body: f.body.is_some(),
             return_type: f.return_type.as_ref().map(TypeRef::from),
         };
+        if let Some(return_type) = &f.return_type {
+            self.write_type(return_type);
+        }
         let id = self.add(scope, &f.name, kind, access);
         self.function_spans.insert(id, f.span);
         let function_scope = self.add_scope(ScopeKind::Function(id), Some(scope));
@@ -876,6 +1279,7 @@ impl SymbolTable {
             .insert(f.name.span.start, function_scope);
 
         for argument in &f.arguments {
+            self.write_type(&argument.type_);
             let kind = SymbolKind::Argument {
                 type_: (&argument.type_).into(),
                 array_size: self.resolve_size(function_scope, &argument.name.size),
@@ -898,6 +1302,7 @@ impl SymbolTable {
             match statement {
                 FunctionBodyStatement::ConstDeclaration(c) => self.declare_const(function_scope, c),
                 FunctionBodyStatement::LocalDeclaration(l) => {
+                    self.write_type(&l.type_);
                     for name in &l.names {
                         let kind = SymbolKind::Local {
                             type_: (&l.type_).into(),
@@ -921,6 +1326,12 @@ impl SymbolTable {
             },
             Access::Public,
         );
+        if let Some(parent) = &state.parent {
+            self.write_name(parent, NameRole::StateParent);
+        }
+        for ignored in &state.ignores {
+            self.write_name(ignored, NameRole::Ignores);
+        }
         let scope = self.add_scope(ScopeKind::State(id), Some(ScopeId::CLASS));
         self.scopes_by_declaration
             .insert(state.name.span.start, scope);
@@ -988,10 +1399,28 @@ impl SymbolTable {
                             ClassModifierType::Native | ClassModifierType::Intrinsic
                         )
                     });
+                    if let Some(parent) = &c.parent_class {
+                        self.write_name(parent, NameRole::Parent);
+                    }
+                    if let Some(within) = &c.within {
+                        self.write_name(within, NameRole::Within);
+                    }
+                    for modifier in &c.modifiers {
+                        let depends = modifier.type_.data == ClassModifierType::DependsOn;
+                        let arguments = modifier.arguments.as_ref().filter(|_| depends);
+                        for argument in arguments.iter().flat_map(|a| a.expressions.iter()) {
+                            if let Some(Expression::Identifier(name)) =
+                                argument.as_deref().map(|a| &a.data)
+                            {
+                                self.write_name(name, NameRole::DependsOn);
+                            }
+                        }
+                    }
                     self.class = Some(ClassInfo {
                         name: c.name.data.clone(),
                         span: c.name.span,
                         parent: c.parent_class.as_ref().map(|p| p.data.clone()),
+                        within: c.within.as_ref().map(|w| w.data.clone()),
                         is_native,
                     });
                 }
@@ -1005,6 +1434,7 @@ impl SymbolTable {
             match &statement.data {
                 ProgramStatement::VarDeclaration(v) => {
                     self.declare_inline_types(&v.type_);
+                    self.write_type(&v.type_);
                     let modifiers: Vec<VarModifier> = v.modifiers.iter().map(|m| m.data).collect();
                     let access = access_of(modifiers.iter().map(|m| match m {
                         VarModifier::Private => Some(Access::Private),
@@ -1292,7 +1722,7 @@ impl Resolver<'_> {
 
     fn replication(&mut self, block: &AstNode<ReplicationBlock>) {
         for statement in &block.statements {
-            self.expression(&statement.condition);
+            self.condition("replication", &statement.condition);
             for member in &statement.variables {
                 self.refer_here(
                     &[Namespace::Value, Namespace::Function],
@@ -1374,6 +1804,17 @@ impl Resolver<'_> {
                         span,
                         ReferenceKind::DefaultProperty,
                     );
+                    if (self.table)
+                        .lookup(ScopeId::CLASS, Namespace::Function, &name.data)
+                        .is_none()
+                    {
+                        self.table
+                            .unresolved_default_functions
+                            .push(UnresolvedName {
+                                name: name.data,
+                                span,
+                            });
+                    }
                 }
                 StatementKind::Object(object) => self.delegate_values(&object.statements),
                 StatementKind::Vector(_) | StatementKind::InlineStruct(_) => {}
@@ -1396,8 +1837,180 @@ impl Resolver<'_> {
         }
     }
 
+    /// Records the names assigned in the struct or array `value`, that is
+    /// at the end of `path` from a property of `class` (the file's, if
+    /// `None`).
+    fn value_members(
+        &mut self,
+        class: Option<&Identifier>,
+        path: &mut Vec<DefaultStep>,
+        value: &t3d::syntax::Value,
+    ) {
+        use t3d::syntax::ValueKind;
+        match &value.kind {
+            ValueKind::Struct(assignments) => {
+                for a in assignments {
+                    self.default_member(class, path, a);
+                }
+            }
+            ValueKind::Array(items) => {
+                for item in items.iter().flatten() {
+                    path.push(DefaultStep::Index);
+                    self.value_members(class, path, item);
+                    path.pop();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Records the name `a` assigns at the end of `path`, and the names it
+    /// assigns inside its value.
+    fn default_member(
+        &mut self,
+        class: Option<&Identifier>,
+        path: &mut Vec<DefaultStep>,
+        a: &t3d::syntax::Assignment,
+    ) {
+        let name = Identifier::new(&a.name);
+        self.table.default_members.push(DefaultMember {
+            class: class.cloned(),
+            path: path.clone(),
+            name: name.clone(),
+            span: AstSpan {
+                start: a.span.start,
+                end: a.span.start + a.name.len(),
+                line: None,
+            },
+        });
+        self.inside(class, path, a);
+    }
+
+    /// Records the names assigned inside the value of `a`.
+    fn inside(
+        &mut self,
+        class: Option<&Identifier>,
+        path: &mut Vec<DefaultStep>,
+        a: &t3d::syntax::Assignment,
+    ) {
+        let depth = path.len();
+        path.push(DefaultStep::Member(Identifier::new(&a.name)));
+        if a.index.is_some() {
+            path.push(DefaultStep::Index);
+        }
+        if let Some(value) = &a.value {
+            self.value_members(class, path, value);
+        }
+        path.truncate(depth);
+    }
+
+    /// Records the names assigned in the `Begin Object` blocks of
+    /// `statements`, as properties of the blocks' classes.
+    fn object_members(&mut self, statements: &[t3d::syntax::Statement]) {
+        use t3d::syntax::{StatementKind, ValueKind};
+        for statement in statements {
+            let StatementKind::Object(object) = &statement.kind else {
+                continue;
+            };
+            let class = object
+                .attribute("Class")
+                .and_then(|value| match &value.kind {
+                    ValueKind::Identifier(name) => name.rsplit('.').next(),
+                    _ => None,
+                });
+            if let Some(class) = class.map(Identifier::new) {
+                for statement in &object.statements {
+                    if let StatementKind::Assignment(a) = &statement.kind {
+                        self.default_member(Some(&class), &mut Vec::new(), a);
+                    }
+                }
+            }
+            self.object_members(&object.statements);
+        }
+    }
+
+    /// Records the class names `defaultproperties` writes in object
+    /// references (`Class'Pkg.Name'`) and in `Begin Object` blocks' `Class=`,
+    /// at any depth.
+    fn default_references(&mut self, statements: &[t3d::syntax::Statement]) {
+        use t3d::syntax::StatementKind;
+        for statement in statements {
+            match &statement.kind {
+                StatementKind::Assignment(a) => {
+                    if let Some(value) = &a.value {
+                        self.value_references(value);
+                    }
+                }
+                StatementKind::Object(object) => {
+                    if let Some(class) = object.attribute("Class") {
+                        if let t3d::syntax::ValueKind::Identifier(name) = &class.kind {
+                            self.table.written.push(WrittenName {
+                                name: Identifier::new(name),
+                                span: AstSpan {
+                                    start: class.span.start,
+                                    end: class.span.end,
+                                    line: None,
+                                },
+                                role: NameRole::ObjectClass,
+                            });
+                        }
+                        self.value_references(class);
+                    }
+                    self.default_references(&object.statements);
+                }
+                StatementKind::Vector(_) | StatementKind::InlineStruct(_) => {}
+            }
+        }
+    }
+
+    fn value_references(&mut self, value: &t3d::syntax::Value) {
+        use t3d::syntax::ValueKind;
+        match &value.kind {
+            ValueKind::Reference(reference) => {
+                let type_span = AstSpan {
+                    start: value.span.start,
+                    end: value.span.start + reference.type_.len(),
+                    line: None,
+                };
+                self.table.written.push(WrittenName {
+                    name: Identifier::new(&reference.type_),
+                    span: type_span,
+                    role: NameRole::ObjectClass,
+                });
+                if reference.type_.eq_ignore_ascii_case("class") {
+                    // After the quote.
+                    let start = type_span.end + 1;
+                    self.table.written.push(WrittenName {
+                        name: Identifier::new(&reference.path),
+                        span: AstSpan {
+                            start,
+                            end: start + reference.path.len(),
+                            line: None,
+                        },
+                        role: NameRole::ClassPath,
+                    });
+                }
+            }
+            ValueKind::Struct(assignments) => {
+                for a in assignments {
+                    if let Some(value) = &a.value {
+                        self.value_references(value);
+                    }
+                }
+            }
+            ValueKind::Array(items) => {
+                for item in items.iter().flatten() {
+                    self.value_references(item);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn default_properties(&mut self, d: &AstNode<DefaultProperties>) {
         use t3d::syntax::StatementKind;
+        self.object_members(&d.statements);
+        self.default_references(&d.statements);
         self.table.default_properties = Some((d.body.span.start, d.body.data.clone()));
         self.delegate_values(&d.statements);
         self.object_assignments(&d.statements, false);
@@ -1413,6 +2026,7 @@ impl Resolver<'_> {
                     data: Identifier::new(&a.name),
                     span,
                 };
+                self.inside(None, &mut Vec::new(), a);
                 let declared = self
                     .table
                     .lookup(ScopeId::CLASS, Namespace::Value, &name.data)
@@ -1481,6 +2095,14 @@ impl Resolver<'_> {
             CodeStatement::Expression(e) => self.discarded(e),
             CodeStatement::Return(e) => {
                 if let Some(e) = e {
+                    if let Some(function) = self.table.function_of(self.scope) {
+                        self.table.typed_values.push(TypedValue {
+                            span: e.span,
+                            scope: self.scope,
+                            value: Operand::of(&e.data),
+                            target: Target::Return(function),
+                        });
+                    }
                     self.expression(e)
                 }
             }
@@ -1496,7 +2118,7 @@ impl Resolver<'_> {
                     self.discarded(init)
                 }
                 if let Some(predicate) = &f.predicate {
-                    self.expression(predicate)
+                    self.condition("for", predicate)
                 }
                 if let Some(post) = &f.post {
                     self.discarded(post)
@@ -1508,6 +2130,8 @@ impl Resolver<'_> {
                 self.expression(&s.predicate);
                 for case in &s.cases {
                     if let SwitchCaseType::Expression(label) = &case.type_ {
+                        let subject = Operand::of(&s.predicate.data);
+                        self.typed(label, Target::Case { subject });
                         self.expression(label);
                     }
                     for statement in &case.statements {
@@ -1516,12 +2140,12 @@ impl Resolver<'_> {
                 }
             }
             CodeStatement::Conditional(c) => {
-                self.expression(&c.if_statement.predicate);
+                self.condition("if", &c.if_statement.predicate);
                 if let Some(body) = &c.if_statement.body {
                     self.body(body);
                 }
                 for elif in &c.elif_statements {
-                    self.expression(&elif.predicate);
+                    self.condition("else if", &elif.predicate);
                     self.body(&elif.body);
                 }
                 if let Some(e) = &c.else_statement {
@@ -1529,16 +2153,39 @@ impl Resolver<'_> {
                 }
             }
             CodeStatement::While(w) => {
-                self.expression(&w.predicate);
+                self.condition("while", &w.predicate);
                 self.body(&w.body);
             }
             CodeStatement::DoUntil(d) => {
                 self.body(&d.body);
                 if let Some(predicate) = &d.predicate {
-                    self.expression(predicate);
+                    self.condition("until", predicate);
                 }
             }
         }
+    }
+
+    /// A statement's condition, which must be a `bool`.
+    fn condition(&mut self, keyword: &str, predicate: &AstNode<Expression>) {
+        let what = format!("the condition of `{keyword}`");
+        self.typed(
+            predicate,
+            Target::Wants {
+                what,
+                wanted: Wanted::Bool,
+            },
+        );
+        self.expression(predicate)
+    }
+
+    /// Records `expression` as a value put somewhere with a type.
+    fn typed(&mut self, expression: &AstNode<Expression>, target: Target) {
+        self.table.typed_values.push(TypedValue {
+            span: expression.span,
+            scope: self.scope,
+            value: Operand::of(&expression.data),
+            target,
+        });
     }
 
     /// An expression whose value isn't used: a statement, or a `for` loop's
@@ -1744,7 +2391,27 @@ impl Resolver<'_> {
         }
     }
 
-    fn arguments(&mut self, callee: Operand, arguments: &AstNode<ExpressionList>) {
+    fn arguments(&mut self, callee: Operand, arguments: &AstNode<ExpressionList>, call: AstSpan) {
+        if matches!(callee, Operand::Name(_) | Operand::Member(..)) {
+            let spans = (arguments.expressions.iter())
+                .map(|argument| {
+                    let argument = argument.as_ref()?;
+                    let name = match &argument.data {
+                        Expression::Identifier(name) => Some(name.data.clone()),
+                        _ => None,
+                    };
+                    Some((argument.span, name))
+                })
+                .collect();
+            let values = Operand::arguments(arguments);
+            self.table.calls.push(Call {
+                span: call,
+                scope: self.scope,
+                callee: callee.clone(),
+                arguments: spans,
+                values,
+            });
+        }
         for (index, argument) in arguments.expressions.iter().enumerate() {
             let Some(argument) = argument else { continue };
             let mut inner = argument;
@@ -1765,6 +2432,77 @@ impl Resolver<'_> {
         }
     }
 
+    /// Records the class names an object literal writes: the class it's an
+    /// object of, and for `class'...'` the class its path names.
+    fn object_literal(&mut self, literal: &AstNode<Literal>) {
+        let Literal::Object { type_, reference } = &literal.data else {
+            return;
+        };
+        self.table.written.push(WrittenName {
+            name: type_.data.clone(),
+            span: type_.span,
+            role: NameRole::ObjectClass,
+        });
+        if type_.eq_ignore_ascii_case("class") {
+            // The reference is quoted, and ends the literal.
+            let path = reference.trim_matches(['\'', '"']);
+            let closed = reference.ends_with(['\'', '"']) && reference.len() > 1;
+            let end = literal.span.end - usize::from(closed);
+            self.table.written.push(WrittenName {
+                name: Identifier::new(path),
+                span: AstSpan {
+                    start: end - path.len(),
+                    end,
+                    line: None,
+                },
+                role: NameRole::ClassPath,
+            });
+        }
+    }
+
+    /// The places a call's arguments must be of a type of their own:
+    /// `assert`'s condition, and `Insert` and `Remove`'s (`int`s) of a dynamic
+    /// array.
+    fn checked_call_sites(
+        &mut self,
+        callee: &AstNode<Expression>,
+        arguments: &AstNode<ExpressionList>,
+    ) {
+        let arguments: Vec<_> = arguments.expressions.iter().flatten().collect();
+        match &callee.data {
+            Expression::Identifier(name) if name.eq_ignore_ascii_case("assert") => {
+                if let [condition] = arguments[..] {
+                    self.condition("assert", condition);
+                }
+            }
+            Expression::Identifier(name) if name.eq_ignore_ascii_case("arraycount") => {
+                if let [argument] = arguments[..] {
+                    self.typed(argument, Target::StaticArray);
+                }
+            }
+            Expression::MemberAccess { operand, target }
+                if target.eq_ignore_ascii_case("insert")
+                    || target.eq_ignore_ascii_case("remove") =>
+            {
+                for argument in arguments {
+                    let what = format!("an argument of `{}`", target.data.as_str());
+                    let receiver = Operand::of(&operand.data);
+                    self.typed(argument, Target::ArrayMethod { receiver, what });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Records the operator `expression` applies.
+    fn operator_use(&mut self, expression: &AstNode<Expression>) {
+        self.table.operator_uses.push(OperatorUse {
+            span: expression.span,
+            scope: self.scope,
+            operand: Operand::of(&expression.data),
+        });
+    }
+
     fn expression(&mut self, expression: &AstNode<Expression>) {
         match &expression.data {
             Expression::Identifier(name) => self.refer_here(
@@ -1772,16 +2510,58 @@ impl Resolver<'_> {
                 name,
                 ReferenceKind::Read,
             ),
-            Expression::Literal(_) => {}
+            Expression::Literal(literal) => self.object_literal(literal),
             Expression::New { arguments, type_ } => {
                 if let Some(arguments) = arguments {
-                    self.arguments(Operand::Unknown, arguments);
+                    self.arguments(Operand::Unknown, arguments, expression.span);
+                    // `new (Outer, Name, Flags) Class`
+                    const PARTS: [(&str, Wanted); 3] = [
+                        ("the outer object of `new`", Wanted::Object),
+                        ("the name of `new`", Wanted::String),
+                        ("the flags of `new`", Wanted::Int),
+                    ];
+                    for (argument, (what, wanted)) in arguments.expressions.iter().zip(PARTS) {
+                        if let Some(argument) = argument {
+                            let what = what.to_string();
+                            self.typed(argument, Target::Wants { what, wanted });
+                        }
+                    }
                 }
+                let what = "the class of `new`".to_string();
+                self.typed(
+                    type_,
+                    Target::Wants {
+                        what,
+                        wanted: Wanted::Class,
+                    },
+                );
                 self.expression(type_);
             }
             Expression::MonadicPreExpression { operand, .. }
-            | Expression::MonadicPostExpression { operand, .. } => self.expression(operand),
+            | Expression::MonadicPostExpression { operand, .. } => {
+                self.operator_use(expression);
+                self.expression(operand)
+            }
             Expression::DyadicExpression { lhs, verb, rhs } => {
+                if !verb.is_assignment() {
+                    self.operator_use(expression);
+                }
+                if verb.is_assignment() {
+                    let target = Operand::of(&lhs.data);
+                    self.table.typed_values.push(TypedValue {
+                        span: rhs.span,
+                        scope: self.scope,
+                        value: Operand::of(&rhs.data),
+                        target: if *verb == DyadicVerb::Assign {
+                            Target::Assignment(target)
+                        } else {
+                            Target::Compound {
+                                target,
+                                operator: verb.to_string(),
+                            }
+                        },
+                    });
+                }
                 // Compound assignments (`X += 1`) read `X`, but only to
                 // update it, so they count as writes.
                 if !(verb.is_assignment() && self.write_target(lhs)) {
@@ -1790,8 +2570,9 @@ impl Resolver<'_> {
                 self.expression(rhs);
             }
             Expression::Call { operand, arguments } => {
+                self.checked_call_sites(operand, arguments);
                 self.callee(operand);
-                self.arguments(Operand::of(&operand.data), arguments);
+                self.arguments(Operand::of(&operand.data), arguments, expression.span);
                 self.state_transition(operand, arguments);
             }
             Expression::GlobalCall { name, arguments } => {
@@ -1803,10 +2584,18 @@ impl Resolver<'_> {
                     name.span,
                     ReferenceKind::Call,
                 );
-                self.arguments(Operand::Name(name.data.clone()), arguments);
+                self.arguments(Operand::Name(name.data.clone()), arguments, expression.span);
             }
             Expression::ArrayAccess { operand, argument } => {
                 self.expression(operand);
+                let what = "an array index".to_string();
+                self.typed(
+                    argument,
+                    Target::Wants {
+                        what,
+                        wanted: Wanted::Int,
+                    },
+                );
                 self.expression(argument);
             }
             Expression::DefaultAccess { operand, target } => match operand {
@@ -1847,7 +2636,10 @@ impl Resolver<'_> {
                     self.member(Via::Object, operand, target, ReferenceKind::Read);
                 }
             }
-            Expression::Cast { operand, .. } => self.expression(operand),
+            Expression::Cast { type_, operand } => {
+                self.table.write_type(type_);
+                self.expression(operand);
+            }
             Expression::ParentheticalExpression(inner) => self.expression(inner),
         }
     }

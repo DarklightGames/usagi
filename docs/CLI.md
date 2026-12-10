@@ -31,6 +31,7 @@ usagi pkg obj Textures/UI.utx "Texture'UI.HUD.*'" --property Format,LODSet
 | [`pkg import-texture`](#usagi-pkg-import-texture-path-object-image) | Add a texture to a package from a TGA or DDS file. |
 | [`pkg diff`](#usagi-pkg-diff-rev-rev----path) | Compare two versions of a package, in git revisions or files. |
 | [`format`](#usagi-format-paths) | Format files in place, or check that they're formatted. |
+| [`lsp`](#usagi-lsp) | Run the language server, for an editor. |
 
 Every command that takes paths accepts files and directories. Directories are
 searched for `.uc` files (in any letter case). With no paths, the current
@@ -95,9 +96,13 @@ The index is also built when a lint that looks at other classes is selected
 (`C017 undeclared-default-property`, `C018 actor-reference-in-object`,
 `C019 unassigned-object-local`, `C020 unassigned-bool-condition`,
 `S018 non-exhaustive-switch`, `S019 could-be-static`,
-`S020 unassigned-out-argument`, `S023 default-as-out-argument`, `R019 redundant-default-property`,
+`S020 unassigned-out-argument`, `S023 default-as-out-argument`,
+`S024 implicit-narrowing`, `R019 redundant-default-property`,
 `R020 unused-function`, `R021 unused-variable`,
-`R022 variable-set-but-never-read`). Those lints are **opt-in**, as is
+`R022 variable-set-but-never-read`, and `C022 undeclared-name`,
+`C023 missing-argument`, `C024 too-many-arguments`,
+`C025 type-mismatch`, which are selected by default, so the index
+is built by default). Those lints but C022 to C025 are **opt-in**, as is
 `S022 unchecked-spawn`, which needs no project: only a
 selector that names one, by its code or its name, selects it, so `ALL`, `C` and
 `correctness` don't. Select one with `--select C017` or `--extend-select C017`,
@@ -111,6 +116,11 @@ doesn't find the classes its files extend in another: give both
 
 `--no-project` skips the index (and its summary) and the lints that need it;
 it takes memory for the symbol tables of every file, and time to build.
+
+C022 checks calls only when it can read the game's compiled packages: a
+call may be a cast to a class only they declare (`Viewport(Player)`). The
+game is the one the configuration is for (`build.root`), with the mod it
+builds by default (`build.mod`); only the packages' tables are read.
 
 A lint selector is `ALL`, a code (`S003`), a code prefix (`S`, `S00`), a
 lint name (`self-assignment`) or a category name (`suspicious`), all
@@ -516,6 +526,49 @@ On a terminal, or with `--progress always`, it shows live progress instead:
 The glyphs and bars are Unicode when the locale is UTF-8 (`LC_ALL`,
 `LC_CTYPE` or `LANG`), or on Windows in Windows Terminal or VS Code, and
 ASCII otherwise. Colours follow `--color`.
+
+### `usagi lsp`
+
+Runs the language server, which an editor starts to get usagi's diagnostics,
+fixes and formatting as you type (see
+[LANGUAGE_SERVER.md](LANGUAGE_SERVER.md)). It speaks the Language Server
+Protocol on standard input and output until the editor shuts it down. The
+extension in `editors/vscode` starts it for VS Code.
+
+- **Configuration.** It finds the configuration for each file from the file's
+  folder, as `usagi lint` finds it from the current directory, and reloads it
+  when the editor reports that a `usagi.toml` changed. A file that isn't saved
+  takes the first workspace folder's configuration. A configuration that
+  can't be read is shown as an error, and the defaults stand in for it.
+- **Diagnostics.** It reports a file's syntax error, or its recovered
+  problems and the problems of the lints selected for it. The lints are only
+  those that look at one file: the ones that need the project aren't run yet.
+- **Fixes and formatting.** Each problem with a fix offers it as a quick fix.
+  `source.fixAll.usagi` applies every safe fix in the file. Formatting a
+  document formats it as `usagi format` would.
+- **Completion of objects' paths.** In an object reference
+  (`Texture'Pkg.Group.Name'`), it offers the packages on the game's paths,
+  then the groups under the path typed so far and every object below it, of
+  the reference's class or a class that extends it. An object in a group
+  inserts just its name, which UCC finds in any group, unless another
+  object below the path has the same name. The game is found from the
+  file's folder, as `usagi build` finds it: for a file outside a mod's
+  folder, with the mod the configuration builds by default (`[build] mod`).
+  Its packages are read again when
+  they change.
+- **Hover and go to definition** for names declared in the file, inherited,
+  or members of other classes, and for classes' names, from the project's
+  source (each package's `Classes` folder, the mod's first). Only the
+  classes a lookup needs are read. Hover shows the declaration's line and
+  the comments above it. **References** are found within the file only.
+- **Highlighting.** It gives each file's tokens (`semanticTokens/full`),
+  with names coloured by what they are (declared in the file, or looked up
+  in its parents and the classes it uses), and types' names (`class Foo`,
+  `var Actor A`, `extends Pawn`, `class<Weapon>`) coloured as types.
+
+`--stdio` is accepted and changes nothing, since language clients pass it.
+`--config` and `--no-config` don't apply. It exits with 0 after a shutdown,
+and with 2 if the connection fails.
 
 ### `usagi pkg list <PATH>`
 

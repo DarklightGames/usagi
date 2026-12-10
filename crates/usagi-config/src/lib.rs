@@ -1,4 +1,6 @@
-//! Configuration files, and merging them with command-line flags.
+//! Configuration files (`usagi.toml`), and merging them with command-line
+//! flags: what `usagi` and its language server read, as `docs/CLI.md`
+//! describes.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -7,7 +9,7 @@ use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use serde::Deserialize;
 use usagi_core::{LintSelection, Precedences};
 
-use crate::build::find_ci;
+use usagi_runtime::game::find_ci;
 
 /// The names a configuration file may have, in order of preference.
 pub const FILE_NAMES: [&str; 2] = ["usagi.toml", ".usagi.toml"];
@@ -56,6 +58,14 @@ pub enum IndentStyle {
 pub fn format_options(
     config: &LoadedConfig,
 ) -> Result<usagi_core::format::FormatOptions, ConfigError> {
+    format_options_with(config, game_precedences(&game_root(config)))
+}
+
+/// [`format_options`], with the game's precedences already worked out.
+pub fn format_options_with(
+    config: &LoadedConfig,
+    precedences: Precedences,
+) -> Result<usagi_core::format::FormatOptions, ConfigError> {
     use usagi_core::format::{FormatOptions, Indent};
     let format = &config.file.format;
     let defaults = FormatOptions::default();
@@ -79,7 +89,7 @@ pub fn format_options(
         max_one_per_line_arguments: format
             .max_one_per_line_arguments
             .unwrap_or(defaults.max_one_per_line_arguments),
-        precedences: game_precedences(&game_root(config)),
+        precedences,
     })
 }
 
@@ -113,7 +123,19 @@ pub struct BuildConfig {
     #[serde(default)]
     pub locked: Vec<String>,
     /// When to show live progress bars. Default: auto, on a terminal.
-    pub progress: Option<crate::cli::ProgressChoice>,
+    pub progress: Option<ProgressChoice>,
+}
+
+/// When `usagi build` shows live progress bars.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[cfg_attr(feature = "clap", derive(clap::ValueEnum))]
+#[serde(rename_all = "lowercase")]
+pub enum ProgressChoice {
+    /// When standard output is a terminal.
+    #[default]
+    Auto,
+    Always,
+    Never,
 }
 
 /// Loads a mod's own configuration file, `usagi.toml` or `.usagi.toml` in
@@ -441,6 +463,10 @@ pub struct Settings {
     /// compiled `Object` of the game that the configuration's directory is
     /// in, or the stock table if it's in none.
     pub precedences: Precedences,
+    /// The folder of the game the configuration is for, or of the mod it
+    /// builds by default (`build.mod`): where the game's compiled packages
+    /// are found from (`usagi_runtime::Game::find`).
+    pub game_dir: PathBuf,
 }
 
 /// Flags that override the configuration.
@@ -533,6 +559,10 @@ impl Settings {
             selection,
             per_path,
             precedences: game_precedences(&game_root(config)),
+            game_dir: match &config.file.build.mod_name {
+                Some(name) => game_root(config).join(name),
+                None => game_root(config),
+            },
         })
     }
 

@@ -1,0 +1,27 @@
+[package]
+name = "usagi-config"
+description = "Configuration files (usagi.toml) for usagi, the Unreal Engine 2 UnrealScript tools"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["unrealscript", "unreal", "configuration"]
+categories = ["development-tools", "config"]
+repository.workspace = true
+
+[lib]
+name = "usagi_config"
+
+[features]
+# `ProgressChoice` as a command-line value.
+clap = ["dep:clap"]
+
+[dependencies]
+usagi-core = { path = "../usagi-core", version = "0.6.0" }
+usagi-pkg = { path = "../usagi-pkg", version = "0.6.0" }
+usagi-runtime = { path = "../usagi-runtime", version = "0.6.0" }
+clap = { version = "4", features = ["derive"], optional = true }
+globset = "0.4"
+serde = { version = "1", features = ["derive"] }
+toml = { version = "0.8", features = ["preserve_order"] }

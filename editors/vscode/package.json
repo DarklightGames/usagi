@@ -1,0 +1,97 @@
+{
+  "name": "usagi",
+  "displayName": "usagi (UnrealScript)",
+  "description": "UnrealScript (Unreal Engine 2) diagnostics, fixes and formatting from usagi's language server",
+  "version": "0.6.0",
+  "publisher": "darklightgames",
+  "icon": "icon.png",
+  "private": true,
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/DarklightGames/usagi"
+  },
+  "engines": {
+    "vscode": "^1.82.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Linters",
+    "Formatters"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onLanguage:unrealscript"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "unrealscript",
+        "aliases": [
+          "UnrealScript"
+        ],
+        "extensions": [
+          ".uc"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "unrealscript",
+        "scopeName": "source.unrealscript",
+        "path": "./syntaxes/unrealscript.tmLanguage.json"
+      }
+    ],
+    "configuration": {
+      "title": "usagi",
+      "properties": {
+        "usagi.server.path": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "The `usagi` executable. Default: `usagi` on the `PATH`."
+        },
+        "usagi.server.args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "markdownDescription": "Arguments passed before `lsp`."
+        },
+        "usagi.trace.server": {
+          "type": "string",
+          "enum": [
+            "off",
+            "messages",
+            "verbose"
+          ],
+          "default": "off",
+          "description": "Log the messages between the editor and the language server, in the usagi output channel."
+        }
+      }
+    },
+    "configurationDefaults": {
+      "[unrealscript]": {
+        "files.encoding": "iso88591"
+      }
+    },
+    "commands": [
+      {
+        "command": "usagi.restartServer",
+        "title": "Restart Language Server",
+        "category": "usagi"
+      }
+    ]
+  },
+  "scripts": {
+    "package": "vsce package"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  },
+  "devDependencies": {
+    "@types/vscode": "^1.82.0",
+    "@vscode/vsce": "^3.0.0"
+  }
+}

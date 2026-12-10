@@ -16,6 +16,8 @@ path = "src/main.rs"
 
 [dependencies]
 usagi-core = { path = "../usagi-core", version = "0.6.0" }
+usagi-config = { path = "../usagi-config", version = "0.6.0", features = ["clap"] }
+usagi-lsp = { path = "../usagi-lsp", version = "0.6.0" }
 usagi-pkg = { path = "../usagi-pkg", version = "0.6.0", features = ["serde"] }
 usagi-io = { path = "../usagi-io", version = "0.6.0" }
 usagi-runtime = { path = "../usagi-runtime", version = "0.6.0" }

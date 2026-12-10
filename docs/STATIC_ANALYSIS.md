@@ -50,7 +50,9 @@ usagi lint --format tsv --statistics <root> > lints.tsv
 A lint that needs the classes of the whole project (see
 [PROJECT_ANALYSIS.md](PROJECT_ANALYSIS.md)) is **opt-in**: only a selector
 that names it, by its code or its name, selects it. `ALL`, a code prefix and a
-category don't. They're marked "needs the project" in the list below. A few
+category don't. They're marked "needs the project" in the list below. C022
+(`undeclared-name`) is the exception: it's selected by default, since UCC
+fails on what it reports. A few
 lints that need no project are opt-in too, being too noisy to run by default
 (S022); they're marked "opt-in".
 
@@ -160,6 +162,10 @@ applied only with `--unsafe-fixes` as well, and an editor may offer them.
 | C019 | `unassigned-object-local` | Error |  | A read of a local that may hold an object (a class or `class<...>` type, not an array) where nothing can have assigned it, so it is always `None`: `P.X` is an Accessed None, `P == None` is always true, and passing or returning `P` passes `None`. The function's flow is followed: an assignment on any path that reaches the read, around a loop too, counts, so `if (Best == None) Best = X;` in a loop is fine. A local is assigned by `L = ...`, by a `foreach` iterator it's given, and by a call it's given to as an `out` argument. A call whose function can't be found (a parent not in the project, a call through `Super` or a `static` call on a class, a delegate held in a variable) may assign anything it's given, so nothing after it is reported. A call to a name that is a class, struct or enum and not a function is a cast. Code after `return`, `break` or `continue` isn't looked at, and neither is a function with `goto` or a label. Needs the project, and is opt-in. |
 | C020 | `unassigned-bool-condition` | Error |  | A `bool` local tested in a condition (`if (B)`, `!B`, `B && C`, a loop's condition) where nothing can have assigned it, so it is always `False`. Followed as for C019: an assignment on any path that reaches the test counts, and a call it's given to may assign it unless the project knows the argument isn't `out`. Other reads of the local aren't reported. Needs the project, and is opt-in. |
 | C021 | `known-none-access` | Error |  | A local or argument used (`P.X`, `P.F()`, `P.default.X`) where it's known to be `None`: in the branch of `if (P == None)` or `else` of `if (P != None)`, on the right of `P != None \|\| P.X` or `P == None && P.X`, or after `P = None`. Known only if known on every path, around loops too; an assignment, or a call it's given to, forgets it. Each use is reported. Class variables aren't followed, as any call may change them. |
+| C022 | `undeclared-name` | Error |  | A name read or assigned in code (`A = B;`) that nothing declares: not a local, argument, variable, `const` or enum value of the class or any class it extends, or of the class it's `within` (its own or a parent's) and its parents. UCC fails on it with `Bad or missing expression`. Needs the project, but is selected by default. Only reported when every parent of the class, and the `within` class, is in the project. Not reported: classes' names, enums and their values declared by any class (UCC finds them through the type expected, and enums in any package), a `const` any function of the class's chain declares, and the compiler's own words (`Self`, `Super`, `Default`, `ArrayCount`, `vect`, the built-in types, ...), and classes the game's compiled packages declare. Calls are checked only when the game's packages can be read, since one may be a cast to a class only they declare (`Viewport(Player)`); a delegate called is a declared name. |
+| C023 | `missing-argument` | Error |  | A call of a function it can find that leaves out an argument the function requires, a parameter that isn't `optional`: UCC fails with `missing or bad parameter`. Each comma-separated slot is an argument, so `F(,B)` leaves out the first, and a trailing `F(A,)` the second. Needs the project, but is selected by default. Not reported: a function that can't be found (it may be inherited from a class outside the project, or the call a cast), and an operator. |
+| C024 | `too-many-arguments` | Error |  | A call of a function it can find with more arguments than the function has parameters (empty ones count, `F(A,,)`): UCC fails with `Bad ',' or missing ')'`. Reported at the first extra argument. Needs the project, but is selected by default, and exempts what C023 does. |
+| C025 | `type-mismatch` | Error |  | A value whose type doesn't fit where it's used, and can't be converted without a cast (see S024 for the conversions that lose part of the value). UCC fails with `Type mismatch`. Types are worked out as UCC does them (see [Types](#types)), and only what's known for sure is checked. A value fits if it's of the same type, of a subclass (or `None`) for an object or a `class<...>`, of a struct that extends the one wanted, or converts without a cast: byte, int and float to each other, and nothing else; an enum takes only its own values. It checks: **assignments** (`=`); **`return`s**, against what the function returns; **arguments**, against the parameter's type: a `coerce` parameter takes any type that converts at all, with or without a cast (so `$`, `@` and `Log` take numbers, objects, names, vectors and so on), an `out` parameter takes only a variable (not a literal, a const or an expression) of exactly its type (a struct may extend it), an iterator's second argument is of the class its first argument names if that's a class literal (`foreach AllActors(class'Pawn', P)`), and it exempts what C023 does (calls that may be casts, and operators); **operators**, anywhere an expression is, a condition or a bare statement included: reported when no overload of the operator takes its operands' types (`Location + (Offset >> "")`: no `>>` takes a `Vector` and a `string`), and for a compound assignment (`+=`, `-=`, `*=`, `/=`, `$=`, `@=`) when none takes the target and the value; **conditions**, which are `bool`: of `if`, `else if`, `while`, `for`, `until`, `assert` and a `replication` statement; **array indexes**, which are `int`; the parts of **`new (Outer, Name, Flags) Class`**, an `Object`, a `string`, an `int` and a `class<Object>`; the arguments of **`Insert` and `Remove`** on a dynamic array (not on an object that declares a function of that name), which are `int`; and **`case` labels**, which are of the `switch` subject's type (an enum takes only its own values); and the argument of **`ArrayCount`**, which is a static array. UCC wants each of them of that type (`CompileExpr`'s required type, `Editor/Src/UnScrCom.cpp`). Whole arrays fit only arrays (see [Types](#types)). Not checked yet: `goto`'s name in state code. An operator whose name no class in the chain declares isn't checked, as a project without the game's `Object` has no table to check against. Needs the project, but is selected by default. |
 
 ### Suspicious
 
@@ -188,6 +194,7 @@ applied only with `--unsafe-fixes` as well, and an editor may offer them.
 | S021 | `loop-runs-once` | Warning |  | A `for`, `while` or `do` loop whose body can never go round again, because every path through it returns or breaks: often a `return` that belongs after the loop. `foreach` isn't reported, as taking the first actor it finds is an idiom. |
 | S022 | `unchecked-spawn` | Warning |  | A variable assigned the result of `Spawn` or `DynamicLoadObject` (or a cast of one), then used (`A.X`, `A.F()`) on a path with no `None` check: they return `None` when they fail. An assignment, or a call it's given to, forgets it; a class variable is also forgotten at any call. Reported once per result. Opt-in, as most spawned actors don't collide and practically never fail, but needs no project. |
 | S023 | `default-as-out-argument` | Warning |  | A `default.X` (or `Obj.default.X`, or an element or member of it, such as `default.Slots[1]` or `default.Obj.X`) passed as an argument that the called function declares `out`: if the function assigns it, that changes the class's default rather than an object's value, which is rarely meant. A function that can't be found, or an argument that isn't `out`, isn't reported. Needs the project, and is opt-in. |
+| S024 | `implicit-narrowing` | Warning |  | A value converted without a cast to a type that may not hold it, as UCC does silently: `int` to `byte`, and `float` to `int` or `byte` (`TRUNCATE` in `GetConversion`). An explicit cast (`byte(I)`) states that it's meant, and isn't reported, nor is a constant that fits (UCC types every integer literal as `int`, so `B = 5` is a conversion: a whole number in the type's range isn't reported). Checks assignments, `return`s and arguments, by C025's rules. Arithmetic counts: `B = B + 1` adds two `int`s, as there's no `byte + int`. A compound assignment narrows its right-hand side to the overload UCC picks: `B += I` is `byte += byte`, so `I` is narrowed, but `B += 1` isn't reported, nor is `B++`. Needs the project, and is opt-in. |
 
 ### Performance
 
@@ -246,6 +253,76 @@ There are no formatting lints: `usagi format` formats code (see
 [FORMATTING.md](FORMATTING.md)). The formatting lints that came before it,
 F001 `boolean-literal-case`, F002 `object-literal-keyword-case` and F003
 `unsorted-modifiers`, were removed, and their codes aren't reused.
+
+## Types
+
+C025 and S024 work out the types of values as UCC does
+(`crates/usagi-core/src/type_check.rs`, after `FPropertyBase::MatchesType` in
+`Editor/Src/UnScrCom.h` and `GetConversion`, `ConversionCost` and
+`CompileExpr` in `Editor/Src/UnScrCom.cpp`). The table of conversions
+(`GConversions`) is `usagi_runtime::conversion`, which the compiler uses too.
+
+Where UCC does something a plain reading of the language wouldn't predict (an
+`out` array that takes a subclass's, `array<int> X[2]` being a static array),
+it's in [UCC_TYPE_QUIRKS.md](UCC_TYPE_QUIRKS.md), and the code follows it.
+
+- **Literals.** A whole number is an `int` (even one that fits a byte), a
+  number with a point a `float`, `vect(...)` a `Vector`, `rot(...)` a
+  `Rotator`, `class'C'` a `class<C>` and `None` fits any object or class. An
+  object literal (`Material'Pkg.Name'`) isn't checked: its type is the class
+  of the object UCC loads, which may be a subclass of the one written.
+- **Names, members, elements and calls** have their declared types, looked up
+  through the project. A `const` has its value's type. `default.X` and
+  `Obj.default.X` have `X`'s. A bare `class` type is `class<Object>`. As UCC
+  compiles a member in its object's class, `Class` is a `class<C>` of the class
+  `C` of the object it's read through (`Class` and `self.Class`: the class
+  compiled; `P.Class`: `P`'s class; `default.Class`: the class itself), and
+  `Outer` is of the class that `C` is `within`. A call of `Spawn` is of the class its first
+  argument holds (`CreateDataObject` and `LoadDataObject`, their second).
+- **Operators** are the overload UCC picks: of those with the right number of
+  operands, declared in the class or a class it extends, the one whose worst
+  conversion costs least. `==` and `!=` compare two structs of the same type
+  without one.
+- **Arrays** fit only an array of the same kind (dynamic or static) whose
+  elements fit as they would anywhere (a subclass's elements do, but an `int`
+  array isn't a `float` array): UCC can't convert an array (`Array mismatch`),
+  and neither does an array fit a non-array place or the reverse. `array<int>
+  X[2]` is a static array of `int`, as UCC reads it, and two static arrays are
+  taken to be of the same size. A dynamic array's elements keep only some of
+  the parameter's flags, not `out`: an `out array<Object>` takes an
+  `array<Pawn>`, and isn't held to being a variable. `X.Length` is an `int`,
+  and `ArrayCount(X)` is an `int` that wants a static array (it fails on a
+  dynamic one).
+- **Not checked:** anything whose type isn't known for sure. That covers names
+  that can't be found, classes outside the project, operators in a class
+  whose chain of parents isn't all in the project, an operator with two
+  overloads that are as good, delegates, and other classes the engine
+  declares in C++ alone.
+
+### Finding what C025 misses
+
+A blind spot in C025 is code UCC rejects that C025 passes, and the
+differential test finds them without anyone thinking of them first:
+`crates/usagi-compiler/tests/mutation.rs` (ignored; it needs a compiled mod, as
+`oracle.rs` does: `USAGI_ORACLE_MOD` and `USAGI_ORACLE_SOURCE`). It takes the
+functions of a package's source that compile, replaces one expression at a time
+with a literal of each type (`""`, `1`, `1.5`, `true`, `'Zz'`, `None`,
+`vect(...)`), and asks both the compiler (`compile_function`, a port of UCC's
+`CompileExpr`) and C025 about each mutant. It reports
+
+- **false positives**, where the compiler accepts and C025 reports (the test
+  fails if there is one), and
+- **blind spots**, where the compiler rejects and C025 is silent, grouped by
+  UCC's message with examples.
+
+`USAGI_MUTATE_PACKAGES` picks the packages, `USAGI_MUTATE_STRIDE` takes every
+nth site and `USAGI_MUTATE_EXAMPLES` sets how many examples of each kind to
+show. Sites in state code and `replication` blocks aren't mutated yet.
+
+Most blind spots it reports now are artifacts of the mutation (an enum value
+beside a literal, a statement with no effect, a cast that became needless),
+or in types no source declares (`StaticMesh`, declared in C++ alone), whose
+values have no type here.
 
 ## Problems that aren't lints
 

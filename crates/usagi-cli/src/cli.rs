@@ -47,6 +47,16 @@ pub enum Command {
     /// Draw the project's class hierarchy, or how its packages depend on each
     /// other.
     Graph(GraphArgs),
+    /// Run the language server, for an editor, on standard input and output.
+    Lsp(LspArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct LspArgs {
+    /// Talk over standard input and output: the only transport, and the
+    /// default. Accepted because language clients pass it.
+    #[arg(long)]
+    pub stdio: bool,
 }
 
 #[derive(Debug, Args)]
@@ -861,16 +871,7 @@ pub enum Compiler {
     Usagi,
 }
 
-/// When `usagi build` shows live progress bars.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ProgressChoice {
-    /// When standard output is a terminal.
-    #[default]
-    Auto,
-    Always,
-    Never,
-}
+pub use usagi_config::ProgressChoice;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum ColorChoice {

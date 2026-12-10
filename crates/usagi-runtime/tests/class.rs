@@ -329,6 +329,15 @@ fn the_index_of_script_packages() {
 }
 
 #[test]
+fn the_names_of_every_class() {
+    let (_dir, classes) = setup();
+    let names = usagi_runtime::class_names(classes.packages());
+    // Those of script packages, and those the engine declares in C++ alone.
+    assert!(names.contains("loopa") && names.contains("staticmesh"));
+    assert!(!names.contains("hidden"));
+}
+
+#[test]
 fn functions_are_found_from_the_classes_packages() {
     let dir = TempDir::new().unwrap();
     let mut b = Builder::new();

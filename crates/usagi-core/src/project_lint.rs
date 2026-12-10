@@ -33,6 +33,9 @@ use usagi_runtime::{CPF_CONFIG, Defaults, NoLibrary, Type, Value, Values, identi
 
 /// What the project lints share between classes: the project, and what's
 /// worked out from it once, such as classes' defaults.
+/// Whether the game's compiled packages declare a class named so.
+pub type CompiledClass<'a> = dyn Fn(&str) -> bool + Sync + 'a;
+
 pub struct Context<'p> {
     project: &'p Project,
     defaults: Defaults<SourceClasses<'p>>,
@@ -42,9 +45,23 @@ pub struct Context<'p> {
     /// The uses of variables in the project, worked out when R021 or R022
     /// first needs them.
     variable_uses: OnceLock<VariableUses>,
+    /// Whether the game's compiled packages declare a class of a name,
+    /// when they were given: C022 checks calls only then, since a call may
+    /// be a cast to such a class.
+    compiled: Option<&'p CompiledClass<'p>>,
 }
 
 impl<'p> Context<'p> {
+    /// The context, told whether the game's compiled packages declare a
+    /// class of a name, which a name in code may be (a cast to a class no
+    /// source declares).
+    pub fn with_compiled(self, compiled: &'p CompiledClass<'p>) -> Context<'p> {
+        Context {
+            compiled: Some(compiled),
+            ..self
+        }
+    }
+
     /// A context for `project`, whose classes extend `library`'s where they
     /// extend a class it doesn't have.
     pub fn new(project: &'p Project, library: &'p Library<'p>) -> Context<'p> {
@@ -53,6 +70,7 @@ impl<'p> Context<'p> {
             defaults: Defaults::new(SourceClasses::new(project, library)),
             function_uses: OnceLock::new(),
             variable_uses: OnceLock::new(),
+            compiled: None,
         }
     }
 
@@ -89,7 +107,18 @@ pub fn lint(project: &Project, class: ClassId, source: &str) -> Vec<ProgramError
 
 /// [`lint`], sharing what's worked out between classes in `context`.
 pub fn lint_in(context: &Context, class: ClassId, source: &str) -> Vec<ProgramError> {
-    let mut errors = checks(context, class, Some(source));
+    lint_selected(context, class, source, &|_| true)
+}
+
+/// [`lint_in`], running only the lints `enabled` says: the others' work,
+/// some of which looks at the whole project, is skipped.
+pub fn lint_selected(
+    context: &Context,
+    class: ClassId,
+    source: &str,
+    enabled: &dyn Fn(Lint) -> bool,
+) -> Vec<ProgramError> {
+    let mut errors = checks(context, class, Some(source), enabled);
     if errors.is_empty() {
         return errors;
     }
@@ -110,24 +139,60 @@ pub fn check(project: &Project, class: ClassId) -> Vec<ProgramError> {
 
 /// [`check`], sharing what's worked out between classes in `context`.
 pub fn check_in(context: &Context, class: ClassId) -> Vec<ProgramError> {
-    checks(context, class, None)
+    checks(context, class, None, &|_| true)
 }
 
 /// The project lints' problems in `class`, with fixes where they need the
 /// text of the class's file, `source`, and it's given.
-fn checks(context: &Context, class: ClassId, source: Option<&str>) -> Vec<ProgramError> {
+fn checks(
+    context: &Context,
+    class: ClassId,
+    source: Option<&str>,
+    enabled: &dyn Fn(Lint) -> bool,
+) -> Vec<ProgramError> {
     let project = context.project;
     let mut errors = Vec::new();
-    undeclared_default_properties(project, class, &mut errors);
-    non_exhaustive_switches(project, class, &mut errors);
-    could_be_static(project, class, &mut errors);
-    actor_references_in_objects(project, class, &mut errors);
-    unassigned_object_locals(project, class, &mut errors);
-    unused_out_arguments(project, class, &mut errors);
-    default_out_arguments(project, class, &mut errors);
-    redundant_default_properties(context, class, source, &mut errors);
-    unused_functions(context, class, source, &mut errors);
-    unused_variables(context, class, &mut errors);
+    let any = |lints: &[Lint]| lints.iter().any(|&lint| enabled(lint));
+    if any(&[Lint::UndeclaredDefaultProperty]) {
+        undeclared_default_properties(project, class, &mut errors);
+    }
+    if any(&[Lint::UndeclaredName]) {
+        undeclared_names(context, class, &mut errors);
+    }
+    if any(&[Lint::NonExhaustiveSwitch]) {
+        non_exhaustive_switches(project, class, &mut errors);
+    }
+    if any(&[Lint::CouldBeStatic]) {
+        could_be_static(project, class, &mut errors);
+    }
+    if any(&[Lint::ActorReferenceInObject]) {
+        actor_references_in_objects(project, class, &mut errors);
+    }
+    if any(&[Lint::UnassignedObjectLocal, Lint::UnassignedBoolCondition]) {
+        unassigned_object_locals(project, class, &mut errors);
+    }
+    if any(&[Lint::UnassignedOutArgument]) {
+        unused_out_arguments(project, class, &mut errors);
+    }
+    if any(&[Lint::MissingArgument, Lint::TooManyArguments]) {
+        call_arguments(context, class, &mut errors);
+    }
+    if any(&[Lint::TypeMismatch, Lint::ImplicitNarrowing]) {
+        type_mismatches(context, class, &mut errors);
+    }
+    if any(&[Lint::DefaultAsOutArgument]) {
+        default_out_arguments(project, class, &mut errors);
+    }
+    if any(&[Lint::RedundantDefaultProperty]) {
+        redundant_default_properties(context, class, source, &mut errors);
+    }
+    if any(&[Lint::UnusedFunction]) {
+        unused_functions(context, class, source, &mut errors);
+    }
+    if any(&[Lint::UnusedVariable, Lint::VariableSetButNeverRead]) {
+        unused_variables(context, class, &mut errors);
+    }
+    errors.retain(|error| error.lint.is_none_or(enabled));
     errors
 }
 
@@ -267,6 +332,127 @@ fn redundant_default_properties(
             severity: lint.severity(),
             lint: Some(lint),
             fix: deletion.map(|range| Fix::safe("Remove the line", vec![Edit::delete(range)])),
+        });
+    }
+}
+
+/// Names used in code that neither the class's file nor any class it
+/// extends declares, in any namespace the use could find, and that aren't
+/// a class's name (`super(Class)`), an enum's or one of its values
+/// anywhere (UCC finds another class's enum values through the type
+/// expected, `Hint->Enum` in `FScriptCompiler::GetToken`, and enums in any
+/// package, `Editor/Src/UnScrCom.cpp`), or a `const` a function of the
+/// class's chain declares, or a class the game's compiled packages declare.
+/// Calls are checked only when the context has those packages
+/// ([`Context::with_compiled`]): one may be a cast to such a class.
+/// Names the compiler itself knows in code, which nothing declares: its
+/// own types, as casts (`FScriptCompiler::GetVarType`), and the words
+/// `CompileExpr` and `CompileStatement` match (`Editor/Src/UnScrCom.cpp`:
+/// `NAME_Self`, `NAME_Super`, `NAME_Default`, `NAME_Static`, `NAME_Global`,
+/// `NAME_New`, `NAME_ArrayCount`, `NAME_Vect`, `NAME_Rot`, `NAME_Goto`,
+/// `NAME_Assert`, `NAME_Stop`).
+const COMPILER_NAMES: &[&str] = &[
+    "bool",
+    "byte",
+    "float",
+    "int",
+    "name",
+    "string",
+    "pointer",
+    "self",
+    "super",
+    "default",
+    "static",
+    "global",
+    "new",
+    "arraycount",
+    "vect",
+    "rot",
+    "goto",
+    "assert",
+    "stop",
+];
+
+/// A name looked up in the class a class is `within` (its own or its
+/// parents'), and the classes that extends, as UCC does when the class's
+/// own chain doesn't have it (`bUseOuter` in `FScriptCompiler::CompileExpr`).
+pub(crate) fn in_within(
+    project: &Project,
+    class: ClassId,
+    namespaces: &[Namespace],
+    name: &str,
+) -> Lookup {
+    let mut within = None;
+    for c in project.chain(class) {
+        if let Some(w) = project
+            .table(c)
+            .class()
+            .and_then(|info| info.within.as_ref())
+        {
+            within = Some((c, w));
+            break;
+        }
+    }
+    let Some((from, within)) = within else {
+        // Only asked once the chain is known to be complete.
+        return Lookup::NotFound;
+    };
+    let Some(within) = project.class_from(from, within.as_str()) else {
+        return Lookup::Unknown;
+    };
+    for &namespace in namespaces {
+        let lookup = project.lookup(within, namespace, name);
+        if lookup != Lookup::NotFound {
+            return lookup;
+        }
+    }
+    Lookup::NotFound
+}
+
+/// Whether a function in `class` or a class it extends declares a `const`
+/// `name`: UCC finds it from the class's other functions too.
+fn chain_const(project: &Project, class: ClassId, name: &str) -> bool {
+    project.chain(class).any(|c| {
+        (project.table(c).symbols().iter()).any(|symbol| {
+            matches!(symbol.kind, SymbolKind::Const { .. })
+                && symbol.name.as_str().eq_ignore_ascii_case(name)
+        })
+    })
+}
+
+fn undeclared_names(context: &Context, class: ClassId, errors: &mut Vec<ProgramError>) {
+    let project = context.project;
+    let lint = Lint::UndeclaredName;
+    for unresolved in project.table(class).unresolved_uses() {
+        let name = unresolved.name.as_str();
+        // A call may be a cast to a class only compiled packages declare.
+        let compiled = match (unresolved.kind, context.compiled) {
+            (ReferenceKind::Call, None) => continue,
+            (_, Some(compiled)) => compiled(name),
+            (_, None) => false,
+        };
+        let found = |lookup: Lookup| lookup != Lookup::NotFound;
+        if found(inherited_lookup(project, class, unresolved.scope, &unresolved.namespaces, name))
+            || found(in_within(project, class, &unresolved.namespaces, name))
+            || COMPILER_NAMES.iter().any(|n| n.eq_ignore_ascii_case(name))
+            || project.class_from(class, name).is_some()
+            // A cast to a struct or an enum (`vector(R)`, `ERenderStyle(B)`).
+            || found(project.resolve_type(class, name))
+            || project.is_global_name(name)
+            || chain_const(project, class, name)
+            || compiled
+        {
+            continue;
+        }
+        errors.push(ProgramError {
+            message: format!(
+                "`{name}` isn't declared in `{}` or any class it extends",
+                project.name(class)
+            ),
+            span: unresolved.span,
+            severity: lint.severity(),
+            lint: Some(lint),
+            fix: None,
         });
     }
 }
@@ -600,7 +786,7 @@ fn is_object_type(project: &Project, class: ClassId, type_: &TypeRef) -> Option<
 
 /// The function a call's callee names, in `scope` of `class`: `F` (the
 /// class's, or one it inherits) or `Obj.F` (of the class of `Obj`'s type).
-fn called_function(
+pub fn called_function(
     project: &Project,
     class: ClassId,
     scope: crate::symbols::ScopeId,
@@ -615,18 +801,41 @@ fn called_function(
             None => project.lookup(class, Namespace::Function, name).found(),
         },
         Operand::Member(base, name) => {
+            if let Operand::Super(from) = base.as_ref() {
+                let owner = match from {
+                    Some(from) => project.class_from(class, from)?,
+                    None => match project.parent(class) {
+                        Parent::Class(parent) => *parent,
+                        _ => return None,
+                    },
+                };
+                return project.lookup(owner, Namespace::Function, name).found();
+            }
             let base = typing::type_of(project, class, scope, base)?;
-            let TypeRef::Named(type_name) = &base.type_ else {
-                return None;
-            };
             if base.static_array {
                 return None;
             }
+            let (TypeRef::Named(type_name) | TypeRef::Class(type_name)) = &base.type_ else {
+                return None;
+            };
             let owner = project.class_from(base.class, type_name)?;
             project.lookup(owner, Namespace::Function, name).found()
         }
         _ => None,
     }
+}
+
+/// The names of `function`'s arguments, in order.
+pub fn argument_names(project: &Project, function: Declaration) -> Vec<&str> {
+    let table = project.table(function.class);
+    let function_scope = table
+        .scope_of(project.symbol(function).span.start)
+        .expect("a function has a scope");
+    (table.scope(function_scope).symbols().iter())
+        .map(|&s| table.symbol(s))
+        .filter(|symbol| matches!(symbol.kind, SymbolKind::Argument { .. }))
+        .map(|symbol| symbol.name.as_str())
+        .collect()
 }
 
 /// Whether the call can't assign its argument at `argument`: the function is
@@ -665,6 +874,397 @@ fn out_argument(project: &Project, function: Declaration, index: usize) -> Optio
             _ => None,
         })
         .nth(index)
+}
+
+/// C023 and C024: a call of a function it can find, with an argument left
+/// out that the function requires, or more arguments than it has. UCC reads
+/// the arguments in order, one for each parameter: a parameter with no
+/// expression is an error unless it's `optional`, and what follows the last
+/// parameter must be the closing parenthesis
+/// (`FScriptCompiler::CompileExpr`, `Editor/Src/UnScrCom.cpp`). Each
+/// comma-separated slot counts, an empty one too (`F(A,,)`).
+///
+/// A function that can't be found isn't checked: it may be inherited from
+/// a class outside the project, or the call a cast. Nor is an operator, nor
+/// a call of one argument of a name that's also a class, a struct or an
+/// enum (`Trigger(Other)` in a class with a function `Trigger`): UCC tries
+/// a cast first, and a function call only when it isn't one
+/// (`CompileDynamicCast`, `Editor/Src/UnScrCom.cpp`).
+fn call_arguments(context: &Context, class: ClassId, errors: &mut Vec<ProgramError>) {
+    let project = context.project;
+    let table = project.table(class);
+    for call in table.calls() {
+        let Some(function) = checked_call(context, class, call) else {
+            continue;
+        };
+        let parameters = parameters(project, function);
+        let name = project.symbol(function).name.as_str();
+        let missing: Vec<&str> = (parameters.iter().enumerate())
+            .filter(|(i, (_, modifiers))| {
+                !modifiers.contains(&FunctionArgumentModifier::Optional)
+                    && !matches!(call.arguments.get(*i), Some(Some(_)))
+            })
+            .map(|(_, (name, _))| *name)
+            .collect();
+        if !missing.is_empty() {
+            let lint = Lint::MissingArgument;
+            let names: Vec<String> = missing.iter().map(|m| format!("`{m}`")).collect();
+            errors.push(ProgramError {
+                message: format!(
+                    "call of `{name}` leaves out the argument{} {}",
+                    if missing.len() == 1 { "" } else { "s" },
+                    names.join(", ")
+                ),
+                span: call.span,
+                severity: lint.severity(),
+                lint: Some(lint),
+                fix: None,
+            });
+        }
+        if call.arguments.len() > parameters.len() {
+            let lint = Lint::TooManyArguments;
+            let span = match &call.arguments[parameters.len()] {
+                Some((span, _)) => *span,
+                None => call.span,
+            };
+            errors.push(ProgramError {
+                message: format!(
+                    "call of `{name}` has {} arguments, but it takes {}",
+                    call.arguments.len(),
+                    parameters.len()
+                ),
+                span,
+                severity: lint.severity(),
+                lint: Some(lint),
+                fix: None,
+            });
+        }
+    }
+}
+
+/// The function `call` calls, unless it's an operator, or may be a cast
+/// (see [`call_arguments`]).
+fn checked_call(
+    context: &Context,
+    class: ClassId,
+    call: &crate::symbols::Call,
+) -> Option<Declaration> {
+    let project = context.project;
+    if let (Operand::Name(name), [_]) = (&call.callee, call.arguments.as_slice())
+        && (project.class_from(class, name).is_some()
+            || project.resolve_type(class, name).found().is_some()
+            || context.compiled.is_some_and(|compiled| compiled(name)))
+    {
+        return None;
+    }
+    let function = called_function(project, class, call.scope, &call.callee)?;
+    let is_operator = matches!(
+        &project.symbol(function).kind,
+        SymbolKind::Function { types, .. } if types.iter().any(|t| matches!(
+            t,
+            FunctionTypeType::Operator
+                | FunctionTypeType::PreOperator
+                | FunctionTypeType::PostOperator
+        ))
+    );
+    (!is_operator).then_some(function)
+}
+
+/// C025 and S024: values put where their type doesn't fit
+/// (UCC fails with "Type mismatch"), or converted to a narrower type
+/// without a cast. See [`crate::type_check`]: only types it knows for sure
+/// are checked.
+fn type_mismatches(context: &Context, class: ClassId, errors: &mut Vec<ProgramError>) {
+    use crate::symbols::Target;
+    use crate::type_check::{self as tc, Wants};
+    let project = context.project;
+    let table = project.table(class);
+    let mut report = |lint: Lint, message: String, span: crate::ast::AstSpan| {
+        errors.push(ProgramError {
+            message,
+            span,
+            severity: lint.severity(),
+            lint: Some(lint),
+            fix: None,
+        });
+    };
+    for typed in table.typed_values() {
+        let (place, site) = match &typed.target {
+            Target::Assignment(target) => {
+                // Any conversion will do to a `coerce` parameter
+                // (`CompileExpr`, `Editor/Src/UnScrCom.cpp`).
+                if let Operand::Name(name) = target
+                    && let Some(symbol) = table.lookup(typed.scope, Namespace::Value, name)
+                    && matches!(
+                        &table.symbol(symbol).kind,
+                        SymbolKind::Argument { modifiers, .. }
+                            if modifiers.contains(&crate::ast::FunctionArgumentModifier::Coerce)
+                    )
+                {
+                    continue;
+                }
+                match tc::value_of(project, class, typed.scope, target) {
+                    Some(place) => (place.ty, Site::Assignment),
+                    None => continue,
+                }
+            }
+            Target::Wants { what, wanted } => match tc::wanted(project, class, *wanted) {
+                Some(place) => (place, Site::Named(what.clone())),
+                None => continue,
+            },
+            Target::ArrayMethod { receiver, what } => {
+                if !tc::is_dynamic_array(project, class, typed.scope, receiver) {
+                    continue;
+                }
+                (
+                    tc::Ty::Pod(crate::ast::PodType::Int),
+                    Site::Named(what.clone()),
+                )
+            }
+            Target::StaticArray => {
+                // `ArrayCount` of a function that's declared is a call.
+                let name = crate::ast::Identifier::new("arraycount");
+                if project
+                    .lookup(class, Namespace::Function, &name)
+                    .found()
+                    .is_some()
+                {
+                    continue;
+                }
+                if let Some(value) = tc::value_of(project, class, typed.scope, &typed.value)
+                    && !matches!(value.ty, tc::Ty::Fixed(_))
+                {
+                    report(
+                        Lint::TypeMismatch,
+                        format!(
+                            "the argument of `ArrayCount` must be a static array, not a `{}`",
+                            value.ty.display(project)
+                        ),
+                        typed.span,
+                    );
+                }
+                continue;
+            }
+            Target::Case { subject } => match tc::value_of(project, class, typed.scope, subject) {
+                // A `None` subject has no type to hold the labels to.
+                Some(subject) if subject.ty != tc::Ty::None => {
+                    (subject.ty, Site::Named("a `case` label".to_string()))
+                }
+                _ => continue,
+            },
+            &Target::Return(symbol) => {
+                let function = Declaration { class, symbol };
+                match tc::return_type(project, function) {
+                    Some(place) => (place, Site::Return(function)),
+                    None => continue,
+                }
+            }
+            Target::Compound { target, operator } => {
+                compound_assignment(project, class, typed, target, operator, &mut report);
+                continue;
+            }
+        };
+        let Some(value) = tc::value_of(project, class, typed.scope, &typed.value) else {
+            continue;
+        };
+        let (lint, message) = match judge(project, &place, Wants::default(), &value) {
+            None => continue,
+            Some(Judgement::Narrowing(message)) => (Lint::ImplicitNarrowing, message),
+            Some(Judgement::Mismatch { from, to }) => (
+                Lint::TypeMismatch,
+                match site {
+                    Site::Assignment => format!("a `{from}` can't be assigned to a `{to}`"),
+                    Site::Return(function) => format!(
+                        "`{}` returns a `{to}`, not a `{from}`",
+                        project.symbol(function).name.as_str()
+                    ),
+                    Site::Named(what) => format!("{what} must be `{to}`, not `{from}`"),
+                },
+            ),
+        };
+        report(lint, message, typed.span);
+    }
+    for operator in table.operator_uses() {
+        if let Some(message) =
+            tc::operator_mismatch(project, class, operator.scope, &operator.operand)
+        {
+            report(Lint::TypeMismatch, message, operator.span);
+        }
+    }
+    for call in table.calls() {
+        let Some(function) = checked_call(context, class, call) else {
+            continue;
+        };
+        let iterator = matches!(
+            &project.symbol(function).kind,
+            SymbolKind::Function { modifiers, .. }
+                if modifiers.contains(&crate::ast::FunctionModifierType::Iterator)
+        );
+        let name = project.symbol(function).name.as_str();
+        let parameters = tc::parameters(project, function);
+        for (index, (parameter, operand)) in parameters.iter().zip(&call.values).enumerate() {
+            let Some((span, _)) = call.arguments[index] else {
+                continue;
+            };
+            let mut place = parameter.ty.clone();
+            // An iterator's second parameter is of the class its first
+            // argument names, if that's a constant (`CompileFunctionExpr`).
+            if iterator
+                && index == 1
+                && let Operand::Cast(TypeRef::Class(c)) = &call.values[0]
+            {
+                place = project.class_from(class, c).map(tc::Ty::Object);
+            }
+            let Some(place) = place else { continue };
+            let Some(value) = tc::value_of(project, class, call.scope, operand) else {
+                continue;
+            };
+            let wants = parameter.wants;
+            let parameter = parameter.name;
+            // An `out` argument must be a variable ("Expecting a variable,
+            // not a constant", `CompileExpr`).
+            let variable = matches!(
+                operand,
+                Operand::Name(_) | Operand::Member(..) | Operand::Index(_) | Operand::Default(..)
+            ) && value.constant.is_none();
+            if wants.out && !variable {
+                report(
+                    Lint::TypeMismatch,
+                    format!(
+                        "argument `{parameter}` of `{name}` is `out`, so must be a variable, not a value"
+                    ),
+                    span,
+                );
+                continue;
+            }
+            match judge(project, &place, wants, &value) {
+                None => {}
+                Some(Judgement::Narrowing(message)) => {
+                    report(Lint::ImplicitNarrowing, message, span)
+                }
+                Some(Judgement::Mismatch { from, to }) => report(
+                    Lint::TypeMismatch,
+                    if wants.out {
+                        format!(
+                            "argument `{parameter}` of `{name}` is `out`, so must be a variable of type `{to}`, not a `{from}`"
+                        )
+                    } else {
+                        format!("argument `{parameter}` of `{name}` is a `{to}`, not a `{from}`")
+                    },
+                    span,
+                ),
+            }
+        }
+    }
+}
+
+/// A compound assignment (`Target += value`): the value as the overload of
+/// the operator UCC picks takes it, which may narrow it (`B += I` is `byte
+/// += byte`), or C025 if no overload takes the two (UCC fails with "Type
+/// mismatch").
+fn compound_assignment(
+    project: &Project,
+    class: ClassId,
+    typed: &crate::symbols::TypedValue,
+    target: &Operand,
+    operator: &str,
+    report: &mut dyn FnMut(Lint, String, crate::ast::AstSpan),
+) {
+    use crate::type_check::{self as tc, Overload};
+    let (Some(target), Some(value)) = (
+        tc::value_of(project, class, typed.scope, target),
+        tc::value_of(project, class, typed.scope, &typed.value),
+    ) else {
+        return;
+    };
+    let operands = [target, value];
+    match tc::pick_operator(
+        project,
+        class,
+        FunctionTypeType::Operator,
+        operator,
+        &operands,
+    ) {
+        Overload::Unknown => {}
+        Overload::NoneFits => {
+            let [target, value] = operands.map(|v| v.ty.display(project).to_string());
+            report(
+                Lint::TypeMismatch,
+                format!("no `{operator}` takes a `{target}` and a `{value}`"),
+                typed.span,
+            );
+        }
+        Overload::Picked(function) => {
+            let parameters = tc::parameters(project, function);
+            let parameter = &parameters[1];
+            let place = parameter
+                .ty
+                .as_ref()
+                .expect("a picked overload's types are known");
+            if let Some(Judgement::Narrowing(message)) =
+                judge(project, place, parameter.wants, &operands[1])
+            {
+                report(Lint::ImplicitNarrowing, message, typed.span);
+            }
+        }
+    }
+}
+
+/// Where a value is put, for the message.
+#[derive(Clone)]
+enum Site {
+    Assignment,
+    Return(Declaration),
+    /// A place with a type of its own, as "the condition of `if`".
+    Named(String),
+}
+
+/// What's wrong with putting a value in a place.
+enum Judgement {
+    /// The value is converted to a narrower type without a cast.
+    Narrowing(String),
+    /// It doesn't fit: the types, as source writes them.
+    Mismatch { from: String, to: String },
+}
+
+fn judge(
+    project: &Project,
+    place: &crate::type_check::Ty,
+    wants: crate::type_check::Wants,
+    value: &crate::type_check::Value,
+) -> Option<Judgement> {
+    use crate::type_check::{self as tc, Fit};
+    let from = value.ty.display(project).to_string();
+    let to = place.display(project).to_string();
+    match tc::fit(project, place, &value.ty, wants) {
+        Fit::Matches | Fit::Converted { truncates: false } => None,
+        Fit::Converted { truncates: true } => {
+            (value.constant.is_none_or(|c| !tc::constant_fits(project, place, c))).then(|| {
+                Judgement::Narrowing(format!(
+                    "`{from}` converted to `{to}` without a cast, which may lose part of it: write `{to}(...)` if it's meant"
+                ))
+            })
+        }
+        Fit::Mismatch => Some(Judgement::Mismatch { from, to }),
+    }
+}
+
+/// `function`'s parameters, in order: each one's name and modifiers.
+fn parameters(
+    project: &Project,
+    function: Declaration,
+) -> Vec<(&str, &[FunctionArgumentModifier])> {
+    let table = project.table(function.class);
+    let scope =
+        (table.scope_of(project.symbol(function).span.start)).expect("a function has a scope");
+    (table.scope(scope).symbols().iter())
+        .filter_map(|&s| match &table.symbol(s).kind {
+            SymbolKind::Argument { modifiers, .. } => {
+                Some((table.symbol(s).name.as_str(), modifiers.as_slice()))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// S023: a `default` access given as an `out` argument, which the function
@@ -839,7 +1439,7 @@ impl Callers {
 
 /// What a use of a name uses.
 #[derive(Debug, PartialEq)]
-enum Used {
+pub(crate) enum Used {
     /// This declaration, of any kind.
     Declared(Declaration),
     /// Not a use of anything that's looked at.
@@ -1014,6 +1614,23 @@ fn inherited(
     namespaces: &[Namespace],
     name: &Identifier,
 ) -> Used {
+    used(inherited_lookup(
+        project,
+        class,
+        scope,
+        namespaces,
+        name.as_str(),
+    ))
+}
+
+/// [`inherited`]'s lookup: `NotFound` only if no namespace may have it.
+pub(crate) fn inherited_lookup(
+    project: &Project,
+    class: ClassId,
+    scope: ScopeId,
+    namespaces: &[Namespace],
+    name: &str,
+) -> Lookup {
     let table = project.table(class);
     let state = match table.scope(table.object_scope(scope)).kind {
         ScopeKind::State(state) => Some(table.symbol(state).name.as_str()),
@@ -1027,15 +1644,15 @@ fn inherited(
             _ => project.lookup(class, namespace, name),
         };
         if lookup != Lookup::NotFound {
-            return used(lookup);
+            return lookup;
         }
     }
-    Used::Unknown
+    Lookup::NotFound
 }
 
 /// What a member of another object or class is: looked up in the class of
 /// the type of what it's a member of, when that's known.
-fn member_used(project: &Project, class: ClassId, member: &MemberUse) -> Used {
+pub(crate) fn member_used(project: &Project, class: ClassId, member: &MemberUse) -> Used {
     let namespaces: &[Namespace] = match (&member.of, member.kind) {
         // A default value is a variable's.
         (MemberOf::Default(_), _) => &[Namespace::Value],
@@ -1085,7 +1702,7 @@ fn member_used(project: &Project, class: ClassId, member: &MemberUse) -> Used {
 /// the state of the same name in the class's parent, or the class's. A call
 /// of any of a family's functions may run any other, so a family is used or
 /// not as a whole.
-fn family(project: &Project, function: Declaration) -> Declaration {
+pub(crate) fn family(project: &Project, function: Declaration) -> Declaration {
     let symbol = project.symbol(function);
     let table = project.table(function.class);
     let name = symbol.name.as_str();

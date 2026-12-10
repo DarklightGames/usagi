@@ -516,12 +516,18 @@ fn member_uses_through_static_default_and_super() {
                 "M".into()
             ),
             (
-                MemberOf::Object(Operand::Call(Box::new(Operand::Name(id("Super"))))),
+                MemberOf::Object(Operand::Call(
+                    Box::new(Operand::Super(None)),
+                    vec![Operand::Name(id("Actor")), Operand::Name(id("C"))],
+                )),
                 ReferenceKind::Call,
                 "N".into()
             ),
             (
-                MemberOf::Object(Operand::Call(Box::new(Operand::Name(id("Super"))))),
+                MemberOf::Object(Operand::Call(
+                    Box::new(Operand::Super(None)),
+                    vec![Operand::Index(Box::new(Operand::Name(id("C"))))],
+                )),
                 ReferenceKind::Call,
                 "O".into()
             ),
@@ -556,6 +562,137 @@ fn assignments_in_object_blocks_are_the_objects_not_the_classes() {
 }
 
 #[test]
+fn names_assigned_inside_default_values() {
+    use usagi_core::symbols::DefaultStep;
+    let source = "class Foo extends Actor;
+defaultproperties
+{
+    Wound=(Depth=3, Inner=(Deep=1))
+    Wounds(1)=(Depth=2)
+    List=((Depth=1),(Depth=2))
+    Begin Object Class=Pawn Name=P
+        Health=4
+        Wound=(Depth=1)
+    End Object
+}
+";
+    let table = table(source);
+    let seen: Vec<_> = table
+        .default_members()
+        .iter()
+        .map(|m| {
+            let path: Vec<String> = m
+                .path
+                .iter()
+                .map(|step| match step {
+                    DefaultStep::Member(name) => name.as_str().to_string(),
+                    DefaultStep::Index => "[]".into(),
+                })
+                .collect();
+            let class = m.class.as_ref().map_or("", |c| c.as_str());
+            assert_eq!(&source[m.span.start..m.span.end], m.name.as_str());
+            format!("{class}:{}:{}", path.join("."), m.name.as_str())
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        vec![
+            "Pawn::Health",
+            "Pawn::Wound",
+            "Pawn:Wound:Depth",
+            ":Wound:Depth",
+            ":Wound:Inner",
+            ":Wound.Inner:Deep",
+            ":Wounds.[]:Depth",
+            ":List.[]:Depth",
+            ":List.[]:Depth",
+        ]
+    );
+    let member = &table.default_members()[5];
+    assert_eq!(
+        member.operand(2),
+        Some(Operand::Member(
+            Box::new(Operand::Name(id("Wound"))),
+            id("Inner")
+        ))
+    );
+    assert_eq!(table.default_members()[0].operand(0), None);
+}
+
+#[test]
+fn names_written_in_declarations_and_literals() {
+    use usagi_core::symbols::NameRole;
+    let source = "class Foo extends Bar.Baz within Qux dependson(Quux);
+struct S extends T { var U.V Member; };
+var array<Pawn> Many;
+var class<Actor> Kind;
+function Ret F(Arg A)
+{
+    local Loc L;
+    L = Cast(class<Meta>(A));
+    L = class'Pkg.Named';
+    L = Texture'Pkg.Group.Tex';
+}
+state Run extends Walk
+{
+    ignores Hurt;
+}
+defaultproperties
+{
+    Kind=class'Pkg.Other'
+    Skin=Texture'Pkg.Skin'
+    Wounds=((Mat=Material'M.N'))
+    Begin Object Class=Pkg.Obj Name=O
+    End Object
+}
+";
+    let table = table(source);
+    let seen: Vec<String> = table
+        .written_names()
+        .iter()
+        .map(|w| format!("{:?} {}", w.role, w.name.as_str()))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            "Parent Bar.Baz",
+            "Within Qux",
+            "DependsOn Quux",
+            "StructParent T",
+            "Type U.V",
+            "Type Pawn",
+            "ClassLimit Actor",
+            "Type Ret",
+            "Type Arg",
+            "Type Loc",
+            "StateParent Walk",
+            "Ignores Hurt",
+            "ClassLimit Meta",
+            "ObjectClass class",
+            "ClassPath Pkg.Named",
+            "ObjectClass Texture",
+            "ObjectClass class",
+            "ClassPath Pkg.Other",
+            "ObjectClass Texture",
+            "ObjectClass Material",
+            "ObjectClass Pkg.Obj",
+        ]
+    );
+    // Every name is at its span, and its parts are cut at the dots.
+    for written in table.written_names() {
+        let at = &source[written.span.start..written.span.end];
+        if written.role != NameRole::ObjectClass || at.eq_ignore_ascii_case(written.name.as_str()) {
+            assert_eq!(at, written.name.as_str(), "{written:?}");
+        }
+        let parts: Vec<&str> = written.parts().iter().map(|(p, _)| *p).collect();
+        assert_eq!(parts.join("."), written.name.as_str());
+        for (part, span) in written.parts() {
+            assert_eq!(&source[span.start..span.end], part);
+        }
+    }
+}
+
+#[test]
 fn array_count_size() {
     let t = table(
         "class Foo extends Object;\nvar name Tags[8];\nvar int Floors[ArrayCount(Tags)];\nvar int One;\nvar int Bad[ArrayCount(One)];\n",
@@ -567,4 +704,52 @@ fn array_count_size() {
     assert!(t.references_to(tags).count() > 0);
     let bad = t.symbol(find(&t, ScopeId::CLASS, Namespace::Value, "Bad"));
     assert_eq!(bad.kind.array_size(), None);
+}
+
+const TRIMMED: &str = "class Foo extends Actor;
+var int Count;
+function F(int A)
+{
+    local Actor Other;
+    Count = A + 1;
+    G(Other);
+    switch (A) { case 1: break; }
+}
+function G(Actor B);
+defaultproperties
+{
+    Count=2
+    Thing=(X=1)
+}
+";
+
+#[test]
+fn a_trimmed_table_keeps_its_declarations_and_uses() {
+    let full = table(TRIMMED);
+    assert!(!full.is_trimmed());
+    assert!(!full.calls().is_empty() && !full.typed_values().is_empty());
+    let mut trimmed = full.clone();
+    trimmed.trim();
+    assert!(trimmed.is_trimmed());
+    // What other classes are checked with stays.
+    assert_eq!(
+        trimmed.class().map(|c| &c.name),
+        full.class().map(|c| &c.name)
+    );
+    assert_eq!(trimmed.iter().count(), full.iter().count());
+    assert_eq!(trimmed.references().len(), full.references().len());
+    assert_eq!(
+        trimmed.unresolved_uses().len(),
+        full.unresolved_uses().len()
+    );
+    assert_eq!(trimmed.default_properties(), full.default_properties());
+}
+
+#[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "calls of a trimmed table")]
+fn reading_what_was_trimmed_is_a_mistake() {
+    let mut trimmed = table(TRIMMED);
+    trimmed.trim();
+    let _ = trimmed.calls();
 }

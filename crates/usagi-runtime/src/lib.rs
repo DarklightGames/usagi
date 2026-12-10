@@ -12,6 +12,7 @@
 
 mod class;
 mod compiled;
+mod conversion;
 mod defaults;
 mod dumpint;
 pub mod game;
@@ -27,9 +28,10 @@ mod value;
 pub use class::{
     CLASS_ABSTRACT, CLASS_COLLAPSE_CATEGORIES, CLASS_CONFIG, CLASS_EDIT_INLINE_NEW,
     CLASS_LOCALIZED, CLASS_PER_OBJECT_CONFIG, CLASS_PLACEABLE, CLASS_TRANSIENT, ClassIndex,
-    ClassInfo, IndexedClass,
+    ClassInfo, IndexedClass, class_names,
 };
 pub use compiled::CompiledClasses;
+pub use conversion::{BaseType, Conversion, conversion};
 pub use defaults::{ClassLibrary, ClassSource, Defaults, MAX_CHAIN, NoLibrary};
 pub use dumpint::{IntDump, dump_int};
 pub use game::Game;

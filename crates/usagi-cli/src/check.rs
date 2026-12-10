@@ -435,8 +435,7 @@ impl Problem {
     }
 }
 
-/// The parser recurses deeply on some inputs.
-const STACK_SIZE: usize = 256 * 1024 * 1024;
+use usagi_core::STACK_SIZE;
 
 /// Checks `files` in parallel. Reports come back in the order of `files`,
 /// with each file's problems sorted by position.

@@ -583,7 +583,7 @@ impl UnrealScriptParser {
             [enum_declaration(e)] => Ok(Type::Enum(e)),
             [array_type(a)] => Ok(a),
             [class_type(c)] => Ok(c),
-            [identifier(i)] => Ok(Type::from(i.data))
+            [identifier(i)] => Ok(Type::from(i))
         )
     }
 
@@ -1431,6 +1431,10 @@ fn recovered_problems(root: &Node, program: &Program) -> Vec<ProgramError> {
 }
 
 /// Parses an UnrealScript program permissively; see [`parse_program_with`].
+/// The stack the parser needs: it recurses deeply on some inputs, so parse on
+/// a thread with a stack this large.
+pub const STACK_SIZE: usize = 256 * 1024 * 1024;
+
 pub fn parse_program(contents: &str) -> std::result::Result<ProgramResult, ParsingError> {
     parse_program_with(contents, &ParseOptions::default())
 }

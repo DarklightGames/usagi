@@ -124,6 +124,11 @@ macro_rules! lints {
                 matches!(
                     self,
                     Lint::UndeclaredDefaultProperty
+                        | Lint::UndeclaredName
+                        | Lint::MissingArgument
+                        | Lint::TooManyArguments
+                        | Lint::TypeMismatch
+                        | Lint::ImplicitNarrowing
                         | Lint::NonExhaustiveSwitch
                         | Lint::CouldBeStatic
                         | Lint::ActorReferenceInObject
@@ -141,9 +146,18 @@ macro_rules! lints {
             /// Whether the lint is opt-in: only a selector that names it, by
             /// its code or its name, selects it. `ALL`, a prefix of its code
             /// and its category don't. Every lint that needs the project is,
-            /// and so are lints too noisy to run by default.
+            /// but C022 to C025 (what UCC fails on), and so are lints
+            /// too noisy to run by default.
             pub fn is_opt_in(self) -> bool {
-                self.needs_project() || matches!(self, Lint::UncheckedSpawn)
+                (self.needs_project()
+                    && !matches!(
+                        self,
+                        Lint::UndeclaredName
+                            | Lint::MissingArgument
+                            | Lint::TooManyArguments
+                            | Lint::TypeMismatch
+                    ))
+                    || matches!(self, Lint::UncheckedSpawn)
             }
 
             /// Looks a lint up by its code or name (case-insensitive).
@@ -198,6 +212,14 @@ lints! {
         "A `bool` local tested where nothing can have assigned it, so it's always `False`. Opt-in."),
     KnownNoneAccess = ("C021", "known-none-access", Correctness, Error, Never,
         "A local or argument used where it's known to be `None`: an Accessed None."),
+    UndeclaredName = ("C022", "undeclared-name", Correctness, Error, Never,
+        "A name used in code that nothing in scope declares: UCC fails with `Bad or missing expression`."),
+    MissingArgument = ("C023", "missing-argument", Correctness, Error, Never,
+        "A call that leaves out an argument the function requires: UCC fails with `missing or bad parameter`."),
+    TooManyArguments = ("C024", "too-many-arguments", Correctness, Error, Never,
+        "A call with more arguments than the function has parameters: UCC fails with `Bad ',' or missing ')'`."),
+    TypeMismatch = ("C025", "type-mismatch", Correctness, Error, Never,
+        "A value whose type doesn't fit where it's used, and can't be converted without a cast: an assignment, a `return`, an argument, an operator's operand, a condition (a `bool`) or an array index (an `int`). UCC fails with `Type mismatch`."),
 
     // Suspicious
     EmptyBody = ("S001", "empty-body", Suspicious, Warning, Never,
@@ -246,6 +268,8 @@ lints! {
         "The result of `Spawn` or `DynamicLoadObject` used without checking it for `None`. Opt-in."),
     DefaultAsOutArgument = ("S023", "default-as-out-argument", Suspicious, Warning, Never,
         "A `default.X` passed as an `out` argument, which may change the class's default. Opt-in."),
+    ImplicitNarrowing = ("S024", "implicit-narrowing", Suspicious, Warning, Never,
+        "A value converted to a narrower type without a cast (`int` to `byte`, `float` to `int` or `byte`), which may lose part of it. Opt-in."),
     // Performance
     ActorIteratorInPerFrameFunction = ("P001", "actor-iterator-in-per-frame-function", Performance, Warning, Never,
         "`foreach AllActors`/`DynamicActors` in a function called every frame, such as `Tick`."),
@@ -435,6 +459,9 @@ mod tests {
             assert!(!LintSelection::new([selector], []).is_enabled(opt_in));
         }
         assert!(!LintSelection::default().is_enabled(opt_in));
+        // But C022, a name nothing declares.
+        assert!(Lint::UndeclaredName.needs_project());
+        assert!(LintSelection::default().is_enabled(Lint::UndeclaredName));
         let switch = Lint::NonExhaustiveSwitch;
         assert!(switch.needs_project());
         assert!(!LintSelection::new(["S", "suspicious", "ALL"], []).is_enabled(switch));

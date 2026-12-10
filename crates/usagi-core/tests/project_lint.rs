@@ -295,6 +295,7 @@ fn the_type_of_the_subject() {
         "Self.Other.Make()",
         "EColor(Raw)",
         "EColor(Count + 1)",
+        "Super.Color",
     ] {
         assert_eq!(each(subject), 1, "{}", subject);
     }
@@ -333,7 +334,6 @@ fn the_type_of_the_subject() {
         "Both.First()",
         "1",
         "default.Color",
-        "Super.Color",
     ] {
         assert_eq!(each(subject), 0, "{}", subject);
     }
@@ -2037,4 +2037,907 @@ fn variables_of_incomplete_and_native_classes_are_kept() {
     let errors = project_lint::lint(&p, class, source);
     assert_eq!(errors.len(), 1);
     assert!(errors[0].message.contains("`Y`"));
+}
+
+/// The names C022 reports in the last source, with the others in the
+/// project.
+fn undeclared_names(sources: &[&str]) -> Vec<String> {
+    let p = project(sources);
+    let last = sources.last().unwrap();
+    let class = p.classes().last().unwrap();
+    project_lint::lint(&p, class, last)
+        .into_iter()
+        .filter(|e| e.lint == Some(Lint::UndeclaredName))
+        .map(|e| {
+            assert!(e.fix.is_none());
+            last[e.span.start..e.span.end].to_string()
+        })
+        .collect()
+}
+
+#[test]
+fn names_nothing_declares() {
+    let pawn = "class Pawn extends Actor;\n\
+        var int Own;\n\
+        function F(int Arg)\n\
+        {\n\
+        \x20   local int L;\n\
+        \x20   A = B;\n\
+        \x20   Own = Health + Flags + Arg + L + LIMIT;\n\
+        }\n";
+    assert_eq!(undeclared_names(&[OBJECT, ACTOR, pawn]), ["A", "B"]);
+    // Not while part of the chain isn't in the project.
+    assert_eq!(undeclared_names(&[ACTOR, pawn]), Vec::<String>::new());
+}
+
+#[test]
+fn names_declared_elsewhere_or_known_to_the_compiler() {
+    let gun = "class Gun extends Object;\n\
+        enum EMode { MODE_Fire };\n\
+        struct Shot { var int Damage; };\n";
+    let owner = "class Owner extends Object;\nvar int Ammo;\n";
+    let helper = "class Helper extends Object within Owner;\n";
+    let pawn = "class Pawn extends Helper;\n\
+        var EMode Mode;\n\
+        function F()\n\
+        {\n\
+        \x20   const LOCAL_LIMIT = 2;\n\
+        }\n\
+        function G(int N)\n\
+        {\n\
+        \x20   // Another class's enum value, an enum, a class, a compiler word,\n\
+        \x20   // a const another function declares, and the `within` class's.\n\
+        \x20   Mode = MODE_Fire;\n\
+        \x20   N = EMode.EnumCount + Gun.Default.X + ArrayCount(Self.Ammo) + LOCAL_LIMIT;\n\
+        \x20   Ammo = N;\n\
+        \x20   // A call may be a cast to a class no source declares.\n\
+        \x20   Viewport(N);\n\
+        }\n";
+    assert_eq!(
+        undeclared_names(&[OBJECT, gun, owner, helper, pawn]),
+        Vec::<String>::new()
+    );
+    // A `within` class that isn't in the project may have anything.
+    let lost = "class Lost extends Object within Gone;\nfunction F() { X = 1; }\n";
+    assert_eq!(undeclared_names(&[OBJECT, lost]), Vec::<String>::new());
+    // With no `within`, the name is reported.
+    let plain = "class Plain extends Object;\nfunction F() { X = 1; }\n";
+    assert_eq!(undeclared_names(&[OBJECT, plain]), ["X"]);
+}
+
+#[test]
+fn calls_are_checked_with_the_compiled_classes() {
+    let pawn = "class Pawn extends Actor;\n\
+        delegate OnHit();\n\
+        function F(int N)\n\
+        {\n\
+        \x20   F(1);\n\
+        \x20   OnHit();\n\
+        \x20   Viewport(N);\n\
+        \x20   Missing(N);\n\
+        }\n";
+    let p = project(&[OBJECT, ACTOR, pawn]);
+    let class = p.classes().last().unwrap();
+    let names = |context: &project_lint::Context| -> Vec<String> {
+        project_lint::lint_in(context, class, pawn)
+            .into_iter()
+            .filter(|e| e.lint == Some(Lint::UndeclaredName))
+            .map(|e| pawn[e.span.start..e.span.end].to_string())
+            .collect()
+    };
+    // Without them, a call may be a cast to a class only they declare.
+    let library = usagi_runtime::NoLibrary;
+    assert_eq!(
+        names(&project_lint::Context::new(&p, &library)),
+        Vec::<String>::new()
+    );
+    let compiled = |name: &str| name.eq_ignore_ascii_case("Viewport");
+    let context = project_lint::Context::new(&p, &library).with_compiled(&compiled);
+    assert_eq!(names(&context), ["Missing"]);
+}
+
+#[test]
+fn only_the_selected_lints_run() {
+    let pawn = "class Pawn extends Actor;\nfunction F() { A = 1; }\n";
+    let p = project(&[OBJECT, ACTOR, pawn]);
+    let class = p.classes().last().unwrap();
+    let library = usagi_runtime::NoLibrary;
+    let context = project_lint::Context::new(&p, &library);
+    let run = |enabled: &dyn Fn(Lint) -> bool| {
+        project_lint::lint_selected(&context, class, pawn, enabled)
+            .into_iter()
+            .map(|e| e.lint)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        run(&|_| true),
+        [
+            Some(Lint::UndeclaredName),
+            Some(Lint::CouldBeStatic),
+            Some(Lint::UnusedFunction)
+        ]
+    );
+    assert_eq!(
+        run(&|lint| lint == Lint::UnusedFunction),
+        [Some(Lint::UnusedFunction)]
+    );
+    assert_eq!(run(&|_| false), []);
+}
+
+#[test]
+fn calls_and_the_names_of_their_functions_arguments() {
+    let pawn = "class Pawn extends Actor;\n\
+        function Hit(int Damage, optional bool bFatal) {}\n\
+        function F(Pawn Other, int Damage)\n\
+        {\n\
+        \x20   Hit(Damage, true);\n\
+        \x20   Other.Hit(3,);\n\
+        \x20   Missing(1);\n\
+        \x20   new class'Pawn';\n\
+        }\n";
+    let p = project(&[OBJECT, ACTOR, pawn]);
+    let class = p.classes().last().unwrap();
+    let table = p.table(class);
+    let calls = table.calls();
+    assert_eq!(calls.len(), 3);
+    let names = |i: usize| {
+        let function = project_lint::called_function(&p, class, calls[i].scope, &calls[i].callee);
+        function.map(|f| project_lint::argument_names(&p, f))
+    };
+    assert_eq!(names(0), Some(vec!["Damage", "bFatal"]));
+    assert_eq!(names(1), Some(vec!["Damage", "bFatal"]));
+    assert_eq!(names(2), None);
+    // Each argument's text, and its name if it's a bare name.
+    let arguments = |i: usize| {
+        (calls[i].arguments.iter())
+            .map(|a| {
+                a.as_ref().map(|(span, name)| {
+                    (
+                        &pawn[span.start..span.end],
+                        name.as_ref().map(|n| n.as_str().to_string()),
+                    )
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        arguments(0),
+        [
+            Some(("Damage", Some("Damage".to_string()))),
+            Some(("true", None))
+        ]
+    );
+    assert_eq!(arguments(1), [Some(("3", None)), None]);
+}
+
+#[test]
+fn calls_with_missing_or_too_many_arguments() {
+    let base = "class Base extends Object;\n\
+        function None0() {}\n\
+        function Two(int A, float B) {}\n\
+        function Opt(int A, optional int B, optional int C) {}\n\
+        function Skipper(optional int A, int B) {}\n\
+        static function Make(coerce string S) {}\n\
+        delegate OnHit(int Damage);\n\
+        function Bodyless(int A);\n\
+        function Base(int A, int B) {}\n\
+        static final operator(16) float Dot(float A, float B);\n";
+    let source = "class T extends Base;\n\
+        function F(T Other)\n\
+        {\n\
+        \x20   None0();\n\
+        \x20   None0(1);\n\
+        \x20   Two(1, 2.0);\n\
+        \x20   Two(1);\n\
+        \x20   Two();\n\
+        \x20   Two(1,);\n\
+        \x20   Two(, 2.0);\n\
+        \x20   Two(1, 2.0, 3);\n\
+        \x20   Opt(1);\n\
+        \x20   Opt(1,,3);\n\
+        \x20   Opt(1, 2, 3, 4);\n\
+        \x20   Opt();\n\
+        \x20   Skipper(,2);\n\
+        \x20   Skipper(1);\n\
+        \x20   Other.Two(1);\n\
+        \x20   global.Two(1);\n\
+        \x20   OnHit();\n\
+        \x20   Bodyless();\n\
+        \x20   Make(\"a\");\n\
+        \x20   Unknown(1, 2);\n\
+        \x20   Pawn(Other);\n\
+        \x20   Two(Two(1), 2);\n\
+        \x20   Base(Other);\n\
+        \x20   Base();\n\
+        \x20   Two(1, 2.0,);\n\
+        \x20   Dot(1.0);\n\
+        }\n";
+    let sources = [OBJECT, base, source];
+    assert_eq!(
+        problems_of(Lint::MissingArgument, &sources),
+        found(&[
+            (7, "Two(1)"),
+            (8, "Two()"),
+            (9, "Two(1,)"),
+            (10, "Two(, 2.0)"),
+            (15, "Opt()"),
+            (17, "Skipper(1)"),
+            (18, "Other.Two(1)"),
+            (19, "global.Two(1)"),
+            (20, "OnHit()"),
+            (21, "Bodyless()"),
+            (25, "Two(1)"),
+            (27, "Base()"),
+        ])
+    );
+    assert_eq!(
+        problems_of(Lint::TooManyArguments, &sources),
+        found(&[(5, "1"), (11, "3"), (14, "4"), (28, "Two(1, 2.0,)")])
+    );
+    // Messages name what's missing.
+    let p = project(&sources);
+    let class = p.classes().last().unwrap();
+    let errors: Vec<_> = project_lint::lint(&p, class, source)
+        .into_iter()
+        .filter(|e| e.lint == Some(Lint::MissingArgument))
+        .collect();
+    assert_eq!(
+        errors[0].message,
+        "call of `Two` leaves out the argument `B`"
+    );
+    assert_eq!(
+        errors[1].message,
+        "call of `Two` leaves out the arguments `A`, `B`"
+    );
+    // They're errors, selected by default, that need the project.
+    for lint in [Lint::MissingArgument, Lint::TooManyArguments] {
+        assert!(lint.needs_project() && !lint.is_opt_in());
+    }
+}
+
+/// An `Object` with the operators, structs and enum the type checks need.
+const TYPED_OBJECT: &str = "class Object;\n\
+    var Object Outer;\n\
+    const SEVEN = 7;\n\
+    struct Vector { var float X, Y, Z; };\n\
+    struct Plane extends Vector { var float W; };\n\
+    enum EColor { C_Red, C_Blue };\n\
+    native(146) static final operator(16) int + ( int A, int B );\n\
+    native(174) static final operator(20) float + ( float A, float B );\n\
+    native(112) static final operator(40) string $ ( coerce string A, coerce string B );\n\
+    native(143) static final preoperator int - ( int A );\n\
+    native(169) static final preoperator float - ( float A );\n\
+    native static final operator(34) byte += ( out byte A, byte B );\n\
+    native static final operator(34) int += ( out int A, int B );\n\
+    native static final operator(34) float += ( out float A, float B );\n\
+    native static final function Log( coerce string S );\n";
+const TYPED_ACTOR: &str = "class Actor extends Object;\n\
+    native final function Actor Spawn( class<Actor> SpawnClass );\n\
+    native final iterator function AllActors( class<Actor> BaseClass, out Actor A );\n\
+    function TakeName( name N );\n\
+    function TakeOut( out int I );\n\
+    function TakePawn( Pawn P );\n\
+    function TakeActor( Actor A );\n\
+    function TakeByte( byte B );\n\
+    function TakeMissing( Missing M );\n";
+const TYPED_PAWN: &str = "class Pawn extends Actor;\n";
+
+/// The messages of `lint`'s problems in `class`.
+fn messages(p: &Project, class: ClassId, lint: Lint) -> Vec<String> {
+    (project_lint::check(p, class).into_iter())
+        .filter(|e| e.lint == Some(lint))
+        .map(|e| e.message)
+        .collect()
+}
+
+/// `problems_of` for a class `T extends Actor` with `body` as its code,
+/// after locals of every type the tests use.
+fn typed_problems(lint: Lint, body: &str) -> Vec<(usize, String)> {
+    let source = format!(
+        "class T extends Actor;\n\
+        function F()\n\
+        {{\n\
+        \x20   local string S; local name N; local bool B; local byte Bt; local int I;\n\
+        \x20   local float Fl; local Pawn P; local Actor A; local Object O;\n\
+        \x20   local class<Pawn> PC; local EColor C; local Vector V; local Plane Pl;\n\
+        {body}\
+        }}\n"
+    );
+    problems_of(lint, &[TYPED_OBJECT, TYPED_ACTOR, TYPED_PAWN, &source])
+}
+
+/// Each line of `lines`, after the six lines `typed_problems` puts first.
+fn on_lines<'a>(found_on: &[(usize, &'a str)]) -> Vec<(usize, String)> {
+    found(
+        &found_on
+            .iter()
+            .map(|&(l, t)| (l + 6, t))
+            .collect::<Vec<_>>(),
+    )
+}
+
+#[test]
+fn an_assignment_of_a_type_that_doesnt_fit() {
+    let body = "    N = S;\n\
+        \x20   B = 1;\n\
+        \x20   P = A;\n\
+        \x20   A = P;\n\
+        \x20   P = None;\n\
+        \x20   PC = class'Actor';\n\
+        \x20   PC = class'Pawn';\n\
+        \x20   C = 1;\n\
+        \x20   C = C;\n\
+        \x20   V = Pl;\n\
+        \x20   Pl = V;\n\
+        \x20   Fl = I;\n\
+        \x20   S = I $ Fl $ P $ V;\n\
+        \x20   O = class'Pawn';\n\
+        \x20   N = name(S);\n\
+        \x20   N = Unknown;\n\
+        \x20   P = Spawn(class'Pawn');\n\
+        \x20   P = Spawn(class'Actor');\n\
+        \x20   V = vect(1, 2, 3);\n\
+        \x20   N = 'Name';\n\
+        \x20   S = \"x\" + 1;\n\
+        \x20   P = Pawn(A);\n\
+        \x20   A = Texture'Pkg.Tex';\n\
+        \x20   B = Pl == Pl;\n";
+    assert_eq!(
+        typed_problems(Lint::TypeMismatch, body),
+        on_lines(&[
+            (1, "S"),
+            (2, "1"),
+            (3, "A"),
+            (6, "class'Actor'"),
+            (8, "1"),
+            (11, "V"),
+            (18, "Spawn(class'Actor')"),
+            // `S = "x" + 1`: no `+` takes a `string` and an `int`, so the
+            // operator is reported, and the assignment has no type.
+            (21, "\"x\" + 1"),
+        ])
+    );
+    let p = project(&[
+        TYPED_OBJECT,
+        "class T extends Object;\nfunction F() { local name N; local string S; N = S; }\n",
+    ]);
+    let class = p.class("T").unwrap();
+    let errors = messages(&p, class, Lint::TypeMismatch);
+    assert_eq!(errors, ["a `string` can't be assigned to a `name`"]);
+    assert!(Lint::TypeMismatch.needs_project() && !Lint::TypeMismatch.is_opt_in());
+    assert!(Lint::ImplicitNarrowing.needs_project() && Lint::ImplicitNarrowing.is_opt_in());
+}
+
+/// Every operator, condition and index is checked wherever it is, not only
+/// where a value is put: one nested in another, in a bare statement or in a
+/// condition, and each problem is reported once, at the operator that has it.
+#[test]
+fn operators_with_no_overload_anywhere() {
+    let object = TYPED_OBJECT.replace(
+        "native static final function Log",
+        "struct Rotator { var int Pitch, Yaw, Roll; };\n\
+         native static final operator(34) Vector >> ( Vector A, Rotator B );\n\
+         native static final function Log",
+    );
+    let source = "class T extends Object;\n\
+        function F()\n\
+        {\n\
+        \x20   local Vector V; local Rotator R; local string S; local int I, Arr[4]; local bool B;\n\
+        \x20   V = V >> R;\n\
+        \x20   V = V + (V >> S);\n\
+        \x20   V >> S;\n\
+        \x20   if (V >> S) {}\n\
+        \x20   S = -S;\n\
+        \x20   I = Arr[S];\n\
+        \x20   Arr[I + 1] = 2;\n\
+        \x20   if (I) {}\n\
+        \x20   if (B) {} else if (S) {}\n\
+        \x20   while (S) {}\n\
+        \x20   for (I = 0; I; I++) {}\n\
+        \x20   do {} until (S);\n\
+        \x20   B = (I + 1) > 2;\n\
+        \x20   while (B) {}\n\
+        }\n";
+    let p = project(&[&object, source]);
+    let class = p.class("T").unwrap();
+    assert_eq!(
+        messages(&p, class, Lint::TypeMismatch),
+        [
+            "an array index must be `int`, not `string`",
+            "the condition of `if` must be `bool`, not `int`",
+            "the condition of `else if` must be `bool`, not `string`",
+            "the condition of `while` must be `bool`, not `string`",
+            "the condition of `for` must be `bool`, not `int`",
+            "the condition of `until` must be `bool`, not `string`",
+            // Then the operators: the nested one, the bare one and the
+            // one in a condition, each once, and the unary.
+            "no `>>` takes a `Vector` and a `string`",
+            "no `>>` takes a `Vector` and a `string`",
+            "no `>>` takes a `Vector` and a `string`",
+            "no `-` takes a `string`",
+        ]
+    );
+    // Without the game's `Object`, there are no operators to check against.
+    let p = project(&["class Object;\n", source]);
+    let errors = messages(&p, p.class("T").unwrap(), Lint::TypeMismatch);
+    assert!(errors.iter().all(|e| !e.starts_with("no `")), "{errors:?}");
+}
+
+/// The places UCC wants a type of: `assert`, a replication condition,
+/// `new`'s parts, `Insert` and `Remove`, and `case` labels.
+#[test]
+fn places_that_want_a_type() {
+    let object = TYPED_OBJECT.replace(
+        "native static final function Log",
+        "native static final operator(24) bool == ( int A, int B );\n\
+         native static final function Log",
+    );
+    let class = "class Thing extends Object;\n";
+    let source = "class T extends Object;\n\
+        var int Count;\n\
+        var array<int> Ints;\n\
+        var array<string> Names;\n\
+        replication\n\
+        {\n\
+        \x20   reliable if (Count) Count;\n\
+        \x20   reliable if (Count == 1 && Ints.Length > 0) Names;\n\
+        }\n\
+        function F(Object O, class<Thing> TC, string Nm)\n\
+        {\n\
+        \x20   local int I; local string S; local bool B; local EColor C; local Thing Th;\n\
+        \x20   assert(S);\n\
+        \x20   assert(B);\n\
+        \x20   O = new(O, S, 0) class'Thing';\n\
+        \x20   O = new(S, S, S) TC;\n\
+        \x20   O = new(None, Nm, I) O;\n\
+        \x20   Ints.Insert(S, 1);\n\
+        \x20   Ints.Remove(0, Th);\n\
+        \x20   Ints.Insert(I, 1);\n\
+        \x20   Th.Remove(S, S);\n\
+        \x20   switch (C)\n\
+        \x20   {\n\
+        \x20       case C_Red: break;\n\
+        \x20       case 1: break;\n\
+        \x20       case S: break;\n\
+        \x20       case \"x\": break;\n\
+        \x20   }\n\
+        \x20   switch (S)\n\
+        \x20   {\n\
+        \x20       case \"a\": break;\n\
+        \x20       case I: break;\n\
+        \x20   }\n\
+        }\n\
+        function Remove(string A, string B) {}\n";
+    let p = project(&[&object, class, source]);
+    let class = p.class("T").unwrap();
+    assert_eq!(
+        messages(&p, class, Lint::TypeMismatch),
+        [
+            "the condition of `replication` must be `bool`, not `int`",
+            "the condition of `assert` must be `bool`, not `string`",
+            "the outer object of `new` must be `Object`, not `string`",
+            "the flags of `new` must be `int`, not `string`",
+            "the class of `new` must be `class<Object>`, not `Object`",
+            // `Insert` and `Remove` of a dynamic array, not of a `Thing`.
+            "an argument of `Insert` must be `int`, not `string`",
+            "an argument of `Remove` must be `int`, not `Thing`",
+            // A `case` label is of the subject's type, and an enum takes
+            // only its own values.
+            "a `case` label must be `EColor`, not `int`",
+            "a `case` label must be `EColor`, not `string`",
+            "a `case` label must be `EColor`, not `string`",
+            "a `case` label must be `string`, not `int`",
+        ],
+    );
+}
+
+#[test]
+fn a_conversion_that_may_lose_part_of_the_value() {
+    let body = "    Bt = I;\n\
+        \x20   Bt = 5;\n\
+        \x20   Bt = 300;\n\
+        \x20   I = Fl;\n\
+        \x20   I = 2.0;\n\
+        \x20   I = 2.5;\n\
+        \x20   Bt = byte(I);\n\
+        \x20   Bt = I + 1;\n\
+        \x20   Bt += 1;\n\
+        \x20   I = -3;\n\
+        \x20   Bt = -3;\n\
+        \x20   Fl = I;\n\
+        \x20   I = Bt;\n\
+        \x20   Bt += I;\n\
+        \x20   I += Fl;\n\
+        \x20   Fl += I;\n\
+        \x20   I += 2;\n\
+        \x20   S += 1;\n";
+    assert_eq!(
+        typed_problems(Lint::ImplicitNarrowing, body),
+        on_lines(&[
+            (1, "I"),
+            (3, "300"),
+            (4, "Fl"),
+            (6, "2.5"),
+            (8, "I + 1"),
+            (11, "-3"),
+            (14, "I"),
+            (15, "Fl"),
+        ])
+    );
+    // A compound assignment no overload takes is a mismatch.
+    assert_eq!(
+        typed_problems(Lint::TypeMismatch, body),
+        on_lines(&[(18, "1")])
+    );
+    let p = project(&[
+        TYPED_OBJECT,
+        "class T extends Object;\nfunction F() { local string S; S += 1; }\n",
+    ]);
+    assert_eq!(
+        messages(&p, p.class("T").unwrap(), Lint::TypeMismatch),
+        ["no `+=` takes a `string` and a `int`"]
+    );
+    let p = project(&[
+        TYPED_OBJECT,
+        "class T extends Object;\nfunction F() { local byte B; local float F; B = F; }\n",
+    ]);
+    let errors = messages(&p, p.class("T").unwrap(), Lint::ImplicitNarrowing);
+    assert_eq!(
+        errors[0],
+        "`float` converted to `byte` without a cast, which may lose part of it: write `byte(...)` if it's meant"
+    );
+}
+
+#[test]
+fn a_return_of_a_type_that_doesnt_fit() {
+    let source = "class T extends Object;\n\
+        function name GetName() { local string S; return S; }\n\
+        function float GetFloat() { return 1; }\n\
+        function byte GetByte() { local int I; return I; }\n\
+        function Object GetObject() { return None; }\n\
+        function NoValue() { return; }\n\
+        state Idle\n\
+        {\n\
+        Begin:\n\
+        \x20   Sleep(1);\n\
+        }\n";
+    let sources = [TYPED_OBJECT, source];
+    assert_eq!(
+        problems_of(Lint::TypeMismatch, &sources),
+        found(&[(2, "S")])
+    );
+    assert_eq!(
+        problems_of(Lint::ImplicitNarrowing, &sources),
+        found(&[(4, "I")])
+    );
+    let p = project(&sources);
+    let errors = messages(&p, p.class("T").unwrap(), Lint::TypeMismatch);
+    assert_eq!(errors, ["`GetName` returns a `name`, not a `string`"]);
+}
+
+#[test]
+fn static_calls_lengths_and_array_counts_have_types() {
+    let helper = "class H extends Object;\n\
+        static function TakeName(name N) {}\n";
+    let source = "class T extends Object;\n\
+        var class<H> Kind;\n\
+        var array<int> List;\n\
+        var int Fixed[4];\n\
+        function F()\n\
+        {\n\
+        \x20   class'H'.static.TakeName(\"a\");\n\
+        \x20   Kind.static.TakeName(\"b\");\n\
+        \x20   Kind.static.TakeName('ok');\n\
+        \x20   if (List.Length + \"c\" > 0) {}\n\
+        \x20   if (ArrayCount(Fixed) + \"d\" > 0) {}\n\
+        \x20   if (List.Length + 1 > 0) {}\n\
+        }\n";
+    assert_eq!(
+        problems_of(Lint::TypeMismatch, &[TYPED_OBJECT, helper, source]),
+        found(&[
+            (10, "List.Length + \"c\""),
+            (11, "ArrayCount(Fixed) + \"d\""),
+            (7, "\"a\""),
+            (8, "\"b\"")
+        ])
+    );
+}
+
+#[test]
+fn calls_through_super_are_checked() {
+    let parent = "class P extends Object;\n\
+        function TakeName(name N) {}\n";
+    let child = "class C extends P;\n\
+        function TakeName(name N)\n\
+        {\n\
+        \x20   Super.TakeName(\"x\");\n\
+        \x20   Super(P).TakeName(\"y\");\n\
+        \x20   Super.TakeName('ok');\n\
+        \x20   Super(Missing).TakeName(\"z\");\n\
+        }\n";
+    assert_eq!(
+        problems_of(Lint::TypeMismatch, &[TYPED_OBJECT, parent, child]),
+        found(&[(4, "\"x\""), (5, "\"y\"")])
+    );
+}
+
+#[test]
+fn what_ucc_accepts_is_not_reported() {
+    // Anything converts to a `coerce` parameter, assigned to as well.
+    let source = "class T extends Object;\n\
+        function F(coerce name N, name M) { N = \"x\"; M = \"x\"; }\n\
+        function G(Object O) { switch (None) { case O: break; } }\n";
+    assert_eq!(
+        problems_of(Lint::TypeMismatch, &[TYPED_OBJECT, source]),
+        found(&[(2, "\"x\"")])
+    );
+}
+
+#[test]
+fn an_argument_of_a_type_that_doesnt_fit() {
+    let body = "    TakeName(\"x\");\n\
+        \x20   TakeOut(Bt);\n\
+        \x20   TakeOut(I);\n\
+        \x20   TakeActor(P);\n\
+        \x20   TakePawn(A);\n\
+        \x20   TakeByte(I);\n\
+        \x20   Log(P);\n\
+        \x20   Log(V);\n\
+        \x20   foreach AllActors(class'Pawn', P) {}\n\
+        \x20   foreach AllActors(class'Actor', A) {}\n\
+        \x20   foreach AllActors(PC, P) {}\n\
+        \x20   TakeName();\n\
+        \x20   Pawn(A);\n\
+        \x20   TakeOut(5);\n\
+        \x20   TakeOut(SEVEN);\n\
+        \x20   TakeMissing(I);\n";
+    assert_eq!(
+        typed_problems(Lint::TypeMismatch, body),
+        on_lines(&[
+            (1, "\"x\""),
+            (2, "Bt"),
+            (5, "A"),
+            (11, "P"),
+            (14, "5"),
+            (15, "SEVEN")
+        ])
+    );
+    assert_eq!(
+        typed_problems(Lint::ImplicitNarrowing, body),
+        on_lines(&[(6, "I")])
+    );
+    let source = "class T extends Actor;\n\
+        function F() { local byte B; TakeName(\"x\"); TakeOut(B); TakeOut(1); }\n";
+    let p = project(&[TYPED_OBJECT, TYPED_ACTOR, TYPED_PAWN, source]);
+    assert_eq!(
+        messages(&p, p.class("T").unwrap(), Lint::TypeMismatch),
+        [
+            "argument `N` of `TakeName` is a `name`, not a `string`",
+            "argument `I` of `TakeOut` is `out`, so must be a variable of type `int`, not a `byte`",
+            "argument `I` of `TakeOut` is `out`, so must be a variable, not a value",
+        ]
+    );
+}
+
+#[test]
+fn class_is_a_class_of_the_class_compiled() {
+    let object = "class Object;\nvar native const class Class;\nvar Object Outer;\n";
+    let pawn = "class Pawn extends Object;\n";
+    let inner = "class Inner extends Object within Pawn;\n";
+    let source = "class T extends Object;\n\
+        function F()\n\
+        {\n\
+        \x20   local int I; local class<T> CT; local class<Pawn> CP; local class C; local T Other; local Pawn P; local Inner In;\n\
+        \x20   I = self.Class;\n\
+        \x20   I = Class;\n\
+        \x20   CT = Class;\n\
+        \x20   CT = Other.Class;\n\
+        \x20   CP = Class;\n\
+        \x20   C = CP;\n\
+        \x20   I = C;\n\
+        \x20   CP = Other.Class;\n\
+        \x20   CT = default.Class;\n\
+        \x20   CP = default.Class;\n\
+        \x20   CP = P.Class;\n\
+        \x20   CT = P.Class;\n\
+        \x20   CP = P.default.Class;\n\
+        \x20   P = In.Outer;\n\
+        \x20   In = P.Outer;\n\
+        }\n";
+    let sources = [object, pawn, inner, source];
+    assert_eq!(
+        problems_of(Lint::TypeMismatch, &sources),
+        found(&[
+            (5, "self.Class"),
+            (6, "Class"),
+            (9, "Class"),
+            (11, "C"),
+            (12, "Other.Class"),
+            (14, "default.Class"),
+            (16, "P.Class"),
+            (19, "P.Outer"),
+        ])
+    );
+    let p = project(&sources);
+    assert_eq!(
+        messages(&p, p.class("T").unwrap(), Lint::TypeMismatch)[0],
+        "a `class<T>` can't be assigned to a `int`"
+    );
+}
+
+#[test]
+fn outer_is_of_the_class_its_within() {
+    let source = "class T extends Object within Pawn;\n\
+        function F() { local Pawn P; local Actor A; P = Outer; A = Outer; }\n";
+    let sources = [TYPED_OBJECT, TYPED_ACTOR, TYPED_PAWN, source];
+    assert_eq!(problems_of(Lint::TypeMismatch, &sources), found(&[]));
+    // Outside a class that's `within` one, it's an `Object`.
+    let source = "class T extends Object;\nfunction F() { local Pawn P; P = Outer; }\n";
+    let sources = [TYPED_OBJECT, TYPED_ACTOR, TYPED_PAWN, source];
+    assert_eq!(
+        problems_of(Lint::TypeMismatch, &sources),
+        found(&[(2, "Outer")])
+    );
+}
+
+#[test]
+fn types_it_cant_know_arent_checked() {
+    // The parent isn't in the project: the locals' types are still known,
+    // but not which operators there are.
+    let source = "class T extends Missing;\n\
+        function F() { local name N; local string S; local byte B; local int I; N = S; B = I + I; B += I; Gone += 1; }\n";
+    let sources = [TYPED_OBJECT, source];
+    assert_eq!(
+        problems_of(Lint::TypeMismatch, &sources),
+        found(&[(2, "S")])
+    );
+    assert_eq!(problems_of(Lint::ImplicitNarrowing, &sources), found(&[]));
+    // Nor are arrays, delegates' functions, or classes outside the project.
+    let source = "class T extends Object;\n\
+        var int Static[4];\n\
+        function F() { local array<int> D; local Unknown U; local Object O; D = D; U = O; O = U; }\n";
+    assert_eq!(
+        problems_of(Lint::TypeMismatch, &[TYPED_OBJECT, source]),
+        found(&[])
+    );
+}
+
+#[test]
+fn whole_arrays_fit_only_arrays_of_the_same_kind() {
+    let items = "class Item extends Object;\n";
+    let big = "class Big extends Item;\n";
+    let source = "class T extends Object;\n\
+        var array<int> Ints;\n\
+        var array<float> Floats;\n\
+        var array<Item> Items;\n\
+        var array<Big> Bigs;\n\
+        var array<int> Pair[2];\n\
+        var int Fixed[3];\n\
+        function Take(array<Item> A) {}\n\
+        function TakeOut(out array<Item> A) {}\n\
+        function array<int> Give() { return Fixed; }\n\
+        function Total() { local int I; local float F; local string S;\n\
+        \x20   Ints = Floats;\n\
+        \x20   Ints = Ints;\n\
+        \x20   Ints = 1;\n\
+        \x20   I = Ints;\n\
+        \x20   Take(Bigs);\n\
+        \x20   TakeOut(Bigs);\n\
+        \x20   Take(Ints);\n\
+        \x20   Take(None);\n\
+        \x20   Pair[0] = I;\n\
+        \x20   Pair = Fixed;\n\
+        \x20   I = ArrayCount(Fixed) + ArrayCount(Pair);\n\
+        \x20   I = ArrayCount(Ints);\n\
+        \x20   I = ArrayCount(I);\n\
+        \x20   I = ArrayCount(Fixed[0]);\n\
+        }\n";
+    let sources = [TYPED_OBJECT, items, big, source];
+    assert_eq!(
+        problems_of(Lint::TypeMismatch, &sources),
+        found(&[
+            (10, "Fixed"),
+            (12, "Floats"),
+            (14, "1"),
+            (15, "Ints"),
+            (23, "Ints"),
+            (24, "I"),
+            (25, "Fixed[0]"),
+            (18, "Ints"),
+            (19, "None"),
+        ])
+    );
+}
+
+#[test]
+fn operators_are_the_overload_ucc_picks() {
+    let object = "class Object;\n\
+        struct Vector { var float X, Y, Z; };\n\
+        struct Rotator { var int Pitch, Yaw, Roll; };\n\
+        struct Plane extends Vector { var float W; };\n\
+        struct Box extends Plane { var float V; };\n\
+        struct Loop1 extends Loop2 { var int A; };\n\
+        struct Loop2 extends Loop1 { var int B; };\n\
+        enum EColor { C_Red };\n\
+        const HALF = 0.5;\n\
+        const LABEL = \"x\";\n\
+        native static final preoperator int - ( int A );\n\
+        native static final preoperator float - ( float A );\n\
+        native static final operator(16) int - ( int A, int B );\n\
+        native static final operator(18) int % ( int A, int B );\n\
+        native static final operator(16) float * ( float A, int B );\n\
+        native static final operator(16) float * ( int A, float B );\n\
+        native static final operator(24) bool == ( Object A, Object B );\n\
+        native static final operator(20) Vector + ( Vector A, Vector B );\n\
+        native static final operator(34) byte += ( out byte A, byte B );\n\
+        native static final postoperator int ++ ( out int A );\n\
+        native static final operator(24) bool ~= ( Missing A, Missing B );\n\
+        native static final operator(20) int ** ( int A[2], int B );\n\
+        function Object CreateDataObject( class<Object> C, string Name );\n\
+        function NoResult();\n";
+    let pawn = "class Pawn extends Object;\nvar int Health;\n";
+    let source = "class T extends Pawn;\n\
+        var int Arr[4];\n\
+        function F()\n\
+        {\n\
+        \x20   local int I; local float Fl; local byte Bt; local bool B; local name N; local string S;\n\
+        \x20   local Vector V; local Plane Pl; local Box Bx; local Loop1 L1; local EColor C; local Pawn P;\n\
+        \x20   N = -I;\n\
+        \x20   N = -Fl;\n\
+        \x20   Bt = -Bt;\n\
+        \x20   N = -HALF;\n\
+        \x20   N = LABEL;\n\
+        \x20   V = rot(1, 2, 3);\n\
+        \x20   Arr = 1;\n\
+        \x20   N = P.default.Health;\n\
+        \x20   N = default.Health;\n\
+        \x20   N = I.default.Health;\n\
+        \x20   P = CreateDataObject(class'Pawn', \"a\");\n\
+        \x20   N = class'Pawn'.static.Thing();\n\
+        \x20   N = V + V;\n\
+        \x20   V = Bx;\n\
+        \x20   Pl = L1;\n\
+        \x20   I += 1;\n\
+        \x20   N = P == P;\n\
+        \x20   N = P == 1;\n\
+        \x20   N = Fl % I;\n\
+        \x20   N = P ~= P;\n\
+        \x20   N = I * I;\n\
+        \x20   Bt = C;\n\
+        \x20   N = I ** I;\n\
+        \x20   N = B;\n\
+        \x20   N = I++;\n\
+        \x20   N = (I += 1);\n\
+        \x20   N = V + Pl;\n\
+        }\n\
+        function NoResult() { return 1; }\n";
+    let sources = [object, pawn, source];
+    assert_eq!(
+        problems_of(Lint::TypeMismatch, &sources),
+        found(&[
+            (7, "-I"),
+            (8, "-Fl"),
+            (10, "-HALF"),
+            (12, "rot(1, 2, 3)"),
+            (13, "1"),
+            (14, "P.default.Health"),
+            (15, "default.Health"),
+            (19, "V + V"),
+            (21, "L1"),
+            (22, "1"),
+            (23, "P == P"),
+            (25, "Fl % I"),
+            (30, "B"),
+            (31, "I++"),
+            (32, "1"),
+            (33, "V + Pl"),
+            // An operator no overload takes is reported after the places.
+            (24, "P == 1"),
+            (29, "I ** I"),
+        ])
+    );
+    assert_eq!(
+        problems_of(Lint::ImplicitNarrowing, &sources),
+        found(&[(9, "-Bt")])
+    );
 }

@@ -15,7 +15,10 @@ static analysis on it, building mods with UCC, and reading package files:
 | `crates/usagi-io` | Exporting package data to file formats (`usagi_io`): asset models, adapters from `usagi-pkg`'s types, and writers. See [Exporting](#exporting). |
 | `crates/usagi-compiler` | `usagi_compiler`, the UnrealScript compiler, ported from UCC (`Editor/Src/UnScrCom.cpp`): a mod's packages from source (`Make::package`, behind `usagi build --compiler=usagi`; `Builder` makes a package's classes, declarations, code and defaults, and `compile_function` a function's syntax tree to the `Expr`s UCC writes), against the game's compiled packages; packages compiled before, used again when nothing they were made from has changed (`cache.rs`, `Make::with_cache`); and `usagi-compile`, a binary for trying it out. See [`docs/COMPILER.md`](docs/COMPILER.md#progress). |
 | `crates/usagi-tui` | `usagi-tui`, a terminal UI (ratatui) for browsing a game's packages and classes: the runtime's first client. See [The TUI](#the-tui). |
-| `crates/usagi-cli` | The `usagi` binary: `parse`, `lint` (and `lint rule`), `format` (in `src/format.rs`), `build` (in `src/build/`), `pkg` (in `src/pkg/`; `pkg obj` in `obj.rs`, `pkg defaults` in `defaults.rs`, `pkg dumpint` in `dumpint.rs`, `pkg export` in `export.rs`, `pkg import-texture` in `import_texture.rs`, `pkg new` in `new.rs`, and `pkg diff` in `diff.rs`; a game's `Paths` are found by `usagi_runtime::Game`) and configuration files. Its tests are in `tests/cli.rs` (and `tests/import_texture.rs`, which builds a game with `usagi-pkg`'s test builder). |
+| `crates/usagi-cli` | The `usagi` binary: `parse`, `lint` (and `lint rule`), `format` (in `src/format.rs`), `lsp` (which runs `usagi-lsp`), `build` (in `src/build/`), `pkg` (in `src/pkg/`; `pkg obj` in `obj.rs`, `pkg defaults` in `defaults.rs`, `pkg dumpint` in `dumpint.rs`, `pkg export` in `export.rs`, `pkg import-texture` in `import_texture.rs`, `pkg new` in `new.rs`, and `pkg diff` in `diff.rs`; a game's `Paths` are found by `usagi_runtime::Game`). Its tests are in `tests/cli.rs` (and `tests/import_texture.rs`, which builds a game with `usagi-pkg`'s test builder). |
+| `crates/usagi-config` | `usagi_config`: configuration files (`usagi.toml`), found from a folder, merged with a mod's own and with command-line flags (`Settings`), for the CLI and the language server. See [`docs/CLI.md`](docs/CLI.md#configuration). |
+| `crates/usagi-lsp` | `usagi_lsp`, the language server that `usagi lsp` runs. See [The language server](#the-language-server). |
+| `editors/vscode` | A VS Code extension that runs `usagi lsp`, for trying the language server out. See [The language server](#the-language-server). |
 
 Paths below are relative to `crates/usagi-core`.
 
@@ -27,12 +30,15 @@ Paths below are relative to `crates/usagi-core`.
 | `src/symbols.rs` | The per-file symbol table: declarations, scopes and resolved references. |
 | `src/visitor.rs` | The lint checks. |
 | `src/lint.rs` | The lint registry (codes, names, categories, severities) and `LintSelection`. |
+| `src/type_check.rs` | Types for the type-checking lints (C025, S024): a value's type from the symbol table's `Operand`s (literals, operators as the overload UCC picks, `Spawn`, `Outer`), and whether it fits a place (`fit`), as UCC's `MatchesType` and `ConversionCost`. Only types known for sure. UCC's surprising rules are in [`docs/UCC_TYPE_QUIRKS.md`](docs/UCC_TYPE_QUIRKS.md): add one when a check turns one up. |
 | `src/operators.rs` | `Precedences`: how loosely each binary operator binds, from the operators a class can use (`usagi_runtime::OperatorTable`) or the stock `Object` table; the parser groups expressions by it (`parse_program_with_precedences`). |
 | `src/defaults.rs` | Classes' defaults from source: `SourceClasses`, the project as a `usagi_runtime::ClassSource`, with a `ClassLibrary` for the classes it extends but doesn't have. |
+| `src/project_refs.rs` | The index of uses a rename needs (`uses`, `Subject`, `Uses`): every use in the project of a declaration or a class, and what can't be told apart. See [`docs/RENAME.md`](docs/RENAME.md). |
 | `src/project_lint.rs` | The lints that look at other classes, run on the project once it's indexed (`lint_in` with a `Context` they share). |
 | `src/suppression.rs` | Suppression comments (`// usagi: ignore[S008]`, `// usagi: ignore-file[...]`), applied in `parse_program_with`. |
+| `src/lexer.rs` | A lexer that never fails (`lex`, `is_keyword`), for highlighting text the parser may reject. |
 | `src/format/` | The formatter (see [`docs/FORMATTING.md`](docs/FORMATTING.md)). `printer.rs` prints a program in the house style, breaking lines that are too long and placing comments by their positions; `normalize.rs` undoes the changes formatting may make, so `format::equivalent` can check that a formatted file is the same program. |
-| `tests/` | Integration tests. `tests/lints.rs` covers the lints, `tests/symbols.rs` the symbol table, and `tests/formatter.rs` and `tests/format.rs` the formatter's output and its safety check. |
+| `tests/` | Integration tests. `tests/lints.rs` covers the lints, `tests/symbols.rs` the symbol table, and `tests/formatter.rs` and `tests/format.rs` the formatter's output and its safety check. `tests/lexer.rs`, ignored, checks the lexer on a corpus (`USAGI_LEXER_CORPUS`). |
 
 The engine's source (UT2004 build 3369) is checked out next to this
 repository, at `../UT2k4_v3369` (`Core/`, `Engine/`, `Editor/`, ...). The
@@ -127,11 +133,15 @@ folder and the `.ini` files, and symlink the source package folders).
 
 Releases are built by `.github/workflows/release.yml` when a `v*` tag is
 pushed. It also publishes `usagi-pkg`, `usagi-runtime`, `usagi-core`,
-`usagi-io`, `usagi-compiler` and then `usagi-cli` to crates.io, so before
+`usagi-io`, `usagi-compiler`, `usagi-config`, `usagi-lsp` and then
+`usagi-cli` to crates.io, and attaches the VS Code extension's `.vsix`
+(packaged by `.github/workflows/vscode.yml`) to the release. So before
 tagging, set `version` in the root `Cargo.toml` to match the tag, and the
-`usagi-pkg`, `usagi-runtime`, `usagi-core`, `usagi-io` and `usagi-compiler`
-dependencies' `version` in the crates' `Cargo.toml` files (`usagi-runtime`,
-`usagi-core`, `usagi-io`, `usagi-compiler` and `usagi-cli`) to the same.
+`usagi-pkg`, `usagi-runtime`, `usagi-core`, `usagi-io`, `usagi-compiler`,
+`usagi-config` and `usagi-lsp` dependencies' `version` in the crates'
+`Cargo.toml` files (`usagi-runtime`, `usagi-core`, `usagi-io`,
+`usagi-compiler`, `usagi-config`, `usagi-lsp` and `usagi-cli`) to the same,
+and `version` in `editors/vscode/package.json`.
 
 ## Don't hard-code what the packages say
 
@@ -224,6 +234,7 @@ and on nothing else of ours; `usagi-core` depends on it.
 | `src/value.rs` | Values (`Value`, `Values`), compared as the engine compares them. |
 | `src/defaults.rs` | `ClassSource`, `ClassLibrary` and `Defaults`. |
 | `src/compiled.rs` | `CompiledClasses`: a set of packages as a `ClassSource`, with classes' layouts from their declarations and their own defaults from their tagged properties, and those of classes declared in C++ (`native_layout`, `native_defaults`). |
+| `src/conversion.rs` | `conversion`: UCC's table of conversions between base types (`GConversions`), which ones it makes without a cast, and which truncate. The compiler and the type-checking lints share it. |
 | `src/operators.rs` | `OperatorTable`: the operators a class can use, read from compiled classes' functions in UCC's lookup order (`CompiledClasses::operators`), and the precedence UCC gives each symbol. |
 | `src/class.rs` | `ClassInfo` (a class's flags, config name, hidden categories, ...) and `ClassIndex` (every class in some packages, and its subclasses). |
 | `src/text.rs`, `src/import.rs` | Values as text and from text. |
@@ -233,6 +244,36 @@ and on nothing else of ours; `usagi-core` depends on it.
 | `src/ini.rs` | UE2 `.ini` files (`Ini`), and how a mod's `Default.ini` changes the game's (`apply`, `sync_arrays`). |
 | `src/game.rs` | `Game`: a game's or mod's folders and its `Paths`, from its `System/Default.ini`; `find_ci`, finding a file in any case as Windows does. |
 | `tests/` | Integration tests. Those that need packages build them with `usagi-pkg`'s `tests/common` builder, included by path. |
+
+## The language server
+
+`crates/usagi-lsp` is a language server for editors, which `usagi lsp`
+runs. It's built on `lsp-server` and `lsp-types`, with no async runtime, and
+reads the configuration through `usagi-config`, as the CLI does. **Keep
+[`docs/LANGUAGE_SERVER.md`](docs/LANGUAGE_SERVER.md) up to date:** it
+designs the server and marks what's built.
+
+| Path | Contents |
+|---|---|
+| `lib.rs` | Initializing, the server's capabilities, and `file:` URIs as paths. |
+| `server.rs` | The main loop: the open documents, waiting for a pause after a change, publishing diagnostics, and code actions. |
+| `worker.rs` | The worker thread, with the parser's large stack: parsing and formatting, and each configuration it has loaded. |
+| `analysis.rs` | A document's problems, as `usagi lint` would report them, and where a syntax error is shown. |
+| `document.rs` | A document's text, its changes, and byte offsets as LSP positions (UTF-16). |
+| `classes.rs` | Names a document's table can't resolve, looked up in the project's source on a thread of its own: an index of class files by name, classes parsed when a lookup walks into them, and a small `Project` of them. |
+| `navigation.rs` | A document's last tree (`Tree`), and hover, go-to-definition and references within it, through the edits since. |
+| `edits.rs` | The edits made to a document since its last tree, to move the tree's spans to the text as it is now. |
+| `project.rs` | The lints that need the project, run on a document after each parse on a thread of their own, against an index of every class in the game's source, with the document's own table in its file's place; and inlay hints (arguments' names at calls) from the same index. |
+| `members.rs` | Completion of names in code: what the name being typed is of (after a dot, the expression before it), and the function's locals, found with the lexer; and the items, from the last tree and the project's source, on the lookups thread, with their details for `completionItem/resolve`. |
+| `completion.rs` | Where completion applies (the object reference the cursor is in, found with the lexer), and the thread that answers it. |
+| `library.rs` | The games' packages for completion: each game's `Packages`, made again when its packages change, the groups and objects under a path, and which classes extend which. |
+| `signature.rs` | Signature help: the call the cursor is in, found with the lexer, and the function's declaration as the signature, with its parameters' ranges. |
+| `semantic.rs` | Highlighting: the lexer's tokens, with names coloured from the last tree's symbol table (`Names`). |
+| `tests.rs` | The server driven over an in-memory connection, as an editor drives it. |
+
+The extension in `editors/vscode` is plain JavaScript, with no build step.
+`.github/workflows/vscode.yml` packages it as a `.vsix` whenever it changes.
+See its README.
 
 ## The TUI
 
