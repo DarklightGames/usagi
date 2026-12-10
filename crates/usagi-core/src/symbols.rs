@@ -294,6 +294,9 @@ pub enum Operand {
     Name(Identifier),
     /// `Self`.
     This,
+    /// `Super` (`None`, the parent class) or `Super(Class)`: the class whose
+    /// version of a function a call runs.
+    Super(Option<Identifier>),
     /// `operand.name`.
     Member(Box<Operand>, Identifier),
     /// `operand[...]`.
@@ -351,6 +354,16 @@ impl Operand {
     pub(crate) fn of(expression: &Expression) -> Operand {
         match expression {
             Expression::Identifier(name) if name.eq_ignore_ascii_case("self") => Operand::This,
+            Expression::Identifier(name) if name.eq_ignore_ascii_case("super") => {
+                Operand::Super(None)
+            }
+            Expression::Call { operand, arguments }
+                if matches!(&operand.data, Expression::Identifier(n) if n.eq_ignore_ascii_case("super"))
+                    && let [Some(argument)] = arguments.expressions.as_slice()
+                    && let Expression::Identifier(class) = &argument.data =>
+            {
+                Operand::Super(Some(class.data.clone()))
+            }
             Expression::Identifier(name) => Operand::Name(name.data.clone()),
             Expression::ParentheticalExpression(inner) => Operand::of(&inner.data),
             Expression::MemberAccess { operand, target } => {
@@ -400,6 +413,14 @@ impl Operand {
                     Box::new(Operand::of(&rhs.data)),
                 )
             }
+            // `Class'Foo'.static.F`, `Obj.static.F`: a function of the class
+            // the operand is of, looked up as a member.
+            Expression::StaticAccess { operand, target } => match operand {
+                Some(operand) => {
+                    Operand::Member(Box::new(Operand::of(&operand.data)), target.data.clone())
+                }
+                None => Operand::Name(target.data.clone()),
+            },
             Expression::DefaultAccess { operand, target } => Operand::Default(
                 (operand.as_ref())
                     .filter(|o| !is_self(o))
@@ -444,7 +465,7 @@ pub struct Call {
 }
 
 /// Where a value is put that has a type it must fit: an assignment's
-/// right-hand side, or what a function returns.
+/// right-hand side, what a function returns, a condition or an index.
 #[derive(Debug, Clone)]
 pub struct TypedValue {
     /// The value's span.
@@ -465,6 +486,39 @@ pub enum Target {
     /// `Target op= value`: `+=`, `-=`, `*=`, `/=`, `$=` or `@=`, an operator
     /// whose first operand is `out`.
     Compound { target: Operand, operator: String },
+    /// A place that wants a type of its own: a condition, an index, an
+    /// argument of `new`. `what` says which, as "the condition of `if`".
+    Wants { what: String, wanted: Wanted },
+    /// A `case` label, which is of the `switch` subject's type.
+    Case { subject: Operand },
+    /// An argument of `Insert` or `Remove`, an `int`, if `receiver` is a
+    /// dynamic array.
+    ArrayMethod { receiver: Operand, what: String },
+}
+
+/// The type a [`Target::Wants`] wants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wanted {
+    Bool,
+    Int,
+    String,
+    Name,
+    /// An object of any class (`Object`).
+    Object,
+    /// A class of any class (`class<Object>`).
+    Class,
+}
+
+/// An operator applied to its operands, `A + B` or `-A` (not an assignment,
+/// which is a [`TypedValue`]): some overload has to take their types.
+#[derive(Debug, Clone)]
+pub struct OperatorUse {
+    /// The whole expression.
+    pub span: AstSpan,
+    /// The scope it's in, to look names up in.
+    pub scope: ScopeId,
+    /// An [`Operand::Unary`] or [`Operand::Binary`].
+    pub operand: Operand,
 }
 
 /// A `default.X` (or `Obj.default.X`, or an element or member of it) given as an
@@ -527,6 +581,7 @@ pub struct SymbolTable {
     default_arguments: Vec<DefaultArgument>,
     calls: Vec<Call>,
     typed_values: Vec<TypedValue>,
+    operator_uses: Vec<OperatorUse>,
     unassigned_reads: Vec<UnassignedRead>,
     flow_problems: Vec<FlowProblem>,
     default_value_names: Vec<Identifier>,
@@ -548,6 +603,9 @@ pub struct SymbolTable {
     /// The text of the `defaultproperties` block, between its braces, and
     /// where it starts in the file.
     default_properties: Option<(usize, String)>,
+    /// Whether [`SymbolTable::trim`] dropped what only the class's own
+    /// checks and a rename read.
+    trimmed: bool,
 }
 
 /// A name that a file uses but doesn't declare.
@@ -722,6 +780,7 @@ impl SymbolTable {
             default_arguments: Vec::new(),
             calls: Vec::new(),
             typed_values: Vec::new(),
+            operator_uses: Vec::new(),
             unassigned_reads: Vec::new(),
             flow_problems: Vec::new(),
             default_value_names: Vec::new(),
@@ -732,6 +791,7 @@ impl SymbolTable {
             stubs: std::collections::HashSet::new(),
             struct_parents: HashMap::new(),
             default_properties: None,
+            trimmed: false,
         };
         table.add_scope(ScopeKind::Class, None);
         table.declare_program(program);
@@ -869,8 +929,40 @@ impl SymbolTable {
         self.instance_uses.get(&scope).copied()
     }
 
+    /// Drops what only checks of the class itself, and a rename, read:
+    /// switches, calls, typed values, operators, `default` arguments,
+    /// unassigned reads, written names, and `defaultproperties`' members
+    /// and functions; about half its memory. What other classes are checked
+    /// with stays: declarations and scopes, and the uses of names (for
+    /// what's unused) and `defaultproperties`. A project of every class in
+    /// a game holds the others' trimmed. Reading what was dropped is a
+    /// mistake, caught in debug builds.
+    pub fn trim(&mut self) {
+        self.switches = Vec::new();
+        self.calls = Vec::new();
+        self.typed_values = Vec::new();
+        self.operator_uses = Vec::new();
+        self.default_arguments = Vec::new();
+        self.unassigned_reads = Vec::new();
+        self.written = Vec::new();
+        self.unresolved_default_functions = Vec::new();
+        self.default_members = Vec::new();
+        self.trimmed = true;
+    }
+
+    /// Whether [`SymbolTable::trim`] was called.
+    pub fn is_trimmed(&self) -> bool {
+        self.trimmed
+    }
+
+    /// Checks, in debug builds, that `what` wasn't trimmed.
+    fn untrimmed(&self, what: &str) {
+        debug_assert!(!self.trimmed, "{what} of a trimmed table");
+    }
+
     /// The `switch` statements, in order.
     pub fn switches(&self) -> &[SwitchRecord] {
+        self.untrimmed("switches");
         &self.switches
     }
 
@@ -878,16 +970,26 @@ impl SymbolTable {
     /// The calls of functions by name or as members, in the order they're
     /// in the file.
     pub fn calls(&self) -> &[Call] {
+        self.untrimmed("calls");
         &self.calls
     }
 
-    /// The assignments (`=`) and the `return`s of a value in function
-    /// bodies, in the order they're in the file.
+    /// The assignments (`=`), the `return`s of a value, the conditions and the
+    /// array indexes in function bodies, in the order they're in the file.
     pub fn typed_values(&self) -> &[TypedValue] {
+        self.untrimmed("typed values");
         &self.typed_values
     }
 
+    /// Every operator applied in function bodies, in the order they're in
+    /// the file.
+    pub fn operator_uses(&self) -> &[OperatorUse] {
+        self.untrimmed("operator uses");
+        &self.operator_uses
+    }
+
     pub fn default_arguments(&self) -> &[DefaultArgument] {
+        self.untrimmed("default arguments");
         &self.default_arguments
     }
 
@@ -895,6 +997,7 @@ impl SymbolTable {
     /// `class<...>`, and not an array) that no assignment reaches, unless one
     /// of the calls each lists assigns it (an `out` argument). In order.
     pub fn unassigned_reads(&self) -> &[UnassignedRead] {
+        self.untrimmed("unassigned reads");
         &self.unassigned_reads
     }
 
@@ -913,12 +1016,14 @@ impl SymbolTable {
     /// The names of types, classes and the like written in declarations and
     /// literals, in order.
     pub fn written_names(&self) -> &[WrittenName] {
+        self.untrimmed("written names");
         &self.written
     }
 
     /// The functions `defaultproperties` assigns to delegates that the class
     /// doesn't declare, in order.
     pub fn unresolved_default_functions(&self) -> &[UnresolvedName] {
+        self.untrimmed("unresolved default functions");
         &self.unresolved_default_functions
     }
 
@@ -926,6 +1031,7 @@ impl SymbolTable {
     /// members of structs, and properties of the classes of `Begin Object`
     /// blocks' objects.
     pub fn default_members(&self) -> &[DefaultMember] {
+        self.untrimmed("default members");
         &self.default_members
     }
 
@@ -1614,7 +1720,7 @@ impl Resolver<'_> {
 
     fn replication(&mut self, block: &AstNode<ReplicationBlock>) {
         for statement in &block.statements {
-            self.expression(&statement.condition);
+            self.condition("replication", &statement.condition);
             for member in &statement.variables {
                 self.refer_here(
                     &[Namespace::Value, Namespace::Function],
@@ -2010,7 +2116,7 @@ impl Resolver<'_> {
                     self.discarded(init)
                 }
                 if let Some(predicate) = &f.predicate {
-                    self.expression(predicate)
+                    self.condition("for", predicate)
                 }
                 if let Some(post) = &f.post {
                     self.discarded(post)
@@ -2022,6 +2128,8 @@ impl Resolver<'_> {
                 self.expression(&s.predicate);
                 for case in &s.cases {
                     if let SwitchCaseType::Expression(label) = &case.type_ {
+                        let subject = Operand::of(&s.predicate.data);
+                        self.typed(label, Target::Case { subject });
                         self.expression(label);
                     }
                     for statement in &case.statements {
@@ -2030,12 +2138,12 @@ impl Resolver<'_> {
                 }
             }
             CodeStatement::Conditional(c) => {
-                self.expression(&c.if_statement.predicate);
+                self.condition("if", &c.if_statement.predicate);
                 if let Some(body) = &c.if_statement.body {
                     self.body(body);
                 }
                 for elif in &c.elif_statements {
-                    self.expression(&elif.predicate);
+                    self.condition("else if", &elif.predicate);
                     self.body(&elif.body);
                 }
                 if let Some(e) = &c.else_statement {
@@ -2043,16 +2151,39 @@ impl Resolver<'_> {
                 }
             }
             CodeStatement::While(w) => {
-                self.expression(&w.predicate);
+                self.condition("while", &w.predicate);
                 self.body(&w.body);
             }
             CodeStatement::DoUntil(d) => {
                 self.body(&d.body);
                 if let Some(predicate) = &d.predicate {
-                    self.expression(predicate);
+                    self.condition("until", predicate);
                 }
             }
         }
+    }
+
+    /// A statement's condition, which must be a `bool`.
+    fn condition(&mut self, keyword: &str, predicate: &AstNode<Expression>) {
+        let what = format!("the condition of `{keyword}`");
+        self.typed(
+            predicate,
+            Target::Wants {
+                what,
+                wanted: Wanted::Bool,
+            },
+        );
+        self.expression(predicate)
+    }
+
+    /// Records `expression` as a value put somewhere with a type.
+    fn typed(&mut self, expression: &AstNode<Expression>, target: Target) {
+        self.table.typed_values.push(TypedValue {
+            span: expression.span,
+            scope: self.scope,
+            value: Operand::of(&expression.data),
+            target,
+        });
     }
 
     /// An expression whose value isn't used: a statement, or a `for` loop's
@@ -2327,6 +2458,44 @@ impl Resolver<'_> {
         }
     }
 
+    /// The places a call's arguments must be of a type of their own:
+    /// `assert`'s condition, and `Insert` and `Remove`'s (`int`s) of a dynamic
+    /// array.
+    fn checked_call_sites(
+        &mut self,
+        callee: &AstNode<Expression>,
+        arguments: &AstNode<ExpressionList>,
+    ) {
+        let arguments: Vec<_> = arguments.expressions.iter().flatten().collect();
+        match &callee.data {
+            Expression::Identifier(name) if name.eq_ignore_ascii_case("assert") => {
+                if let [condition] = arguments[..] {
+                    self.condition("assert", condition);
+                }
+            }
+            Expression::MemberAccess { operand, target }
+                if target.eq_ignore_ascii_case("insert")
+                    || target.eq_ignore_ascii_case("remove") =>
+            {
+                for argument in arguments {
+                    let what = format!("an argument of `{}`", target.data.as_str());
+                    let receiver = Operand::of(&operand.data);
+                    self.typed(argument, Target::ArrayMethod { receiver, what });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Records the operator `expression` applies.
+    fn operator_use(&mut self, expression: &AstNode<Expression>) {
+        self.table.operator_uses.push(OperatorUse {
+            span: expression.span,
+            scope: self.scope,
+            operand: Operand::of(&expression.data),
+        });
+    }
+
     fn expression(&mut self, expression: &AstNode<Expression>) {
         match &expression.data {
             Expression::Identifier(name) => self.refer_here(
@@ -2338,12 +2507,38 @@ impl Resolver<'_> {
             Expression::New { arguments, type_ } => {
                 if let Some(arguments) = arguments {
                     self.arguments(Operand::Unknown, arguments, expression.span);
+                    // `new (Outer, Name, Flags) Class`
+                    const PARTS: [(&str, Wanted); 3] = [
+                        ("the outer object of `new`", Wanted::Object),
+                        ("the name of `new`", Wanted::String),
+                        ("the flags of `new`", Wanted::Int),
+                    ];
+                    for (argument, (what, wanted)) in arguments.expressions.iter().zip(PARTS) {
+                        if let Some(argument) = argument {
+                            let what = what.to_string();
+                            self.typed(argument, Target::Wants { what, wanted });
+                        }
+                    }
                 }
+                let what = "the class of `new`".to_string();
+                self.typed(
+                    type_,
+                    Target::Wants {
+                        what,
+                        wanted: Wanted::Class,
+                    },
+                );
                 self.expression(type_);
             }
             Expression::MonadicPreExpression { operand, .. }
-            | Expression::MonadicPostExpression { operand, .. } => self.expression(operand),
+            | Expression::MonadicPostExpression { operand, .. } => {
+                self.operator_use(expression);
+                self.expression(operand)
+            }
             Expression::DyadicExpression { lhs, verb, rhs } => {
+                if !verb.is_assignment() {
+                    self.operator_use(expression);
+                }
                 if verb.is_assignment() {
                     let target = Operand::of(&lhs.data);
                     self.table.typed_values.push(TypedValue {
@@ -2368,6 +2563,7 @@ impl Resolver<'_> {
                 self.expression(rhs);
             }
             Expression::Call { operand, arguments } => {
+                self.checked_call_sites(operand, arguments);
                 self.callee(operand);
                 self.arguments(Operand::of(&operand.data), arguments, expression.span);
                 self.state_transition(operand, arguments);
@@ -2385,6 +2581,14 @@ impl Resolver<'_> {
             }
             Expression::ArrayAccess { operand, argument } => {
                 self.expression(operand);
+                let what = "an array index".to_string();
+                self.typed(
+                    argument,
+                    Target::Wants {
+                        what,
+                        wanted: Wanted::Int,
+                    },
+                );
                 self.expression(argument);
             }
             Expression::DefaultAccess { operand, target } => match operand {

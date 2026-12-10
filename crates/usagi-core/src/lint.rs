@@ -127,9 +127,7 @@ macro_rules! lints {
                         | Lint::UndeclaredName
                         | Lint::MissingArgument
                         | Lint::TooManyArguments
-                        | Lint::AssignmentTypeMismatch
-                        | Lint::ReturnTypeMismatch
-                        | Lint::ArgumentTypeMismatch
+                        | Lint::TypeMismatch
                         | Lint::ImplicitNarrowing
                         | Lint::NonExhaustiveSwitch
                         | Lint::CouldBeStatic
@@ -148,7 +146,7 @@ macro_rules! lints {
             /// Whether the lint is opt-in: only a selector that names it, by
             /// its code or its name, selects it. `ALL`, a prefix of its code
             /// and its category don't. Every lint that needs the project is,
-            /// but C022 to C027 (what UCC fails on), and so are lints
+            /// but C022 to C025 (what UCC fails on), and so are lints
             /// too noisy to run by default.
             pub fn is_opt_in(self) -> bool {
                 (self.needs_project()
@@ -157,9 +155,7 @@ macro_rules! lints {
                         Lint::UndeclaredName
                             | Lint::MissingArgument
                             | Lint::TooManyArguments
-                            | Lint::AssignmentTypeMismatch
-                            | Lint::ReturnTypeMismatch
-                            | Lint::ArgumentTypeMismatch
+                            | Lint::TypeMismatch
                     ))
                     || matches!(self, Lint::UncheckedSpawn)
             }
@@ -222,12 +218,8 @@ lints! {
         "A call that leaves out an argument the function requires: UCC fails with `missing or bad parameter`."),
     TooManyArguments = ("C024", "too-many-arguments", Correctness, Error, Never,
         "A call with more arguments than the function has parameters: UCC fails with `Bad ',' or missing ')'`."),
-    AssignmentTypeMismatch = ("C025", "assignment-type-mismatch", Correctness, Error, Never,
-        "An assignment of a value whose type doesn't fit the variable's, and can't be converted without a cast: UCC fails with `Type mismatch in '='`."),
-    ReturnTypeMismatch = ("C026", "return-type-mismatch", Correctness, Error, Never,
-        "A `return` of a value whose type doesn't fit what the function returns: UCC fails with `Type mismatch in 'Return'`."),
-    ArgumentTypeMismatch = ("C027", "argument-type-mismatch", Correctness, Error, Never,
-        "An argument whose type doesn't fit the parameter's (for `out`, isn't exactly its type): UCC fails with `Type mismatch in parameter`."),
+    TypeMismatch = ("C025", "type-mismatch", Correctness, Error, Never,
+        "A value whose type doesn't fit where it's used, and can't be converted without a cast: an assignment, a `return`, an argument, an operator's operand, a condition (a `bool`) or an array index (an `int`). UCC fails with `Type mismatch`."),
 
     // Suspicious
     EmptyBody = ("S001", "empty-body", Suspicious, Warning, Never,

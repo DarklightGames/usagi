@@ -14,7 +14,9 @@ use usagi_runtime::{BaseType, conversion};
 
 use crate::ast::{FunctionArgumentModifier, FunctionTypeType, Identifier, PodType};
 use crate::project::{ClassId, Declaration, Project};
-use crate::symbols::{ConstValue, LiteralValue, Namespace, Operand, ScopeId, SymbolKind, TypeRef};
+use crate::symbols::{
+    ConstValue, LiteralValue, Namespace, Operand, ScopeId, SymbolKind, TypeRef, Wanted,
+};
 use crate::typing::{self, Typed};
 
 /// A value's type, or a place's.
@@ -161,43 +163,17 @@ pub fn value_of(
 ) -> Option<Value> {
     match operand {
         Operand::Literal(literal) => literal_value(project, class, literal),
-        Operand::Unary {
-            operator,
-            operand,
-            post,
-        } => {
-            let inner = value_of(project, class, scope, operand)?;
-            let kind = if *post {
-                FunctionTypeType::PostOperator
-            } else {
-                FunctionTypeType::PreOperator
-            };
-            let constant = match (operator.as_str(), inner.constant) {
-                ("-", Some(c)) => Some(-c),
-                _ => None,
-            };
-            let ty = apply_operator(project, class, kind, operator, &[inner])?;
-            Some(Value { ty, constant })
-        }
-        Operand::Binary(lhs, operator, rhs) => {
-            let lhs = value_of(project, class, scope, lhs)?;
-            let rhs = value_of(project, class, scope, rhs)?;
-            // `==` and `!=` compare structs of the same type, with no
-            // operator declared for them.
-            if matches!(operator.as_str(), "==" | "!=")
-                && matches!(lhs.ty, Ty::Struct(_))
-                && lhs.ty == rhs.ty
-            {
+        Operand::Unary { .. } | Operand::Binary(..) => {
+            let (kind, operator, operands) = operator_operands(project, class, scope, operand)?;
+            if is_struct_comparison(operator, &operands) {
                 return Some(Ty::Pod(PodType::Bool).into());
             }
-            let ty = apply_operator(
-                project,
-                class,
-                FunctionTypeType::Operator,
-                operator,
-                &[lhs, rhs],
-            )?;
-            Some(ty.into())
+            let constant = match (operand, operands[0].constant) {
+                (Operand::Unary { operator, .. }, Some(c)) if operator == "-" => Some(-c),
+                _ => None,
+            };
+            let ty = apply_operator(project, class, kind, operator, &operands)?;
+            Some(Value { ty, constant })
         }
         Operand::Default(base, name) => {
             let owner = match base {
@@ -217,6 +193,13 @@ pub fn value_of(
             }
             variable(project, class, scope, operand, name, Some(class))
         }
+        // The length of a dynamic array.
+        Operand::Member(base, name)
+            if name.eq_ignore_ascii_case("length")
+                && is_dynamic_array(project, class, scope, base) =>
+        {
+            Some(Ty::Pod(PodType::Int).into())
+        }
         Operand::Member(base, name) => {
             let subject = match value_of(project, class, scope, base).map(|v| v.ty) {
                 Some(Ty::Object(subject)) => Some(subject),
@@ -229,6 +212,16 @@ pub fn value_of(
                 Operand::Name(name) | Operand::Member(_, name) => Some(name.as_str()),
                 _ => None,
             };
+            // `ArrayCount(X)`, an `int` unless something else has the name.
+            if let Operand::Name(name) = callee.as_ref()
+                && name.eq_ignore_ascii_case("arraycount")
+                && project
+                    .lookup(class, Namespace::Function, name)
+                    .found()
+                    .is_none()
+            {
+                return Some(Ty::Pod(PodType::Int).into());
+            }
             // `Spawn` returns an object of the class it's given, and
             // `CreateDataObject` and `LoadDataObject` of their second
             // argument's (`CompileFunctionExpr`, `Editor/Src/UnScrCom.cpp`).
@@ -251,6 +244,107 @@ pub fn value_of(
             resolve(project, &typing::type_of(project, class, scope, operand)?).map(Value::from)
         }
         _ => resolve(project, &typing::type_of(project, class, scope, operand)?).map(Value::from),
+    }
+}
+
+/// The type a place that wants `wanted` takes, in `class`: `None` if there's
+/// no root class for `Object` and `class<Object>` (`Object` isn't in the
+/// project).
+pub fn wanted(project: &Project, class: ClassId, wanted: Wanted) -> Option<Ty> {
+    let root = || {
+        project
+            .chain(class)
+            .last()
+            .filter(|&root| is_root(project, root))
+    };
+    match wanted {
+        Wanted::Bool => Some(Ty::Pod(PodType::Bool)),
+        Wanted::Int => Some(Ty::Pod(PodType::Int)),
+        Wanted::String => Some(Ty::Pod(PodType::String)),
+        Wanted::Name => Some(Ty::Pod(PodType::Name)),
+        Wanted::Object => root().map(Ty::Object),
+        Wanted::Class => root().map(Ty::Class),
+    }
+}
+
+/// Whether `operand` is a dynamic array, which `Insert` and `Remove` work on.
+pub fn is_dynamic_array(
+    project: &Project,
+    class: ClassId,
+    scope: ScopeId,
+    operand: &Operand,
+) -> bool {
+    matches!(
+        typing::type_of(project, class, scope, operand),
+        Some(Typed {
+            type_: TypeRef::Array(_),
+            static_array: false,
+            ..
+        })
+    )
+}
+
+/// The operator `operand` applies, if it applies one, and the values of its
+/// operands: `None` if it isn't an operator, or an operand's type isn't known.
+fn operator_operands<'a>(
+    project: &Project,
+    class: ClassId,
+    scope: ScopeId,
+    operand: &'a Operand,
+) -> Option<(FunctionTypeType, &'a str, Vec<Value>)> {
+    match operand {
+        Operand::Unary {
+            operator,
+            operand,
+            post,
+        } => {
+            let kind = if *post {
+                FunctionTypeType::PostOperator
+            } else {
+                FunctionTypeType::PreOperator
+            };
+            let inner = value_of(project, class, scope, operand)?;
+            Some((kind, operator, vec![inner]))
+        }
+        Operand::Binary(lhs, operator, rhs) => {
+            let lhs = value_of(project, class, scope, lhs)?;
+            let rhs = value_of(project, class, scope, rhs)?;
+            Some((FunctionTypeType::Operator, operator, vec![lhs, rhs]))
+        }
+        _ => None,
+    }
+}
+
+/// `==` and `!=` compare structs of the same type, with no operator
+/// declared for them.
+fn is_struct_comparison(operator: &str, operands: &[Value]) -> bool {
+    matches!(operator, "==" | "!=")
+        && matches!(operands, [lhs, rhs] if matches!(lhs.ty, Ty::Struct(_)) && lhs.ty == rhs.ty)
+}
+
+/// What's wrong with the operator `operand` applies, if no overload takes
+/// its operands (as far as their types are known): UCC fails with "Type
+/// mismatch" (or "Left type is incompatible" for an `out` first operand).
+/// Only that operator: an operand's own is looked at on its own.
+pub fn operator_mismatch(
+    project: &Project,
+    class: ClassId,
+    scope: ScopeId,
+    operand: &Operand,
+) -> Option<String> {
+    let (kind, operator, operands) = operator_operands(project, class, scope, operand)?;
+    if is_struct_comparison(operator, &operands) {
+        return None;
+    }
+    match pick_operator(project, class, kind, operator, &operands) {
+        Overload::NoneFits => {
+            let types: Vec<String> = operands
+                .iter()
+                .map(|v| format!("`{}`", v.ty.display(project)))
+                .collect();
+            Some(format!("no `{operator}` takes a {}", types.join(" and a ")))
+        }
+        Overload::Picked(_) | Overload::Unknown => None,
     }
 }
 
@@ -555,6 +649,9 @@ pub fn pick_operator(
     let mut best: Option<(u32, Declaration)> = None;
     let mut tied = false;
     let mut complete = true;
+    // Whether the project declares the operator at all, whatever it takes:
+    // one that doesn't (a stub `Object`, say) has no table to check against.
+    let mut declared = false;
     for c in project.chain(class) {
         let table = project.table(c);
         for &id in table
@@ -566,11 +663,12 @@ pub fn pick_operator(
                 symbol: id,
             };
             let parameters = parameters(project, function);
-            let fits = matches!(
+            let of_kind = matches!(
                 &table.symbol(id).kind,
                 SymbolKind::Function { types, .. } if types.contains(&kind)
-            ) && parameters.len() == operands.len();
-            if !fits {
+            );
+            declared |= of_kind;
+            if !of_kind || parameters.len() != operands.len() {
                 continue;
             }
             let mut worst = 0;
@@ -599,7 +697,7 @@ pub fn pick_operator(
         }
     }
     match best {
-        _ if !project.is_complete(class) || !complete || tied => Overload::Unknown,
+        _ if !project.is_complete(class) || !complete || tied || !declared => Overload::Unknown,
         Some((_, function)) => Overload::Picked(function),
         None => Overload::NoneFits,
     }

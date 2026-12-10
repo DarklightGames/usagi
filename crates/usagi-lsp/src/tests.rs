@@ -1294,7 +1294,7 @@ fn type_mismatches_are_published() {
         .filter(|c| c.starts_with("C02"))
         .collect();
     codes.sort();
-    assert_eq!(codes, ["C025", "C026", "C027"]);
+    assert_eq!(codes, ["C025", "C025", "C025"]);
     client.shutdown();
 }
 

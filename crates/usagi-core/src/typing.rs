@@ -47,6 +47,20 @@ pub fn type_of(
             static_array: false,
             class,
         }),
+        Operand::Super(from) => {
+            let owner = match from {
+                Some(from) => project.class_from(class, from)?,
+                None => match project.parent(class) {
+                    crate::project::Parent::Class(parent) => *parent,
+                    _ => return None,
+                },
+            };
+            Some(Typed {
+                type_: TypeRef::Named(Identifier::new(project.name(owner))),
+                static_array: false,
+                class: owner,
+            })
+        }
         Operand::Member(base, name) => {
             let base = type_of(project, class, scope, base)?;
             member(project, &base, Namespace::Value, name)
@@ -149,6 +163,13 @@ pub fn member_declaration(
 ) -> Option<Declaration> {
     if base.static_array {
         return None;
+    }
+    // A function of the class a `class<Foo>` is of (`Cls.static.F()`).
+    if let TypeRef::Class(class_name) = &base.type_ {
+        let class = project.class_from(base.class, class_name)?;
+        return (namespace == Namespace::Function)
+            .then(|| project.lookup(class, namespace, name).found())
+            .flatten();
     }
     let TypeRef::Named(type_name) = &base.type_ else {
         return None;

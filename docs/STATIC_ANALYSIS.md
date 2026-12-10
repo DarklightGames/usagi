@@ -165,9 +165,7 @@ applied only with `--unsafe-fixes` as well, and an editor may offer them.
 | C022 | `undeclared-name` | Error |  | A name read or assigned in code (`A = B;`) that nothing declares: not a local, argument, variable, `const` or enum value of the class or any class it extends, or of the class it's `within` (its own or a parent's) and its parents. UCC fails on it with `Bad or missing expression`. Needs the project, but is selected by default. Only reported when every parent of the class, and the `within` class, is in the project. Not reported: classes' names, enums and their values declared by any class (UCC finds them through the type expected, and enums in any package), a `const` any function of the class's chain declares, and the compiler's own words (`Self`, `Super`, `Default`, `ArrayCount`, `vect`, the built-in types, ...), and classes the game's compiled packages declare. Calls are checked only when the game's packages can be read, since one may be a cast to a class only they declare (`Viewport(Player)`); a delegate called is a declared name. |
 | C023 | `missing-argument` | Error |  | A call of a function it can find that leaves out an argument the function requires, a parameter that isn't `optional`: UCC fails with `missing or bad parameter`. Each comma-separated slot is an argument, so `F(,B)` leaves out the first, and a trailing `F(A,)` the second. Needs the project, but is selected by default. Not reported: a function that can't be found (it may be inherited from a class outside the project, or the call a cast), and an operator. |
 | C024 | `too-many-arguments` | Error |  | A call of a function it can find with more arguments than the function has parameters (empty ones count, `F(A,,)`): UCC fails with `Bad ',' or missing ')'`. Reported at the first extra argument. Needs the project, but is selected by default, and exempts what C023 does. |
-| C025 | `assignment-type-mismatch` | Error |  | An assignment (`=`) of a value whose type doesn't fit the variable's: UCC fails with `Type mismatch in '='`. A value fits if it's of the same type, of a subclass (or `None`) for an object or a `class<...>`, of a struct that extends the one wanted, or converts without a cast: byte, int and float to each other (see S024 for the ones that lose part of the value), and nothing else; an enum takes only its own values. Types are worked out as UCC does them (see [Types](#types)), and only what's known for sure is checked. A compound assignment (`+=`, `-=`, `*=`, `/=`, `$=`, `@=`) is reported when no overload of the operator takes the two types: UCC fails with `Type mismatch` or `Left type is incompatible`. Needs the project, but is selected by default. |
-| C026 | `return-type-mismatch` | Error |  | A `return` of a value whose type doesn't fit what the function returns, by C025's rules: UCC fails with `Type mismatch in 'Return'`. Needs the project, but is selected by default. |
-| C027 | `argument-type-mismatch` | Error |  | An argument whose type doesn't fit its parameter's, by C025's rules: UCC fails with `Call to 'F': type mismatch in parameter N`. A `coerce` parameter takes any type that converts at all, with or without a cast (so `$`, `@` and `Log` take numbers, objects, names, vectors and so on). An `out` parameter takes only a variable (not a literal, a const or an expression), of exactly its type (a struct may extend it). An iterator's second argument is of the class its first argument names, if that's a class literal (`foreach AllActors(class'Pawn', P)`). Exempts what C023 does: calls that may be casts, and operators. Needs the project, but is selected by default. |
+| C025 | `type-mismatch` | Error |  | A value whose type doesn't fit where it's used, and can't be converted without a cast (see S024 for the conversions that lose part of the value). UCC fails with `Type mismatch`. Types are worked out as UCC does them (see [Types](#types)), and only what's known for sure is checked. A value fits if it's of the same type, of a subclass (or `None`) for an object or a `class<...>`, of a struct that extends the one wanted, or converts without a cast: byte, int and float to each other, and nothing else; an enum takes only its own values. It checks: **assignments** (`=`); **`return`s**, against what the function returns; **arguments**, against the parameter's type: a `coerce` parameter takes any type that converts at all, with or without a cast (so `$`, `@` and `Log` take numbers, objects, names, vectors and so on), an `out` parameter takes only a variable (not a literal, a const or an expression) of exactly its type (a struct may extend it), an iterator's second argument is of the class its first argument names if that's a class literal (`foreach AllActors(class'Pawn', P)`), and it exempts what C023 does (calls that may be casts, and operators); **operators**, anywhere an expression is, a condition or a bare statement included: reported when no overload of the operator takes its operands' types (`Location + (Offset >> "")`: no `>>` takes a `Vector` and a `string`), and for a compound assignment (`+=`, `-=`, `*=`, `/=`, `$=`, `@=`) when none takes the target and the value; **conditions**, which are `bool`: of `if`, `else if`, `while`, `for`, `until`, `assert` and a `replication` statement; **array indexes**, which are `int`; the parts of **`new (Outer, Name, Flags) Class`**, an `Object`, a `string`, an `int` and a `class<Object>`; the arguments of **`Insert` and `Remove`** on a dynamic array (not on an object that declares a function of that name), which are `int`; and **`case` labels**, which are of the `switch` subject's type (an enum takes only its own values). UCC wants each of them of that type (`CompileExpr`'s required type, `Editor/Src/UnScrCom.cpp`). Not checked yet: `goto`'s name in state code. An operator whose name no class in the chain declares isn't checked, as a project without the game's `Object` has no table to check against. Needs the project, but is selected by default. |
 
 ### Suspicious
 
@@ -258,7 +256,7 @@ F001 `boolean-literal-case`, F002 `object-literal-keyword-case` and F003
 
 ## Types
 
-C025, C026, C027 and S024 work out the types of values as UCC does
+C025 and S024 work out the types of values as UCC does
 (`crates/usagi-core/src/type_check.rs`, after `FPropertyBase::MatchesType` in
 `Editor/Src/UnScrCom.h` and `GetConversion`, `ConversionCost` and
 `CompileExpr` in `Editor/Src/UnScrCom.cpp`). The table of conversions
@@ -286,6 +284,32 @@ C025, C026, C027 and S024 work out the types of values as UCC does
   whose chain of parents isn't all in the project, an operator with two
   overloads that are as good, arrays (static and dynamic), delegates, and
   other classes the engine declares in C++ alone.
+
+### Finding what C025 misses
+
+A blind spot in C025 is code UCC rejects that C025 passes, and the
+differential test finds them without anyone thinking of them first:
+`crates/usagi-compiler/tests/mutation.rs` (ignored; it needs a compiled mod, as
+`oracle.rs` does: `USAGI_ORACLE_MOD` and `USAGI_ORACLE_SOURCE`). It takes the
+functions of a package's source that compile, replaces one expression at a time
+with a literal of each type (`""`, `1`, `1.5`, `true`, `'Zz'`, `None`,
+`vect(...)`), and asks both the compiler (`compile_function`, a port of UCC's
+`CompileExpr`) and C025 about each mutant. It reports
+
+- **false positives**, where the compiler accepts and C025 reports (the test
+  fails if there is one), and
+- **blind spots**, where the compiler rejects and C025 is silent, grouped by
+  UCC's message with examples.
+
+`USAGI_MUTATE_PACKAGES` picks the packages, `USAGI_MUTATE_STRIDE` takes every
+nth site and `USAGI_MUTATE_EXAMPLES` sets how many examples of each kind to
+show. Sites in state code and `replication` blocks aren't mutated yet.
+
+Most blind spots it reports now are artifacts of the mutation (an enum value
+beside a literal, a statement with no effect, a cast that became needless),
+or in types no source declares (`StaticMesh`, declared in C++ alone), whose
+values have no type here. Whole arrays assigned, returned or passed, and
+`out` array arguments, aren't checked.
 
 ## Problems that aren't lints
 

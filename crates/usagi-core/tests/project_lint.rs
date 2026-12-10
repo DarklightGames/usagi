@@ -295,6 +295,7 @@ fn the_type_of_the_subject() {
         "Self.Other.Make()",
         "EColor(Raw)",
         "EColor(Count + 1)",
+        "Super.Color",
     ] {
         assert_eq!(each(subject), 1, "{}", subject);
     }
@@ -333,7 +334,6 @@ fn the_type_of_the_subject() {
         "Both.First()",
         "1",
         "default.Color",
-        "Super.Color",
     ] {
         assert_eq!(each(subject), 0, "{}", subject);
     }
@@ -2383,7 +2383,7 @@ fn an_assignment_of_a_type_that_doesnt_fit() {
         \x20   A = Texture'Pkg.Tex';\n\
         \x20   B = Pl == Pl;\n";
     assert_eq!(
-        typed_problems(Lint::AssignmentTypeMismatch, body),
+        typed_problems(Lint::TypeMismatch, body),
         on_lines(&[
             (1, "S"),
             (2, "1"),
@@ -2392,24 +2392,143 @@ fn an_assignment_of_a_type_that_doesnt_fit() {
             (8, "1"),
             (11, "V"),
             (18, "Spawn(class'Actor')"),
+            // `S = "x" + 1`: no `+` takes a `string` and an `int`, so the
+            // operator is reported, and the assignment has no type.
+            (21, "\"x\" + 1"),
         ])
     );
-    // A `string + int` has no operator that takes them, so no type.
     let p = project(&[
         TYPED_OBJECT,
         "class T extends Object;\nfunction F() { local name N; local string S; N = S; }\n",
     ]);
     let class = p.class("T").unwrap();
-    let errors = messages(&p, class, Lint::AssignmentTypeMismatch);
+    let errors = messages(&p, class, Lint::TypeMismatch);
     assert_eq!(errors, ["a `string` can't be assigned to a `name`"]);
-    for lint in [
-        Lint::AssignmentTypeMismatch,
-        Lint::ReturnTypeMismatch,
-        Lint::ArgumentTypeMismatch,
-    ] {
-        assert!(lint.needs_project() && !lint.is_opt_in());
-    }
+    assert!(Lint::TypeMismatch.needs_project() && !Lint::TypeMismatch.is_opt_in());
     assert!(Lint::ImplicitNarrowing.needs_project() && Lint::ImplicitNarrowing.is_opt_in());
+}
+
+/// Every operator, condition and index is checked wherever it is, not only
+/// where a value is put: one nested in another, in a bare statement or in a
+/// condition, and each problem is reported once, at the operator that has it.
+#[test]
+fn operators_with_no_overload_anywhere() {
+    let object = TYPED_OBJECT.replace(
+        "native static final function Log",
+        "struct Rotator { var int Pitch, Yaw, Roll; };\n\
+         native static final operator(34) Vector >> ( Vector A, Rotator B );\n\
+         native static final function Log",
+    );
+    let source = "class T extends Object;\n\
+        function F()\n\
+        {\n\
+        \x20   local Vector V; local Rotator R; local string S; local int I, Arr[4]; local bool B;\n\
+        \x20   V = V >> R;\n\
+        \x20   V = V + (V >> S);\n\
+        \x20   V >> S;\n\
+        \x20   if (V >> S) {}\n\
+        \x20   S = -S;\n\
+        \x20   I = Arr[S];\n\
+        \x20   Arr[I + 1] = 2;\n\
+        \x20   if (I) {}\n\
+        \x20   if (B) {} else if (S) {}\n\
+        \x20   while (S) {}\n\
+        \x20   for (I = 0; I; I++) {}\n\
+        \x20   do {} until (S);\n\
+        \x20   B = (I + 1) > 2;\n\
+        \x20   while (B) {}\n\
+        }\n";
+    let p = project(&[&object, source]);
+    let class = p.class("T").unwrap();
+    assert_eq!(
+        messages(&p, class, Lint::TypeMismatch),
+        [
+            "an array index must be `int`, not `string`",
+            "the condition of `if` must be `bool`, not `int`",
+            "the condition of `else if` must be `bool`, not `string`",
+            "the condition of `while` must be `bool`, not `string`",
+            "the condition of `for` must be `bool`, not `int`",
+            "the condition of `until` must be `bool`, not `string`",
+            // Then the operators: the nested one, the bare one and the
+            // one in a condition, each once, and the unary.
+            "no `>>` takes a `Vector` and a `string`",
+            "no `>>` takes a `Vector` and a `string`",
+            "no `>>` takes a `Vector` and a `string`",
+            "no `-` takes a `string`",
+        ]
+    );
+    // Without the game's `Object`, there are no operators to check against.
+    let p = project(&["class Object;\n", source]);
+    let errors = messages(&p, p.class("T").unwrap(), Lint::TypeMismatch);
+    assert!(errors.iter().all(|e| !e.starts_with("no `")), "{errors:?}");
+}
+
+/// The places UCC wants a type of: `assert`, a replication condition,
+/// `new`'s parts, `Insert` and `Remove`, and `case` labels.
+#[test]
+fn places_that_want_a_type() {
+    let object = TYPED_OBJECT.replace(
+        "native static final function Log",
+        "native static final operator(24) bool == ( int A, int B );\n\
+         native static final function Log",
+    );
+    let class = "class Thing extends Object;\n";
+    let source = "class T extends Object;\n\
+        var int Count;\n\
+        var array<int> Ints;\n\
+        var array<string> Names;\n\
+        replication\n\
+        {\n\
+        \x20   reliable if (Count) Count;\n\
+        \x20   reliable if (Count == 1 && Ints.Length > 0) Names;\n\
+        }\n\
+        function F(Object O, class<Thing> TC, string Nm)\n\
+        {\n\
+        \x20   local int I; local string S; local bool B; local EColor C; local Thing Th;\n\
+        \x20   assert(S);\n\
+        \x20   assert(B);\n\
+        \x20   O = new(O, S, 0) class'Thing';\n\
+        \x20   O = new(S, S, S) TC;\n\
+        \x20   O = new(None, Nm, I) O;\n\
+        \x20   Ints.Insert(S, 1);\n\
+        \x20   Ints.Remove(0, Th);\n\
+        \x20   Ints.Insert(I, 1);\n\
+        \x20   Th.Remove(S, S);\n\
+        \x20   switch (C)\n\
+        \x20   {\n\
+        \x20       case C_Red: break;\n\
+        \x20       case 1: break;\n\
+        \x20       case S: break;\n\
+        \x20       case \"x\": break;\n\
+        \x20   }\n\
+        \x20   switch (S)\n\
+        \x20   {\n\
+        \x20       case \"a\": break;\n\
+        \x20       case I: break;\n\
+        \x20   }\n\
+        }\n\
+        function Remove(string A, string B) {}\n";
+    let p = project(&[&object, class, source]);
+    let class = p.class("T").unwrap();
+    assert_eq!(
+        messages(&p, class, Lint::TypeMismatch),
+        [
+            "the condition of `replication` must be `bool`, not `int`",
+            "the condition of `assert` must be `bool`, not `string`",
+            "the outer object of `new` must be `Object`, not `string`",
+            "the flags of `new` must be `int`, not `string`",
+            "the class of `new` must be `class<Object>`, not `Object`",
+            // `Insert` and `Remove` of a dynamic array, not of a `Thing`.
+            "an argument of `Insert` must be `int`, not `string`",
+            "an argument of `Remove` must be `int`, not `Thing`",
+            // A `case` label is of the subject's type, and an enum takes
+            // only its own values.
+            "a `case` label must be `EColor`, not `int`",
+            "a `case` label must be `EColor`, not `string`",
+            "a `case` label must be `EColor`, not `string`",
+            "a `case` label must be `string`, not `int`",
+        ],
+    );
 }
 
 #[test]
@@ -2447,7 +2566,7 @@ fn a_conversion_that_may_lose_part_of_the_value() {
     );
     // A compound assignment no overload takes is a mismatch.
     assert_eq!(
-        typed_problems(Lint::AssignmentTypeMismatch, body),
+        typed_problems(Lint::TypeMismatch, body),
         on_lines(&[(18, "1")])
     );
     let p = project(&[
@@ -2455,7 +2574,7 @@ fn a_conversion_that_may_lose_part_of_the_value() {
         "class T extends Object;\nfunction F() { local string S; S += 1; }\n",
     ]);
     assert_eq!(
-        messages(&p, p.class("T").unwrap(), Lint::AssignmentTypeMismatch),
+        messages(&p, p.class("T").unwrap(), Lint::TypeMismatch),
         ["no `+=` takes a `string` and a `int`"]
     );
     let p = project(&[
@@ -2484,7 +2603,7 @@ fn a_return_of_a_type_that_doesnt_fit() {
         }\n";
     let sources = [TYPED_OBJECT, source];
     assert_eq!(
-        problems_of(Lint::ReturnTypeMismatch, &sources),
+        problems_of(Lint::TypeMismatch, &sources),
         found(&[(2, "S")])
     );
     assert_eq!(
@@ -2492,8 +2611,66 @@ fn a_return_of_a_type_that_doesnt_fit() {
         found(&[(4, "I")])
     );
     let p = project(&sources);
-    let errors = messages(&p, p.class("T").unwrap(), Lint::ReturnTypeMismatch);
+    let errors = messages(&p, p.class("T").unwrap(), Lint::TypeMismatch);
     assert_eq!(errors, ["`GetName` returns a `name`, not a `string`"]);
+}
+
+#[test]
+fn static_calls_lengths_and_array_counts_have_types() {
+    let helper = "class H extends Object;\n\
+        static function TakeName(name N) {}\n";
+    let source = "class T extends Object;\n\
+        var class<H> Kind;\n\
+        var array<int> List;\n\
+        var int Fixed[4];\n\
+        function F()\n\
+        {\n\
+        \x20   class'H'.static.TakeName(\"a\");\n\
+        \x20   Kind.static.TakeName(\"b\");\n\
+        \x20   Kind.static.TakeName('ok');\n\
+        \x20   if (List.Length + \"c\" > 0) {}\n\
+        \x20   if (ArrayCount(Fixed) + \"d\" > 0) {}\n\
+        \x20   if (List.Length + 1 > 0) {}\n\
+        }\n";
+    assert_eq!(
+        problems_of(Lint::TypeMismatch, &[TYPED_OBJECT, helper, source]),
+        found(&[
+            (10, "List.Length + \"c\""),
+            (11, "ArrayCount(Fixed) + \"d\""),
+            (7, "\"a\""),
+            (8, "\"b\"")
+        ])
+    );
+}
+
+#[test]
+fn calls_through_super_are_checked() {
+    let parent = "class P extends Object;\n\
+        function TakeName(name N) {}\n";
+    let child = "class C extends P;\n\
+        function TakeName(name N)\n\
+        {\n\
+        \x20   Super.TakeName(\"x\");\n\
+        \x20   Super(P).TakeName(\"y\");\n\
+        \x20   Super.TakeName('ok');\n\
+        \x20   Super(Missing).TakeName(\"z\");\n\
+        }\n";
+    assert_eq!(
+        problems_of(Lint::TypeMismatch, &[TYPED_OBJECT, parent, child]),
+        found(&[(4, "\"x\""), (5, "\"y\"")])
+    );
+}
+
+#[test]
+fn what_ucc_accepts_is_not_reported() {
+    // Anything converts to a `coerce` parameter, assigned to as well.
+    let source = "class T extends Object;\n\
+        function F(coerce name N, name M) { N = \"x\"; M = \"x\"; }\n\
+        function G(Object O) { switch (None) { case O: break; } }\n";
+    assert_eq!(
+        problems_of(Lint::TypeMismatch, &[TYPED_OBJECT, source]),
+        found(&[(2, "\"x\"")])
+    );
 }
 
 #[test]
@@ -2515,7 +2692,7 @@ fn an_argument_of_a_type_that_doesnt_fit() {
         \x20   TakeOut(SEVEN);\n\
         \x20   TakeMissing(I);\n";
     assert_eq!(
-        typed_problems(Lint::ArgumentTypeMismatch, body),
+        typed_problems(Lint::TypeMismatch, body),
         on_lines(&[
             (1, "\"x\""),
             (2, "Bt"),
@@ -2533,7 +2710,7 @@ fn an_argument_of_a_type_that_doesnt_fit() {
         function F() { local byte B; TakeName(\"x\"); TakeOut(B); TakeOut(1); }\n";
     let p = project(&[TYPED_OBJECT, TYPED_ACTOR, TYPED_PAWN, source]);
     assert_eq!(
-        messages(&p, p.class("T").unwrap(), Lint::ArgumentTypeMismatch),
+        messages(&p, p.class("T").unwrap(), Lint::TypeMismatch),
         [
             "argument `N` of `TakeName` is a `name`, not a `string`",
             "argument `I` of `TakeOut` is `out`, so must be a variable of type `int`, not a `byte`",
@@ -2569,7 +2746,7 @@ fn class_is_a_class_of_the_class_compiled() {
         }\n";
     let sources = [object, pawn, inner, source];
     assert_eq!(
-        problems_of(Lint::AssignmentTypeMismatch, &sources),
+        problems_of(Lint::TypeMismatch, &sources),
         found(&[
             (5, "self.Class"),
             (6, "Class"),
@@ -2583,7 +2760,7 @@ fn class_is_a_class_of_the_class_compiled() {
     );
     let p = project(&sources);
     assert_eq!(
-        messages(&p, p.class("T").unwrap(), Lint::AssignmentTypeMismatch)[0],
+        messages(&p, p.class("T").unwrap(), Lint::TypeMismatch)[0],
         "a `class<T>` can't be assigned to a `int`"
     );
 }
@@ -2593,15 +2770,12 @@ fn outer_is_of_the_class_its_within() {
     let source = "class T extends Object within Pawn;\n\
         function F() { local Pawn P; local Actor A; P = Outer; A = Outer; }\n";
     let sources = [TYPED_OBJECT, TYPED_ACTOR, TYPED_PAWN, source];
-    assert_eq!(
-        problems_of(Lint::AssignmentTypeMismatch, &sources),
-        found(&[])
-    );
+    assert_eq!(problems_of(Lint::TypeMismatch, &sources), found(&[]));
     // Outside a class that's `within` one, it's an `Object`.
     let source = "class T extends Object;\nfunction F() { local Pawn P; P = Outer; }\n";
     let sources = [TYPED_OBJECT, TYPED_ACTOR, TYPED_PAWN, source];
     assert_eq!(
-        problems_of(Lint::AssignmentTypeMismatch, &sources),
+        problems_of(Lint::TypeMismatch, &sources),
         found(&[(2, "Outer")])
     );
 }
@@ -2614,7 +2788,7 @@ fn types_it_cant_know_arent_checked() {
         function F() { local name N; local string S; local byte B; local int I; N = S; B = I + I; B += I; Gone += 1; }\n";
     let sources = [TYPED_OBJECT, source];
     assert_eq!(
-        problems_of(Lint::AssignmentTypeMismatch, &sources),
+        problems_of(Lint::TypeMismatch, &sources),
         found(&[(2, "S")])
     );
     assert_eq!(problems_of(Lint::ImplicitNarrowing, &sources), found(&[]));
@@ -2623,7 +2797,7 @@ fn types_it_cant_know_arent_checked() {
         var int Static[4];\n\
         function F() { local array<int> D; local Unknown U; local Object O; D = D; U = O; O = U; }\n";
     assert_eq!(
-        problems_of(Lint::AssignmentTypeMismatch, &[TYPED_OBJECT, source]),
+        problems_of(Lint::TypeMismatch, &[TYPED_OBJECT, source]),
         found(&[])
     );
 }
@@ -2692,7 +2866,7 @@ fn operators_are_the_overload_ucc_picks() {
         function NoResult() { return 1; }\n";
     let sources = [object, pawn, source];
     assert_eq!(
-        problems_of(Lint::AssignmentTypeMismatch, &sources),
+        problems_of(Lint::TypeMismatch, &sources),
         found(&[
             (7, "-I"),
             (8, "-Fl"),
@@ -2709,11 +2883,12 @@ fn operators_are_the_overload_ucc_picks() {
             (31, "I++"),
             (32, "1"),
             (33, "V + Pl"),
+            // An operator no overload takes is reported after the places.
+            (24, "P == 1"),
         ])
     );
     assert_eq!(
         problems_of(Lint::ImplicitNarrowing, &sources),
         found(&[(9, "-Bt")])
     );
-    assert_eq!(problems_of(Lint::ReturnTypeMismatch, &sources), found(&[]));
 }

@@ -517,7 +517,7 @@ fn member_uses_through_static_default_and_super() {
             ),
             (
                 MemberOf::Object(Operand::Call(
-                    Box::new(Operand::Name(id("Super"))),
+                    Box::new(Operand::Super(None)),
                     vec![Operand::Name(id("Actor")), Operand::Name(id("C"))],
                 )),
                 ReferenceKind::Call,
@@ -525,7 +525,7 @@ fn member_uses_through_static_default_and_super() {
             ),
             (
                 MemberOf::Object(Operand::Call(
-                    Box::new(Operand::Name(id("Super"))),
+                    Box::new(Operand::Super(None)),
                     vec![Operand::Index(Box::new(Operand::Name(id("C"))))],
                 )),
                 ReferenceKind::Call,
@@ -704,4 +704,52 @@ fn array_count_size() {
     assert!(t.references_to(tags).count() > 0);
     let bad = t.symbol(find(&t, ScopeId::CLASS, Namespace::Value, "Bad"));
     assert_eq!(bad.kind.array_size(), None);
+}
+
+const TRIMMED: &str = "class Foo extends Actor;
+var int Count;
+function F(int A)
+{
+    local Actor Other;
+    Count = A + 1;
+    G(Other);
+    switch (A) { case 1: break; }
+}
+function G(Actor B);
+defaultproperties
+{
+    Count=2
+    Thing=(X=1)
+}
+";
+
+#[test]
+fn a_trimmed_table_keeps_its_declarations_and_uses() {
+    let full = table(TRIMMED);
+    assert!(!full.is_trimmed());
+    assert!(!full.calls().is_empty() && !full.typed_values().is_empty());
+    let mut trimmed = full.clone();
+    trimmed.trim();
+    assert!(trimmed.is_trimmed());
+    // What other classes are checked with stays.
+    assert_eq!(
+        trimmed.class().map(|c| &c.name),
+        full.class().map(|c| &c.name)
+    );
+    assert_eq!(trimmed.iter().count(), full.iter().count());
+    assert_eq!(trimmed.references().len(), full.references().len());
+    assert_eq!(
+        trimmed.unresolved_uses().len(),
+        full.unresolved_uses().len()
+    );
+    assert_eq!(trimmed.default_properties(), full.default_properties());
+}
+
+#[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "calls of a trimmed table")]
+fn reading_what_was_trimmed_is_a_mistake() {
+    let mut trimmed = table(TRIMMED);
+    trimmed.trim();
+    let _ = trimmed.calls();
 }

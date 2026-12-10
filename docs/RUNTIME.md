@@ -178,7 +178,7 @@ them (the class's own, then each superclass's), each with its symbol, kind
 of the last overload, as UCC takes it. `conversion` is UCC's table of the
 conversions between base types (`GConversions`): which exist, which it makes
 without a cast, and which truncate. The compiler and the type-checking lints
-(C025 to C027, S024) both read it.
+(C025, S024) both read it.
 
 ### Objects
 

@@ -30,7 +30,7 @@ Paths below are relative to `crates/usagi-core`.
 | `src/symbols.rs` | The per-file symbol table: declarations, scopes and resolved references. |
 | `src/visitor.rs` | The lint checks. |
 | `src/lint.rs` | The lint registry (codes, names, categories, severities) and `LintSelection`. |
-| `src/type_check.rs` | Types for the type-checking lints (C025 to C027, S024): a value's type from the symbol table's `Operand`s (literals, operators as the overload UCC picks, `Spawn`, `Outer`), and whether it fits a place (`fit`), as UCC's `MatchesType` and `ConversionCost`. Only types known for sure. |
+| `src/type_check.rs` | Types for the type-checking lints (C025, S024): a value's type from the symbol table's `Operand`s (literals, operators as the overload UCC picks, `Spawn`, `Outer`), and whether it fits a place (`fit`), as UCC's `MatchesType` and `ConversionCost`. Only types known for sure. |
 | `src/operators.rs` | `Precedences`: how loosely each binary operator binds, from the operators a class can use (`usagi_runtime::OperatorTable`) or the stock `Object` table; the parser groups expressions by it (`parse_program_with_precedences`). |
 | `src/defaults.rs` | Classes' defaults from source: `SourceClasses`, the project as a `usagi_runtime::ClassSource`, with a `ClassLibrary` for the classes it extends but doesn't have. |
 | `src/project_refs.rs` | The index of uses a rename needs (`uses`, `Subject`, `Uses`): every use in the project of a declaration or a class, and what can't be told apart. See [`docs/RENAME.md`](docs/RENAME.md). |

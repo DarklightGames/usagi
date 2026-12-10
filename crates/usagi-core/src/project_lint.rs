@@ -177,12 +177,7 @@ fn checks(
     if any(&[Lint::MissingArgument, Lint::TooManyArguments]) {
         call_arguments(context, class, &mut errors);
     }
-    if any(&[
-        Lint::AssignmentTypeMismatch,
-        Lint::ReturnTypeMismatch,
-        Lint::ArgumentTypeMismatch,
-        Lint::ImplicitNarrowing,
-    ]) {
+    if any(&[Lint::TypeMismatch, Lint::ImplicitNarrowing]) {
         type_mismatches(context, class, &mut errors);
     }
     if any(&[Lint::DefaultAsOutArgument]) {
@@ -806,13 +801,23 @@ pub fn called_function(
             None => project.lookup(class, Namespace::Function, name).found(),
         },
         Operand::Member(base, name) => {
+            if let Operand::Super(from) = base.as_ref() {
+                let owner = match from {
+                    Some(from) => project.class_from(class, from)?,
+                    None => match project.parent(class) {
+                        Parent::Class(parent) => *parent,
+                        _ => return None,
+                    },
+                };
+                return project.lookup(owner, Namespace::Function, name).found();
+            }
             let base = typing::type_of(project, class, scope, base)?;
-            let TypeRef::Named(type_name) = &base.type_ else {
-                return None;
-            };
             if base.static_array {
                 return None;
             }
+            let (TypeRef::Named(type_name) | TypeRef::Class(type_name)) = &base.type_ else {
+                return None;
+            };
             let owner = project.class_from(base.class, type_name)?;
             project.lookup(owner, Namespace::Function, name).found()
         }
@@ -965,7 +970,7 @@ fn checked_call(
     (!is_operator).then_some(function)
 }
 
-/// C025, C026, C027 and S024: values put where their type doesn't fit
+/// C025 and S024: values put where their type doesn't fit
 /// (UCC fails with "Type mismatch"), or converted to a narrower type
 /// without a cast. See [`crate::type_check`]: only types it knows for sure
 /// are checked.
@@ -984,15 +989,49 @@ fn type_mismatches(context: &Context, class: ClassId, errors: &mut Vec<ProgramEr
         });
     };
     for typed in table.typed_values() {
-        let (place, function) = match &typed.target {
-            Target::Assignment(target) => match tc::value_of(project, class, typed.scope, target) {
-                Some(place) => (place.ty, None),
+        let (place, site) = match &typed.target {
+            Target::Assignment(target) => {
+                // Any conversion will do to a `coerce` parameter
+                // (`CompileExpr`, `Editor/Src/UnScrCom.cpp`).
+                if let Operand::Name(name) = target
+                    && let Some(symbol) = table.lookup(typed.scope, Namespace::Value, name)
+                    && matches!(
+                        &table.symbol(symbol).kind,
+                        SymbolKind::Argument { modifiers, .. }
+                            if modifiers.contains(&crate::ast::FunctionArgumentModifier::Coerce)
+                    )
+                {
+                    continue;
+                }
+                match tc::value_of(project, class, typed.scope, target) {
+                    Some(place) => (place.ty, Site::Assignment),
+                    None => continue,
+                }
+            }
+            Target::Wants { what, wanted } => match tc::wanted(project, class, *wanted) {
+                Some(place) => (place, Site::Named(what.clone())),
                 None => continue,
+            },
+            Target::ArrayMethod { receiver, what } => {
+                if !tc::is_dynamic_array(project, class, typed.scope, receiver) {
+                    continue;
+                }
+                (
+                    tc::Ty::Pod(crate::ast::PodType::Int),
+                    Site::Named(what.clone()),
+                )
+            }
+            Target::Case { subject } => match tc::value_of(project, class, typed.scope, subject) {
+                // A `None` subject has no type to hold the labels to.
+                Some(subject) if subject.ty != tc::Ty::None => {
+                    (subject.ty, Site::Named("a `case` label".to_string()))
+                }
+                _ => continue,
             },
             &Target::Return(symbol) => {
                 let function = Declaration { class, symbol };
                 match tc::return_type(project, function) {
-                    Some(place) => (place, Some(function)),
+                    Some(place) => (place, Site::Return(function)),
                     None => continue,
                 }
             }
@@ -1007,21 +1046,26 @@ fn type_mismatches(context: &Context, class: ClassId, errors: &mut Vec<ProgramEr
         let (lint, message) = match judge(project, &place, Wants::default(), &value) {
             None => continue,
             Some(Judgement::Narrowing(message)) => (Lint::ImplicitNarrowing, message),
-            Some(Judgement::Mismatch { from, to }) => match function {
-                None => (
-                    Lint::AssignmentTypeMismatch,
-                    format!("a `{from}` can't be assigned to a `{to}`"),
-                ),
-                Some(function) => (
-                    Lint::ReturnTypeMismatch,
-                    format!(
+            Some(Judgement::Mismatch { from, to }) => (
+                Lint::TypeMismatch,
+                match site {
+                    Site::Assignment => format!("a `{from}` can't be assigned to a `{to}`"),
+                    Site::Return(function) => format!(
                         "`{}` returns a `{to}`, not a `{from}`",
                         project.symbol(function).name.as_str()
                     ),
-                ),
-            },
+                    Site::Named(what) => format!("{what} must be `{to}`, not `{from}`"),
+                },
+            ),
         };
         report(lint, message, typed.span);
+    }
+    for operator in table.operator_uses() {
+        if let Some(message) =
+            tc::operator_mismatch(project, class, operator.scope, &operator.operand)
+        {
+            report(Lint::TypeMismatch, message, operator.span);
+        }
     }
     for call in table.calls() {
         let Some(function) = checked_call(context, class, call) else {
@@ -1061,7 +1105,7 @@ fn type_mismatches(context: &Context, class: ClassId, errors: &mut Vec<ProgramEr
             ) && value.constant.is_none();
             if wants.out && !variable {
                 report(
-                    Lint::ArgumentTypeMismatch,
+                    Lint::TypeMismatch,
                     format!(
                         "argument `{parameter}` of `{name}` is `out`, so must be a variable, not a value"
                     ),
@@ -1075,7 +1119,7 @@ fn type_mismatches(context: &Context, class: ClassId, errors: &mut Vec<ProgramEr
                     report(Lint::ImplicitNarrowing, message, span)
                 }
                 Some(Judgement::Mismatch { from, to }) => report(
-                    Lint::ArgumentTypeMismatch,
+                    Lint::TypeMismatch,
                     if wants.out {
                         format!(
                             "argument `{parameter}` of `{name}` is `out`, so must be a variable of type `{to}`, not a `{from}`"
@@ -1121,7 +1165,7 @@ fn compound_assignment(
         Overload::NoneFits => {
             let [target, value] = operands.map(|v| v.ty.display(project).to_string());
             report(
-                Lint::AssignmentTypeMismatch,
+                Lint::TypeMismatch,
                 format!("no `{operator}` takes a `{target}` and a `{value}`"),
                 typed.span,
             );
@@ -1140,6 +1184,15 @@ fn compound_assignment(
             }
         }
     }
+}
+
+/// Where a value is put, for the message.
+#[derive(Clone)]
+enum Site {
+    Assignment,
+    Return(Declaration),
+    /// A place with a type of its own, as "the condition of `if`".
+    Named(String),
 }
 
 /// What's wrong with putting a value in a place.

@@ -458,7 +458,7 @@ runs against, so it should say which packages it checked.
      disk. When one is closed, its file is parsed again (or, never saved,
      it's dropped), so changes that weren't saved don't outlive it.
    - **Only the lints enabled** for the file run
-     (`project_lint::lint_selected`): C022 to C027 by default, the
+     (`project_lint::lint_selected`): C022 to C025 by default, the
      others when the configuration selects them.
    - **C022 checks calls** with the names of the classes in the game's
      compiled packages (`usagi_runtime::class_names`, read once per game,
