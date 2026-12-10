@@ -20,8 +20,8 @@ name = "usagi-tui"
 path = "src/main.rs"
 
 [dependencies]
-usagi-runtime = { path = "../usagi-runtime", version = "0.6.0" }
-usagi-io = { path = "../usagi-io", version = "0.6.0" }
+usagi-runtime = { path = "../usagi-runtime", version = "0.7.0" }
+usagi-io = { path = "../usagi-io", version = "0.7.0" }
 ratatui = "0.30.2"
 crossterm = "0.29.0"
 clap = { version = "4.6.10", features = ["derive"] }
