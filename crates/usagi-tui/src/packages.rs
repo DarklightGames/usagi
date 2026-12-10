@@ -217,7 +217,14 @@ impl PackagesTab {
         Ok(Action::None)
     }
 
-    pub fn draw(&mut self, frame: &mut Frame, area: Rect) {
+    /// Draws the tab in `area`; only the details, in all of it, if
+    /// `maximized`.
+    pub fn draw(&mut self, frame: &mut Frame, area: Rect, maximized: bool) {
+        if maximized {
+            let size = self.details_size();
+            details_pane(frame, area, &mut self.details, size, true);
+            return;
+        }
         let [list, tree, details] = Layout::horizontal([
             Constraint::Percentage(20),
             Constraint::Percentage(30),
@@ -255,11 +262,7 @@ impl PackagesTab {
             self.units,
         );
 
-        let size = match (&self.package, self.shown.map(|n| self.tree.node(n).data)) {
-            (Some((package, _)), Some(Item::Export(e))) => native_size(package, e),
-            _ => None,
-        };
-        let size = size.map(|size| self.units.format(size));
+        let size = self.details_size();
         details_pane(
             frame,
             details,
@@ -267,6 +270,15 @@ impl PackagesTab {
             size,
             self.focus == Pane::Details,
         );
+    }
+
+    /// The size of the native data of the object the details show.
+    fn details_size(&self) -> Option<String> {
+        let size = match (&self.package, self.shown.map(|n| self.tree.node(n).data)) {
+            (Some((package, _)), Some(Item::Export(e))) => native_size(package, e),
+            _ => None,
+        };
+        size.map(|size| self.units.format(size))
     }
 
     pub fn next_pane(&mut self, back: bool) {

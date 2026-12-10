@@ -167,6 +167,10 @@ impl Details {
             Some(meshes::vert_mesh(data, &scope, filter))
         } else if class.eq_ignore_ascii_case("Engine.TerrainSector") {
             Some(meshes::terrain_sector(&scope))
+        } else if class.eq_ignore_ascii_case("Core.Function")
+            || class.eq_ignore_ascii_case("Core.State")
+        {
+            Some(crate::code::code(data, &scope, filter))
         } else {
             None
         };

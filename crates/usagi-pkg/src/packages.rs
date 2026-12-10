@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
 use crate::class::PropertyKind;
+use crate::disasm::NativeFunction;
 use crate::native::{NativeStruct, native_class};
 use crate::{ObjectRef, Package, Result};
 
@@ -364,6 +365,8 @@ pub struct Packages {
     classes: RwLock<HashMap<String, ClassIndex>>,
     /// Each package's [`ExportIndex`], with the package it's of.
     indexes: RwLock<HashMap<String, IndexOf>>,
+    /// The native functions each package's classes declare.
+    natives: RwLock<HashMap<String, Arc<Vec<(u16, NativeFunction)>>>>,
     /// Whether [`get`](Packages::get) notes the packages it's asked for,
     /// and those it has: by lowercase name, each once, first asked first.
     recording: std::sync::atomic::AtomicBool,
@@ -432,6 +435,7 @@ impl Packages {
         self.functions.remove(&name);
         self.resolved.remove(&name);
         self.indexes.write().expect("lock").remove(&name);
+        self.natives.write().expect("lock").remove(&name);
         {
             let mut classes = self.classes.write().expect("lock");
             if let Some(index) = classes.remove(&name) {
@@ -471,6 +475,80 @@ impl Packages {
             .expect("lock")
             .insert(key, (package, Arc::clone(&index)));
         Some(index)
+    }
+
+    /// The functions with a native number that the code in `package` can
+    /// call, by their number: those its classes and the classes of the
+    /// packages it imports, and theirs in turn, declare. A call stores only
+    /// the number, which the engine looks up in the natives of every
+    /// package loaded, so the function's package isn't among the call's
+    /// imports; but the code could only be compiled with it loaded.
+    /// Functions in states aren't looked at. A package that can't be found
+    /// is left out. `package` should be one of these packages (see
+    /// [`add`](Packages::add)).
+    pub fn natives(&self, package: &Arc<Package>) -> HashMap<u16, Vec<NativeFunction>> {
+        let mut table: HashMap<u16, Vec<NativeFunction>> = HashMap::new();
+        let mut seen = std::collections::HashSet::from([package.name.to_lowercase()]);
+        let mut queue = vec![Arc::clone(package)];
+        while let Some(next) = queue.pop() {
+            for (index, function) in self.own_natives(&next).iter() {
+                let functions = table.entry(*index).or_default();
+                if !functions.contains(function) {
+                    functions.push(function.clone());
+                }
+            }
+            for import in next.imports() {
+                let name = next.name(import.object_name);
+                if import.outer == ObjectRef::Null
+                    && seen.insert(name.to_lowercase())
+                    && let Some(imported) = self.get(name)
+                {
+                    queue.push(imported);
+                }
+            }
+        }
+        for functions in table.values_mut() {
+            functions.sort_by(|a, b| a.path.cmp(&b.path));
+        }
+        table
+    }
+
+    /// The functions with a native number that `package`'s classes
+    /// declare, worked out the first time they're asked for and kept until
+    /// the package is replaced.
+    fn own_natives(&self, package: &Arc<Package>) -> Arc<Vec<(u16, NativeFunction)>> {
+        let key = package.name.to_lowercase();
+        if let Some(natives) = self.natives.read().expect("lock").get(&key) {
+            return Arc::clone(natives);
+        }
+        let mut natives = Vec::new();
+        for (export, entry) in package.exports().iter().enumerate() {
+            if entry.class != ObjectRef::Null || entry.outer != ObjectRef::Null {
+                continue;
+            }
+            let scope = Scope {
+                package: Arc::clone(package),
+                export,
+            };
+            for function in self.own_functions(&scope).unwrap_or_default() {
+                if function.native != 0 {
+                    let path = function
+                        .scope
+                        .package
+                        .full_path(ObjectRef::Export(function.scope.export))
+                        .expect("an export");
+                    let symbol = (function.friendly_name != function.name)
+                        .then(|| function.friendly_name.clone());
+                    natives.push((function.native, NativeFunction { path, symbol }));
+                }
+            }
+        }
+        let natives = Arc::new(natives);
+        self.natives
+            .write()
+            .expect("lock")
+            .insert(key, Arc::clone(&natives));
+        natives
     }
 
     /// The names (lower case) of the packages read or added so far, in the

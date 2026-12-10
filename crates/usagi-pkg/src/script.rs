@@ -84,7 +84,7 @@ mod token {
 
 /// The version of `EX_DebugInfo` that a function call takes as its own
 /// (`HANDLE_OPTIONAL_DEBUG_INFO`).
-const DEBUG_INFO_VERSION: i32 = 100;
+pub(crate) const DEBUG_INFO_VERSION: i32 = 100;
 
 /// A struct's bytecode: its size in memory, and its expressions.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -103,6 +103,7 @@ impl Serialize for Script {
             let mut code = Code {
                 offset: 0,
                 size: usize::MAX,
+                starts: None,
             };
             for expr in &mut self.exprs {
                 expr.serialize_in(&mut scratch, &mut code)
@@ -116,7 +117,11 @@ impl Serialize for Script {
             offset: at,
             reason: format!("the script's size is {}", self.size),
         })?;
-        let mut code = Code { offset: 0, size };
+        let mut code = Code {
+            offset: 0,
+            size,
+            starts: None,
+        };
         if ar.is_loading() {
             self.exprs.clear();
         }
@@ -152,6 +157,34 @@ struct Code {
     offset: usize,
     /// The code's size in memory.
     size: usize,
+    /// If kept, where each expression starts, in the order they're read.
+    starts: Option<Vec<usize>>,
+}
+
+impl Script {
+    /// Where each expression starts in the code in memory, in the order
+    /// `SerializeExpr` reads them: an expression, then its operands; a
+    /// call's arguments, then its `EX_EndFunctionParms` (which isn't in
+    /// [`Call::args`]), then its debug information.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidData`] if the code can't be written: a label table
+    /// that isn't aligned to 4 bytes in memory. Code that was read never
+    /// fails.
+    pub fn offsets(&self) -> Result<Vec<usize>> {
+        // Sizes in memory don't depend on the version.
+        let mut scratch = Saver::new(0, 0);
+        let mut code = Code {
+            offset: 0,
+            size: usize::MAX,
+            starts: Some(Vec::new()),
+        };
+        for expr in &mut self.exprs.clone() {
+            expr.serialize_in(&mut scratch, &mut code)?;
+        }
+        Ok(code.starts.unwrap_or_default())
+    }
 }
 
 /// An entry of a state's label table (`FLabelEntry`).
@@ -369,6 +402,7 @@ impl Expr {
         let mut code = Code {
             offset: 0,
             size: usize::MAX,
+            starts: None,
         };
         self.serialize_in(&mut scratch, &mut code)
             .expect("saving can't fail");
@@ -609,6 +643,9 @@ impl Expr {
     /// `code.offset` on by its size in memory.
     fn serialize_in(&mut self, ar: &mut dyn Archive, code: &mut Code) -> Result<()> {
         let at = ar.pos();
+        if let Some(starts) = &mut code.starts {
+            starts.push(code.offset);
+        }
         let mut token = if ar.is_loading() { 0 } else { self.token() };
         ar.u8(&mut token, "token")?;
         code.offset += 1;

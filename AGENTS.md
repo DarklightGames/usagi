@@ -15,7 +15,7 @@ static analysis on it, building mods with UCC, and reading package files:
 | `crates/usagi-io` | Exporting package data to file formats (`usagi_io`): asset models, adapters from `usagi-pkg`'s types, and writers. See [Exporting](#exporting). |
 | `crates/usagi-compiler` | `usagi_compiler`, the UnrealScript compiler, ported from UCC (`Editor/Src/UnScrCom.cpp`): a mod's packages from source (`Make::package`, behind `usagi build --compiler=usagi`; `Builder` makes a package's classes, declarations, code and defaults, and `compile_function` a function's syntax tree to the `Expr`s UCC writes), against the game's compiled packages; packages compiled before, used again when nothing they were made from has changed (`cache.rs`, `Make::with_cache`); and `usagi-compile`, a binary for trying it out. See [`docs/COMPILER.md`](docs/COMPILER.md#progress). |
 | `crates/usagi-tui` | `usagi-tui`, a terminal UI (ratatui) for browsing a game's packages and classes: the runtime's first client. See [The TUI](#the-tui). |
-| `crates/usagi-cli` | The `usagi` binary: `parse`, `lint` (and `lint rule`), `format` (in `src/format.rs`), `lsp` (which runs `usagi-lsp`), `build` (in `src/build/`), `pkg` (in `src/pkg/`; `pkg obj` in `obj.rs`, `pkg defaults` in `defaults.rs`, `pkg dumpint` in `dumpint.rs`, `pkg export` in `export.rs`, `pkg import-texture` in `import_texture.rs`, `pkg new` in `new.rs`, and `pkg diff` in `diff.rs`; a game's `Paths` are found by `usagi_runtime::Game`). Its tests are in `tests/cli.rs` (and `tests/import_texture.rs`, which builds a game with `usagi-pkg`'s test builder). |
+| `crates/usagi-cli` | The `usagi` binary: `parse`, `lint` (and `lint rule`), `format` (in `src/format.rs`), `lsp` (which runs `usagi-lsp`), `build` (in `src/build/`), `pkg` (in `src/pkg/`; `pkg obj` in `obj.rs` and `pkg obj --code` in `code.rs`, `pkg defaults` in `defaults.rs`, `pkg dumpint` in `dumpint.rs`, `pkg export` in `export.rs`, `pkg import-texture` in `import_texture.rs`, `pkg new` in `new.rs`, and `pkg diff` in `diff.rs`; a game's `Paths` are found by `usagi_runtime::Game`). Its tests are in `tests/cli.rs` (and `tests/import_texture.rs` and `tests/code.rs`, which build a game with `usagi-pkg`'s test builder). |
 | `crates/usagi-config` | `usagi_config`: configuration files (`usagi.toml`), found from a folder, merged with a mod's own and with command-line flags (`Settings`), for the CLI and the language server. See [`docs/CLI.md`](docs/CLI.md#configuration). |
 | `crates/usagi-lsp` | `usagi_lsp`, the language server that `usagi lsp` runs. See [The language server](#the-language-server). |
 | `editors/vscode` | A VS Code extension that runs `usagi lsp`, for trying the language server out. See [The language server](#the-language-server). |
@@ -174,7 +174,9 @@ document, update the document in the same change.
 | `src/properties.rs` | Objects' tagged properties (`Package::properties`), read by their declarations when they can be found, and their values as T3D. |
 | `src/archive.rs` | `Archive` and `Serialize`: native data read and written by one function per type, as the engine does (`Loader`, `Saver`), `FString` and `LazyArray`. |
 | `src/class.rs` | Classes, states, functions, structs, property declarations, enums, constants and text buffers (`Package::class`, `Package::read_native`). |
-| `src/script.rs` | UnrealScript bytecode (`Script`, `Expr`). |
+| `src/script.rs` | UnrealScript bytecode (`Script`, `Expr`), and where each expression is in memory (`Script::offsets`). |
+| `src/disasm.rs` | Bytecode disassembled (`disassemble`, `Listing`, `Node`): read again as the engine runs it, with jump targets as labels and natives by the functions `Packages::natives` finds. See [Disassembly](docs/PACKAGE_FORMAT.md#disassembly). |
+| `src/declaration.rs` | What a class or script object declares, as named values, and its code's lines, for `pkg diff` (`diff::declaration`). |
 | `src/level.rs` | Levels' native data (`Level`, `Url`): the actor list, URL, model and text blocks. |
 | `src/geometry.rs` | Brushes' polygons' native data (`Polys`, `Poly`, `Vector`). |
 | `src/bsp.rs` | Models' native data: a brush's or a level's BSP (`Model`, with its nodes, surfaces, zones, sections and light maps). |
@@ -183,7 +185,7 @@ document, update the document in the same change.
 | `src/terrain.rs` | Terrain sectors' and terrains' native data (`TerrainSector`, `TerrainInfo`). |
 | `src/mesh.rs` | Skeletal meshes' and animations' native data (`SkeletalMesh` with its `LodMesh` and `Primitive`, `MeshAnimation`). |
 | `src/media.rs` | Textures', palettes', sounds' and sound groups' native data (`Texture`, `Mipmap`, `TextureFormat`, `TextureSpec` and `Texture::problems`: what the engine requires of a texture, `Palette`, `Sound`, `SoundGroup`, `ProceduralSound`, `Font`). |
-| `src/diff.rs` | Comparing two versions of a package (`diff`), for `pkg diff`. |
+| `src/diff.rs` | Comparing two versions of a package (`diff`, `diff_with`), for `pkg diff`: script objects by what they declare and by their code. |
 | `src/native.rs` | Classes the engine declares in C++ alone (`NATIVE_CLASSES`: `StaticMesh` and its superclass), with their properties, structs and defaults, which `Packages` uses for a class no package exports (`StructRef::Native`). Add one with an entry, citing its `StaticConstructor`. |
 | `src/volatile.rs` | Properties whose saved value the engine never uses (`VOLATILE_PROPERTIES`), which `pkg diff` shows only with `--all`. Add one with a row in its table, citing where in the engine's source the value is worked out. |
 | `src/packages.rs` | `Packages`: finding packages by a game's `Paths`, resolving imports, and finding properties' declarations. |
@@ -292,7 +294,8 @@ logic another tool would want: when it needs some, add it to the runtime
 | `src/model.rs` | What the details show, as plain data (property rows grouped by category, tables), from the runtime. |
 | `src/tree.rs` | A tree that folds, filters and searches, for the package list, objects and classes. |
 | `src/text.rs` | A `TextBuffer`'s text (a class's source), with line numbers, scrolled and searched. |
-| `src/fold.rs` | `FoldList`: rows of names and values that fold open, follow references and find, for native data's details. |
+| `src/fold.rs` | `FoldList`: rows of names and values that fold open, follow references and jumps, and find, for native data's details. |
+| `src/code.rs` | A function's or state's details: its code (`usagi_pkg::disasm`) as a tree that folds, what it declares, and its properties. |
 | `src/meshes.rs` | Native data as tabs (`Tabbed`): a skeletal mesh's summary, skeleton and tags; an animation's summary, sequences and bones; a model's summary; Karma properties' mass and shapes; a static mesh's summary, sections and collision; a static mesh instance's lighting; a convex volume's faces; a vertex-animated mesh's summary and sequences; a terrain sector's summary; and their properties. |
 | `src/polys.rs` | A `Polys` object (a brush's polygons): a summary, and each polygon folding open to its fields and vertices. |
 | `src/preview.rs` | Textures' pixels, drawn with half-blocks, and sounds' details, played with an external player. |

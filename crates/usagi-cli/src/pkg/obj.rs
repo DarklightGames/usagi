@@ -20,12 +20,15 @@ pub fn obj(
     out: &mut impl Write,
     err: &mut impl Write,
 ) -> Result<bool, String> {
-    if args.raw && args.format != PkgObjFormat::Text {
+    if args.raw && !args.code && args.format != PkgObjFormat::Text {
         return Err("--raw only works with --format text".to_string());
     }
     let file = args.path.display().to_string();
     let packages = Packages::new(super::game::search_paths(&args.path));
     let package = packages.add(Package::read(&args.path).map_err(|e| format!("{}: {}", file, e))?);
+    if args.code {
+        return super::code::code(args, &packages, &package, &file, color, out, err);
+    }
     let exports = select(&package, args, &file)?;
     let objects: Vec<Object> = exports
         .into_iter()

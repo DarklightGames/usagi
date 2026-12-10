@@ -43,6 +43,9 @@ pub struct App {
     /// Whether it wasn't found.
     not_found: bool,
     help: bool,
+    /// Whether the details pane takes up the whole screen. Only while it
+    /// has the focus.
+    pub maximized: bool,
     /// A message for the status line, until the next key.
     message: Option<String>,
     history: Vec<Place>,
@@ -64,6 +67,7 @@ const HELP: &[(&str, &str)] = &[
     ("A", "expand everything in the list or tree"),
     ("s", "sort the list or tree: natural, alphabetical, size"),
     ("[ ]", "the details' tabs"),
+    ("z", "maximize the details, or restore them"),
     ("t", "properties as T3D, or as a table"),
     ("a", "show editable, set, or all properties"),
     ("Space", "play or stop a sound"),
@@ -84,6 +88,7 @@ impl App {
             last_search: String::new(),
             not_found: false,
             help: false,
+            maximized: false,
             message: None,
             history: Vec::new(),
             quit: false,
@@ -101,12 +106,22 @@ impl App {
         })
     }
 
+    /// Shows the object at `place`, with the focus on it in its tree; or
+    /// with the details maximized, on its details, still maximized.
     fn go(&mut self, place: &Place) -> Result<(), String> {
+        let maximized = self.maximized && self.in_details();
         self.tab = place.tab;
         match place.tab {
-            Tab::Packages => self.packages.open(&self.data, &place.path),
-            Tab::Classes => self.classes.open(&self.data, &place.path),
+            Tab::Packages => self.packages.open(&self.data, &place.path)?,
+            Tab::Classes => self.classes.open(&self.data, &place.path)?,
         }
+        if maximized {
+            match place.tab {
+                Tab::Packages => self.packages.focus = crate::packages::Pane::Details,
+                Tab::Classes => self.classes.focus = crate::classes::Pane::Details,
+            }
+        }
+        Ok(())
     }
 
     /// Shows the object at `path`, remembering where we were.
@@ -152,6 +167,15 @@ impl App {
     }
 
     pub fn key(&mut self, key: KeyEvent) {
+        self.handle(key);
+        // Maximized only while the details have the focus: once they lose
+        // it, they're restored.
+        if !self.in_details() {
+            self.maximized = false;
+        }
+    }
+
+    fn handle(&mut self, key: KeyEvent) {
         self.message = None;
         if self.help {
             self.help = false;
@@ -215,6 +239,13 @@ impl App {
                     Tab::Classes => self.classes.next_pane(),
                 }
             }
+            KeyCode::Char('z') => {
+                if self.in_details() {
+                    self.maximized = !self.maximized;
+                } else {
+                    self.message = Some("only the details can be maximized".to_string());
+                }
+            }
             KeyCode::Char('/') => self.search = Some(String::new()),
             KeyCode::Char('f') => {
                 let current = match self.tab {
@@ -261,6 +292,14 @@ impl App {
         }
     }
 
+    /// Whether the details pane of the tab that's showing has the focus.
+    fn in_details(&self) -> bool {
+        match self.tab {
+            Tab::Packages => self.packages.focus == crate::packages::Pane::Details,
+            Tab::Classes => self.classes.focus == crate::classes::Pane::Details,
+        }
+    }
+
     /// Filters the focused pane of the tab that's showing.
     fn set_filter(&mut self, filter: &str) {
         match self.tab {
@@ -289,9 +328,10 @@ impl App {
         ])
         .areas(frame.area());
         self.draw_header(frame, header);
+        let maximized = self.maximized && self.in_details();
         match self.tab {
-            Tab::Packages => self.packages.draw(frame, body),
-            Tab::Classes => self.classes.draw(frame, body),
+            Tab::Packages => self.packages.draw(frame, body, maximized),
+            Tab::Classes => self.classes.draw(frame, body, maximized),
         }
         self.draw_status(frame, status);
         if self.help {
@@ -346,14 +386,10 @@ impl App {
                 Tab::Packages => &self.packages.details,
                 Tab::Classes => &self.classes.details,
             };
-            let in_details = match self.tab {
-                Tab::Packages => self.packages.focus == crate::packages::Pane::Details,
-                Tab::Classes => self.classes.focus == crate::classes::Pane::Details,
-            };
-            let hints = if in_details {
-                details.hints()
-            } else {
-                "↑↓ move  ←→ fold  Enter open"
+            let hints = match (self.in_details(), self.maximized) {
+                (true, false) => format!("{}  z maximize", details.hints()),
+                (true, true) => format!("{}  z restore", details.hints()),
+                (false, _) => "↑↓ move  ←→ fold  Enter open".to_string(),
             };
             Line::styled(format!(" {}  Tab pane  Backspace back  q quit", hints), DIM)
         };

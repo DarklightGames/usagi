@@ -30,7 +30,9 @@ changed by the mod's `Default.ini` for a mod, as UCC changes them.
  ↑↓ move  ←→ fold  Enter open  Tab pane  Backspace back  q quit
 ```
 
-The pane with the focus has a thick, coloured border. The status line shows
+The details pane can be maximized with `z` while it has the focus, to take
+up the whole screen between the header and the status line, and restored
+with `z` again. The pane with the focus has a thick, coloured border. The status line shows
 the focused pane's keys, a message after a key that did something worth
 saying (or couldn't), or what's being searched for.
 
@@ -120,6 +122,33 @@ the first NUL. Lines end at line feeds, without the carriage returns before
 them; tabs go to the next multiple of 4 columns. ↑↓, PgUp PgDn (a pane at a
 time) and Home End scroll it, ←→ sideways, and `/` finds a line, which is
 highlighted.
+
+### Code
+
+A function (`Core.Function`) and a state (`Core.State`) show tabs, switched
+with `[` `]`:
+
+- **Code**: its bytecode, disassembled as `usagi pkg obj --code` shows it
+  (see [CLI.md](CLI.md#code)), with how many statements it has. Each
+  statement is a row: its offset, its label (`Begin:`, `L1:`), and the
+  statement, with its operands written out after it while it's folded.
+  → opens it to a row for each operand, named by its offset and what it is
+  to the statement (`variable`, `value`, `condition`, `arg 1`), and those
+  open the same way. A native call is followed by the function it calls,
+  found in the packages the package imports, and an operator by its
+  symbol: `Native 150 Core.Object.Less_IntInt [<]`. Enter on a variable,
+  function or other object goes to it; on a jump (`Jump`, `JumpIfNot`,
+  `Case`, `Iterator`), it goes to the statement it jumps to. The status line
+  says which. It's coloured as `pkg obj --code` colours it (labels and
+  where jumps go yellow, control flow magenta, calls blue, variables cyan,
+  constants green, the rest dimmed), with operands' roles in grey italics.
+- **Summary**: what it declares, as `pkg diff` compares it: a function's
+  flags, native number, operator precedence and parameters' size and count,
+  a state's probe and ignore masks, label table and flags, the names of its
+  fields, and where its source is (`Line`, `TextPos`).
+- **Properties**: its properties, as any object's.
+
+A class's code is its replication conditions, which `pkg obj --code` shows.
 
 ### Brushes' polygons
 
@@ -213,7 +242,7 @@ The lists fold, follow references and find as a `Polys` object's do.
 | Tab, Shift-Tab | The next and previous pane. |
 | ↑ ↓, PgUp PgDn, Home End | Move. |
 | ← → | In text, scroll sideways. In properties, open and fold arrays and structs. Elsewhere, fold and unfold; → on a folded node unfolds it, on an unfolded one moves into it, ← moves to the parent. |
-| Enter | Open a package; expand or fold a group; move to the details; follow an object reference to what it refers to, or else open or fold a property's array or struct; go to an import or export. |
+| Enter | Open a package; expand or fold a group; move to the details; follow an object reference to what it refers to, or else open or fold a property's array or struct; go to an import or export; in code, go to where a jump goes. |
 | Backspace | Go back to where you were before following a reference. |
 | `/` | Find in the focused pane, as you type: a whole name first, then one that starts with it, then one that has it anywhere. Enter or Esc ends it, Backspace removes a letter. What the search unfolds to show a match folds again when it moves on, unless you fold or unfold something meanwhile. |
 | `n` | The next match. |
@@ -221,6 +250,7 @@ The lists fold, follow references and find as a `Polys` object's do.
 | `A` | Expand everything in the focused list or tree. |
 | `s` | Sort the focused list or tree: natural (as the data has it: packages as they're found, objects in the export table's order, classes in the index's), alphabetical, or by size, largest first (skipped where nothing has a size). Each pane has its own, shown with the key in its bottom border; the object tree's stays when another package is opened. |
 | `[` `]` | The details' tabs. |
+| `z` | Maximize the details, so they take up the whole screen, or restore them. Only while the details have the focus: they're restored once they lose it (Tab, a tab switched). Following a reference and going back keep them maximized. |
 | `t` | Properties as T3D, or as a table. |
 | `a` | Show editable, set or all properties. |
 | Space | Play or stop a sound. |

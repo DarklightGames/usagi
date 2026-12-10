@@ -736,6 +736,34 @@ Every class, state, function and struct in UT2004's and Red Orchestra's
 and Darkest Hour's `.u` files reads this way to the last byte, and is
 written back the same, byte for byte.
 
+#### Disassembly
+
+`usagi_pkg::disasm` (`pkg obj --code`, the TUI's Code tab, and `pkg diff`)
+reads the expressions again as the engine runs them, which is what they
+mean, rather than as `SerializeExpr` stores them:
+
+- `EX_BoolVariable` is followed by the variable it reads, an expression
+  (`execBoolVariable`, `Core/Src/UnCorSc.cpp`), so that expression is its
+  operand, not a statement.
+- `EX_DelegateFunction` (`0x43`) is followed by its call's arguments, up to
+  `EX_EndFunctionParms`, which `SerializeExpr` reads as statements after it
+  (`execDelegateFunction`).
+- An `EX_DebugInfo` of version 100 after a call is part of it, as
+  `HANDLE_OPTIONAL_DEBUG_INFO` reads it. Debug info is written only by UCC
+  with `-debug` (`bEmitDebugInfo`).
+
+So the tokens are first flattened, in the order they're stored, then read
+again by those rules. Each expression's offset is where it starts in memory
+(`Script::offsets`, which lays the code out as the loader does), so that
+jump targets can be matched to statements.
+
+Native numbers index the engine's table of native functions (`GNatives`),
+which classes fill as their packages load (`IMPLEMENT_FUNCTION`): the
+number isn't in the package that calls it, nor is the function imported.
+`Packages::natives` finds them among the functions declared with a native
+number (`iNative`) in the package and every package it imports, directly or
+not.
+
 ### Property declarations
 
 A property declaration (`IntProperty`, `ArrayProperty`, ...) is a field of a
