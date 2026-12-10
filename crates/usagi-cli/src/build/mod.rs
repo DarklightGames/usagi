@@ -549,6 +549,8 @@ fn usagi_make(
         .and_then(|file| Ini::read(&target.ini_path.with_file_name(file)).ok());
     let mut make =
         usagi_compiler::Make::new(&game, &target.packages, &system_ini, user_ini.as_ref());
+    // Strict: an object reference that several objects match is an error.
+    make.strict = options.strict;
     if options.cache {
         let dir = target.manifest_path.with_file_name(CACHE_DIR_NAME);
         // A clean build compiles everything again.

@@ -31,10 +31,16 @@ use usagi_runtime::import::Applied;
 use usagi_runtime::text::{Flags, export_value};
 use usagi_runtime::{CPF_CONFIG, Defaults, NoLibrary, Type, Value, Values, identical};
 
-/// What the project lints share between classes: the project, and what's
-/// worked out from it once, such as classes' defaults.
 /// Whether the game's compiled packages declare a class named so.
 pub type CompiledClass<'a> = dyn Fn(&str) -> bool + Sync + 'a;
+
+/// The full paths of the objects in the game's compiled packages that a
+/// reference of a class to a path (`SoundGroup`, `Package.Name`) can stand
+/// for, as UCC looks it up (`usagi_pkg::Packages::objects_named`).
+pub type ObjectsNamed<'a> = dyn Fn(&str, &str) -> Vec<String> + Sync + 'a;
+
+/// What the project lints share between classes: the project, and what's
+/// worked out from it once, such as classes' defaults.
 
 pub struct Context<'p> {
     project: &'p Project,
@@ -49,6 +55,9 @@ pub struct Context<'p> {
     /// when they were given: C022 checks calls only then, since a call may
     /// be a cast to such a class.
     compiled: Option<&'p CompiledClass<'p>>,
+    /// The objects a reference can stand for, when the game's compiled
+    /// packages were given: S025 checks references only then.
+    objects: Option<&'p ObjectsNamed<'p>>,
 }
 
 impl<'p> Context<'p> {
@@ -62,6 +71,15 @@ impl<'p> Context<'p> {
         }
     }
 
+    /// The context, told which objects in the game's compiled packages a
+    /// reference can stand for.
+    pub fn with_objects(self, objects: &'p ObjectsNamed<'p>) -> Context<'p> {
+        Context {
+            objects: Some(objects),
+            ..self
+        }
+    }
+
     /// A context for `project`, whose classes extend `library`'s where they
     /// extend a class it doesn't have.
     pub fn new(project: &'p Project, library: &'p Library<'p>) -> Context<'p> {
@@ -71,6 +89,7 @@ impl<'p> Context<'p> {
             function_uses: OnceLock::new(),
             variable_uses: OnceLock::new(),
             compiled: None,
+            objects: None,
         }
     }
 
@@ -191,6 +210,9 @@ fn checks(
     }
     if any(&[Lint::UnusedVariable, Lint::VariableSetButNeverRead]) {
         unused_variables(context, class, &mut errors);
+    }
+    if any(&[Lint::AmbiguousObjectReference]) {
+        ambiguous_object_references(context, class, &mut errors);
     }
     errors.retain(|error| error.lint.is_none_or(enabled));
     errors
@@ -482,6 +504,48 @@ fn undeclared_default_properties(
             });
         }
     }
+}
+
+/// S025: object references that more than one object in the game's
+/// packages matches. UCC finds an object by its name anywhere inside the
+/// path's outer (`StaticFindObject` with `ANY_PACKAGE`), and of several,
+/// takes the one it loaded last, which depends on what was loaded before.
+/// A reference to the class's own package isn't checked: its objects are
+/// being made, and its compiled copy may be out of date.
+fn ambiguous_object_references(context: &Context, class: ClassId, errors: &mut Vec<ProgramError>) {
+    let Some(objects) = context.objects else {
+        return;
+    };
+    let lint = Lint::AmbiguousObjectReference;
+    let project = context.project;
+    let own = project.origin(class).package.as_deref();
+    for reference in project.table(class).object_references() {
+        let package = reference.path.split('.').next().unwrap_or_default();
+        if own.is_some_and(|own| own.eq_ignore_ascii_case(package)) {
+            continue;
+        }
+        let found = objects(&reference.class, &reference.path);
+        if found.len() < 2 {
+            continue;
+        }
+        errors.push(ProgramError {
+            message: ambiguity(&reference.class, &reference.path, &found),
+            span: reference.span,
+            severity: lint.severity(),
+            lint: Some(lint),
+            fix: None,
+        });
+    }
+}
+
+/// What S025 says of a reference that the objects `found` (two or more)
+/// match; the compiler says the same in strict mode.
+pub fn ambiguity(class: &str, path: &str, found: &[String]) -> String {
+    format!(
+        "`{class}'{path}'` matches {} objects ({}), and UCC takes whichever it loaded last: write the full path of the one meant",
+        found.len(),
+        found.join(", ")
+    )
 }
 
 /// How many missing values a message lists.

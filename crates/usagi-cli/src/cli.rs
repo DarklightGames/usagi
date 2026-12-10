@@ -698,6 +698,16 @@ pub struct BuildArgs {
     #[arg(long)]
     pub check: bool,
 
+    /// Strict rules (overrides `strict`): with `--check`, fail files that
+    /// permissive parsing would recover; with usagi's compiler, fail on an
+    /// object reference that several objects match (S025).
+    #[arg(long, overrides_with = "no_strict")]
+    pub strict: bool,
+
+    /// Don't apply strict rules (overrides `strict`).
+    #[arg(long)]
+    pub no_strict: bool,
+
     /// Print all of UCC's output.
     #[arg(long, short)]
     pub verbose: bool,

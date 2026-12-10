@@ -51,8 +51,9 @@ A lint that needs the classes of the whole project (see
 [PROJECT_ANALYSIS.md](PROJECT_ANALYSIS.md)) is **opt-in**: only a selector
 that names it, by its code or its name, selects it. `ALL`, a code prefix and a
 category don't. They're marked "needs the project" in the list below. C022
-(`undeclared-name`) is the exception: it's selected by default, since UCC
-fails on what it reports. A few
+to C025 are the exception: they're selected by default, since UCC fails on
+what they report; and so is S025, since what it reports compiles to an object
+nobody chose. A few
 lints that need no project are opt-in too, being too noisy to run by default
 (S022); they're marked "opt-in".
 
@@ -195,6 +196,7 @@ applied only with `--unsafe-fixes` as well, and an editor may offer them.
 | S022 | `unchecked-spawn` | Warning |  | A variable assigned the result of `Spawn` or `DynamicLoadObject` (or a cast of one), then used (`A.X`, `A.F()`) on a path with no `None` check: they return `None` when they fail. An assignment, or a call it's given to, forgets it; a class variable is also forgotten at any call. Reported once per result. Opt-in, as most spawned actors don't collide and practically never fail, but needs no project. |
 | S023 | `default-as-out-argument` | Warning |  | A `default.X` (or `Obj.default.X`, or an element or member of it, such as `default.Slots[1]` or `default.Obj.X`) passed as an argument that the called function declares `out`: if the function assigns it, that changes the class's default rather than an object's value, which is rarely meant. A function that can't be found, or an argument that isn't `out`, isn't reported. Needs the project, and is opt-in. |
 | S024 | `implicit-narrowing` | Warning |  | A value converted without a cast to a type that may not hold it, as UCC does silently: `int` to `byte`, and `float` to `int` or `byte` (`TRUNCATE` in `GetConversion`). An explicit cast (`byte(I)`) states that it's meant, and isn't reported, nor is a constant that fits (UCC types every integer literal as `int`, so `B = 5` is a conversion: a whole number in the type's range isn't reported). Checks assignments, `return`s and arguments, by C025's rules. Arithmetic counts: `B = B + 1` adds two `int`s, as there's no `byte + int`. A compound assignment narrows its right-hand side to the overload UCC picks: `B += I` is `byte += byte`, so `I` is narrowed, but `B += 1` isn't reported, nor is `B++`. Needs the project, and is opt-in. |
+| S025 | `ambiguous-object-reference` | Warning |  | An object reference, in code or in `defaultproperties` (`SoundGroup'Vehicle_Weapons.75mm_L_fire01'`), that more than one object in the game's compiled packages matches. UCC looks an object up by its name among the objects it has loaded (`StaticFindObject` with `ANY_PACKAGE`, `Core/Src/UnObj.cpp`): any object of that name and class (or a subclass) anywhere inside the path's package or group matches, at the path itself or in a group inside it at any depth (`Vehicle_Weapons.PanzerIV_F2.75mm_L_fire01` and `Vehicle_Weapons.StugIIIG.75mm_L_fire01`). Of several, it takes the one it loaded last, so which one depends on what the build loaded before, and can change with an unrelated edit. Write the full path of the one meant. Only checked when the game's packages can be read; a reference to the class's own package isn't checked, as its objects are being made. `usagi build --compiler=usagi` warns about the same references, and fails on them with `--strict` (or `strict = true`). Needs the project, but is selected by default. |
 
 ### Performance
 

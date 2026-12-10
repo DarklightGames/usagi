@@ -351,6 +351,20 @@ A build does the following:
     mod folder or the game directory. A package that failed to compile isn't
     recorded, so it's rebuilt next time.
 
+#### Ambiguous object references
+
+With `--compiler=usagi`, before compiling a package, a build checks each
+object its sources refer to by path (`SoundGroup'Vehicle_Weapons.75mm_L_fire01'`,
+in code or in `defaultproperties`), as lint S025 (`ambiguous-object-reference`)
+does: when more than one object in the packages loaded matches it (the
+object in several groups, as UCC finds an object by its name anywhere inside
+the path's package), UCC takes whichever it loaded last, and which that is can
+change from one build to another. Each is a warning,
+`<file>:<line>: warning: ... matches 2 objects (...)`, or, with strict rules
+(`--strict`, or `strict = true`), an error that stops the build. References to
+the package being compiled aren't checked. UCC's builds aren't checked; run
+`usagi lint`, which reports S025 by default, for them.
+
 #### Reusing compiled packages
 
 With `--compiler=usagi`, a build keeps each package it compiles in
@@ -439,6 +453,7 @@ removed (step 3), even if it matches `locked`. Nothing is locked by default.
 | `--ignore-dependencies` | Don't rebuild the packages after one that changed. |
 | `--no-cache` | With `--compiler=usagi`, compile every out-of-date package, rather than using one compiled before again (see [Reusing compiled packages](#reusing-compiled-packages)). |
 | `--check` | Parse the sources before compiling, and stop if a file doesn't parse. |
+| `--strict` / `--no-strict` | Apply strict rules, or don't (overrides `strict`): with `--check`, a file that permissive parsing would recover from doesn't parse; with `--compiler=usagi`, an object reference that several objects match is an error (see [Ambiguous object references](#ambiguous-object-references)). |
 | `-v`, `--verbose` | Show all of UCC's output. |
 | `--progress WHEN` | When to show live progress bars: `auto` (the default: when standard output is a terminal), `always` or `never`. Overrides `build.progress`. |
 
@@ -1841,7 +1856,8 @@ Every setting is optional.
 include = ["*/Classes"]
 # Skip files matching these globs.
 exclude = ["Engine", "UnrealGame/**/Old*.uc"]
-# Treat recovered problems as errors.
+# Treat recovered problems as errors; and with usagi's compiler, object
+# references that several objects match.
 strict = false
 # How many files to parse at once. Default: half the logical CPUs.
 jobs = 6

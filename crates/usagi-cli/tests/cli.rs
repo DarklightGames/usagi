@@ -6397,3 +6397,29 @@ fn lsp_answers_on_stdio() {
     assert!(stdout.contains(r#""textDocumentSync":2"#), "{stdout}");
     assert!(stdout.contains(r#""id":2,"result":null"#), "{stdout}");
 }
+
+#[cfg(unix)]
+#[test]
+fn build_strict_overrides_the_setting() {
+    let dir = game();
+    let root = dir.path();
+    // A problem permissive parsing recovers from.
+    fs::write(
+        root.join("B/Classes/B.uc"),
+        "class B extends A;\ndefaultproperties\n{\n    0.905471\n}\n",
+    )
+    .unwrap();
+    let (code, out) = build(root, &["--check", "--strict"]);
+    assert_eq!(code, 1, "{}", out);
+    assert!(out.contains("1 file didn't parse"), "{}", out);
+    assert_eq!(made(root), "");
+    // `strict = true`, and `--no-strict` over it.
+    let config = root.join("usagi.toml");
+    let text = fs::read_to_string(&config).unwrap();
+    fs::write(&config, format!("strict = true\n{text}")).unwrap();
+    let (code, out) = build(root, &["--check"]);
+    assert_eq!(code, 1, "{}", out);
+    let (code, out) = build(root, &["--check", "--no-strict"]);
+    assert_eq!(code, 0, "{}", out);
+    assert_eq!(made(root), "A\nB\nC\n");
+}

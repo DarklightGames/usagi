@@ -1254,3 +1254,57 @@ fn classes_are_found_in_packages_that_are_being_added_to() {
     assert_eq!(index(&packages, "Y"), Some(0));
     assert_eq!(index(&packages, "Z"), None);
 }
+
+#[test]
+fn objects_a_reference_can_stand_for() {
+    let dir = TempDir::new().unwrap();
+    // `Audio.u`: `Sound`, `SoundGroup` extending it, and `Odd`, whose
+    // superclass can't be found.
+    let mut b = Builder::new();
+    let sound = b.class("Sound", 0, 0, Vec::new());
+    b.class("SoundGroup", sound, 0, Vec::new());
+    let missing = b.package("Missing");
+    let gone = b.import("Core", "Class", missing, "Gone");
+    b.class("Odd", gone, 0, Vec::new());
+    b.write(dir.path(), "Audio.u");
+    // `Snd.u`: `Fire` in the package, in two groups, and of other classes.
+    let mut b = Builder::new();
+    let audio = b.package("Audio");
+    let sound = b.import("Core", "Class", audio, "Sound");
+    let group = b.import("Core", "Class", audio, "SoundGroup");
+    let odd = b.import("Core", "Class", audio, "Odd");
+    let engine = b.package("Engine");
+    let mesh = b.import("Core", "Class", engine, "StaticMesh");
+    let package = b.core_class("Package");
+    b.export(sound, 0, "Fire");
+    for (class, outer) in [
+        (group, "Tank1"),
+        (group, "Tank2"),
+        (odd, "Other"),
+        (mesh, "Mesh"),
+    ] {
+        let outer = b.export(package, 0, outer);
+        b.export(class, outer, "Fire");
+    }
+    b.write(dir.path(), "Snd.u");
+
+    let packages = packages(dir.path());
+    let named = |class: &str, path: &str| packages.objects_named(class, path);
+    assert_eq!(
+        named("SoundGroup", "Snd.Fire"),
+        ["Snd.Tank1.Fire", "Snd.Tank2.Fire"]
+    );
+    // A subclass's objects, and the one at the path itself, count.
+    assert_eq!(
+        named("sound", "snd.fire"),
+        ["Snd.Fire", "Snd.Tank1.Fire", "Snd.Tank2.Fire"]
+    );
+    assert_eq!(named("Sound", "Snd.Tank1.Fire"), ["Snd.Tank1.Fire"]);
+    // A class the engine declares in C++ alone, through its superclass.
+    assert_eq!(named("Primitive", "Snd.Fire"), ["Snd.Mesh.Fire"]);
+    // A class itself is a `Class`.
+    assert_eq!(named("Class", "Audio.Sound"), ["Audio.Sound"]);
+    assert!(named("Sound", "Snd.Nothing").is_empty());
+    assert!(named("Sound", "Nowhere.Fire").is_empty());
+    assert!(named("Sound", "Snd").is_empty());
+}

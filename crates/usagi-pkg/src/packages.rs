@@ -792,6 +792,76 @@ impl Packages {
             .or_else(|| native_class(path).map(StructRef::Native))
     }
 
+    /// The objects a reference to `path` (`Package.Name`, or with groups,
+    /// `Package.Group.Name`) of class `class` (`SoundGroup`) can stand for,
+    /// as the engine looks it up among the objects it has loaded
+    /// (`UObject::StaticFindObject` with `ANY_PACKAGE`, in
+    /// `Core/Src/UnObj.cpp`, which UCC calls for object constants in code
+    /// and in `defaultproperties`): every export of the package named as
+    /// the path ends, anywhere inside what comes before it (at `path`
+    /// itself, or in a group inside it, at any depth), whose class is
+    /// `class` or extends it. Their full paths, in the package's order. The
+    /// engine's object hash goes by name alone, and it takes whichever of
+    /// them it loaded last, so when there are several, which one it finds
+    /// depends on what was loaded before. Empty if the package can't be
+    /// found.
+    pub fn objects_named(&self, class: &str, path: &str) -> Vec<String> {
+        let Some((outer, name)) = path.rsplit_once('.') else {
+            return Vec::new();
+        };
+        let package_name = outer.split('.').next().unwrap_or(outer);
+        let (Some(package), Some(index)) =
+            (self.get(package_name), self.export_index(package_name))
+        else {
+            return Vec::new();
+        };
+        let inside = format!("{}.", outer.to_lowercase());
+        let mut found = Vec::new();
+        for &i in index
+            .by_name
+            .get(&name.to_lowercase())
+            .into_iter()
+            .flatten()
+        {
+            let full = package
+                .full_path(ObjectRef::Export(i))
+                .expect("an export has a path");
+            if full.to_lowercase().starts_with(&inside) && self.is_a(&package, i, class) {
+                found.push(full);
+            }
+        }
+        found
+    }
+
+    /// Whether an export's class is `class` (a name, in any case) or extends
+    /// it. A class that can't be found extends nothing.
+    fn is_a(&self, package: &Arc<Package>, export: usize, class: &str) -> bool {
+        let mut path = match package.exports()[export].class {
+            ObjectRef::Null => "Core.Class".to_string(),
+            of => package.full_path(of).expect("a class has a path"),
+        };
+        loop {
+            let last = path.rsplit('.').next().unwrap_or(&path);
+            if last.eq_ignore_ascii_case(class) {
+                return true;
+            }
+            let next = match self.class_scope(&path) {
+                Some(scope) => match self.superclass(&scope) {
+                    Some(Some(parent)) => parent
+                        .package
+                        .full_path(ObjectRef::Export(parent.export))
+                        .expect("a class has a path"),
+                    _ => return false,
+                },
+                None => match native_class(&path).and_then(|c| c.superclass) {
+                    Some(parent) => parent.to_string(),
+                    None => return false,
+                },
+            };
+            path = next;
+        }
+    }
+
     /// The class at `path` (`Engine.Actor`, in any case) that its package
     /// exports, found by the search paths.
     pub fn class_scope(&self, path: &str) -> Option<Scope> {

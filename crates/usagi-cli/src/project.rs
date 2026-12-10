@@ -48,12 +48,15 @@ pub fn build(
     Project::build(files)
 }
 
-/// Whether the compiled packages of the game `settings` are for declare a
-/// class of a name, if the game can be found.
-pub fn compiled_classes(settings: &usagi_config::Settings) -> Option<HashSet<String>> {
+/// The compiled packages of the game `settings` are for, and the names of
+/// the classes they declare, in lowercase, if the game can be found.
+pub fn compiled_classes(
+    settings: &usagi_config::Settings,
+) -> Option<(usagi_pkg::Packages, HashSet<String>)> {
     let game = usagi_runtime::Game::find(&settings.game_dir)?;
     let packages = usagi_pkg::Packages::new(game.paths);
-    Some(usagi_runtime::class_names(&packages))
+    let names = usagi_runtime::class_names(&packages);
+    Some((packages, names))
 }
 
 /// The package a source file is compiled into: the folder that holds its
@@ -74,13 +77,15 @@ fn package_of(path: &Path) -> Option<String> {
 /// the reports of their files. A lint is reported for a file where
 /// `is_enabled` says so.
 /// `compiled` says whether the game's compiled packages declare a class,
-/// if the game was found.
+/// and `objects` which of their objects a reference can stand for, if the
+/// game was found.
 pub fn add_lints(
     reports: &mut [FileReport],
     project: &Project,
     is_enabled: &dyn Fn(&Path, Lint) -> bool,
     fixes: Option<Applicability>,
     compiled: Option<&project_lint::CompiledClass<'_>>,
+    objects: Option<&project_lint::ObjectsNamed<'_>>,
 ) {
     let classes: HashMap<&Path, ClassId> = project
         .classes()
@@ -89,6 +94,9 @@ pub fn add_lints(
     let mut context = project_lint::Context::new(project, &usagi_runtime::NoLibrary);
     if let Some(compiled) = compiled {
         context = context.with_compiled(compiled);
+    }
+    if let Some(objects) = objects {
+        context = context.with_objects(objects);
     }
     for report in reports {
         let Some(&class) = classes.get(report.path.as_path()) else {

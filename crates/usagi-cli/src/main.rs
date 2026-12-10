@@ -298,7 +298,11 @@ fn run(cli: Cli) -> Result<bool, String> {
                 ignore_dependencies: args.ignore_dependencies,
                 cache: !args.no_cache,
                 check: args.check,
-                strict: config.file.strict.unwrap_or(false),
+                strict: match (args.strict, args.no_strict) {
+                    (true, _) => true,
+                    (_, true) => false,
+                    _ => config.file.strict.unwrap_or(false),
+                },
                 jobs: cli
                     .jobs
                     .or(config.file.jobs.map(|n| n.get()))
@@ -441,16 +445,30 @@ fn lint_files(
     let others = check::index_all(&others, settings.jobs, &settings.precedences)?;
     let project = project::build(&mut reports, others, &args.files.paths);
     if project_lints {
-        let names = project::compiled_classes(settings);
+        let game = project::compiled_classes(settings);
         let compiled = |name: &str| {
-            names
-                .as_ref()
-                .is_some_and(|n| n.contains(&name.to_lowercase()))
+            game.as_ref()
+                .is_some_and(|(_, n)| n.contains(&name.to_lowercase()))
         };
-        let compiled = names
+        let objects = |class: &str, path: &str| {
+            game.as_ref()
+                .map(|(packages, _)| packages.objects_named(class, path))
+                .unwrap_or_default()
+        };
+        let compiled = game
             .is_some()
             .then_some(&compiled as &usagi_core::project_lint::CompiledClass);
-        project::add_lints(&mut reports, &project, &enabled_in(settings), fix, compiled);
+        let objects = game
+            .is_some()
+            .then_some(&objects as &usagi_core::project_lint::ObjectsNamed);
+        project::add_lints(
+            &mut reports,
+            &project,
+            &enabled_in(settings),
+            fix,
+            compiled,
+            objects,
+        );
     }
     Ok((reports, Some(project)))
 }
