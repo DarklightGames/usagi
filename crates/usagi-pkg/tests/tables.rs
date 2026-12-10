@@ -438,6 +438,15 @@ fn truncated_tables_are_errors() {
     let mut bytes = package.bytes();
     *bytes.last_mut().unwrap() = 0x41;
     assert_eq!(eof(&bytes), "import or export table");
+    // The same from a file opened, which reads only the parts with the
+    // tables, at the same offsets.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Cut.u");
+    std::fs::write(&path, &bytes).unwrap();
+    assert_eq!(
+        Package::open(&path).unwrap_err().to_string(),
+        Package::from_bytes(&bytes).unwrap_err().to_string()
+    );
 
     // An export whose data offset (2 bytes) is cut off.
     let mut package = sample();

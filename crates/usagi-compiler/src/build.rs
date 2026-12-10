@@ -411,6 +411,10 @@ pub struct Builder<'a> {
     /// The paths of the objects of other packages, by package: lowercase
     /// path to the export's index.
     others: HashMap<String, Arc<usagi_pkg::ExportIndex>>,
+    /// The package names a class of another package and its superclasses
+    /// give a stub's package imports, in order, by the class's package (kept
+    /// so that the address isn't reused) and export.
+    chains: HashMap<(usize, usize), Chain>,
     /// The paths in each of `others`, by the last name in them.
     others_by_name: HashMap<String, Arc<HashMap<String, Vec<String>>>>,
     /// The class of the object being looked for, which tells apart objects
@@ -483,6 +487,7 @@ impl<'a> Builder<'a> {
             sources: HashMap::new(),
             todo: HashMap::new(),
             others: HashMap::new(),
+            chains: HashMap::new(),
             others_by_name: HashMap::new(),
             class_hint: None,
             by_path: HashMap::new(),
@@ -1891,6 +1896,23 @@ impl<'a> Builder<'a> {
     }
 
     /// A class's objects.
+    /// The package names that class `scope`, of another package, and its
+    /// superclasses give a stub's package imports, in order.
+    fn chain(&mut self, scope: &Scope) -> Arc<Vec<String>> {
+        let key = (Arc::as_ptr(&scope.package) as usize, scope.export);
+        if let Some((_, names)) = self.chains.get(&key) {
+            return Arc::clone(names);
+        }
+        let mut names = class_imports(scope);
+        if let Some(Some(parent)) = self.packages.superclass(scope) {
+            names.extend(self.chain(&parent).iter().cloned());
+        }
+        let names = Arc::new(names);
+        self.chains
+            .insert(key, (Arc::clone(&scope.package), Arc::clone(&names)));
+        names
+    }
+
     fn stub(&mut self, source: &Source) -> Result<(ObjectRef, Slot<Class>)> {
         self.sync()?;
         self.context = (0, class_name_of(source).unwrap_or_default().to_lowercase());
@@ -1944,12 +1966,13 @@ impl<'a> Builder<'a> {
             let mut names = vec![self.name.clone()];
             let mut current = parent_scope.clone();
             while let Some(scope) = current {
-                names.push(scope.package.name.clone());
-                if let Ok((record, _)) = scope.package.class(scope.export) {
-                    for n in record.package_imports {
-                        names.push(scope.package.name(n.0 as usize).to_string());
-                    }
+                // Another package's classes don't change while this one is
+                // built.
+                if !scope.package.name.eq_ignore_ascii_case(&self.name) {
+                    names.extend(self.chain(&scope).iter().cloned());
+                    break;
                 }
+                names.extend(class_imports(&scope));
                 current = self.packages.superclass(&scope).flatten();
             }
             let mut seen: Vec<String> = Vec::new();
@@ -3966,4 +3989,20 @@ impl SaveHooks for Remap {
     fn name(&self, name: NameRef) -> NameRef {
         self.0.name(name)
     }
+}
+
+/// A class's package, and the package names it and its superclasses give a
+/// stub's package imports.
+type Chain = (Arc<usagi_pkg::Package>, Arc<Vec<String>>);
+
+/// Class `scope`'s package's name, and the names of the packages it
+/// imports (`package_imports`), in order.
+fn class_imports(scope: &Scope) -> Vec<String> {
+    let mut names = vec![scope.package.name.clone()];
+    if let Ok((record, _)) = scope.package.class(scope.export) {
+        for n in record.package_imports {
+            names.push(scope.package.name(n.0 as usize).to_string());
+        }
+    }
+    names
 }

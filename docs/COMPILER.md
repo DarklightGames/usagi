@@ -174,10 +174,21 @@ Since then:
   of it (`Packages::export_index`), and the index is shared by every lookup
   and by the defaults' searches of a group by name.
 - Names in a package's name table are `Arc<str>`, so a snapshot copies the
-  table without copying each name.
+  table without copying each name; and a package's class index, kept for
+  the next snapshot, checks that its classes are where they were by their
+  names' `Arc`s.
+- A stub's package imports, which come from its superclasses', are kept for
+  each class of another package, rather than read from each superclass's
+  record for each stub.
+- A subclass's defaults start as its superclass's, made once
+  (`Values::inherit`), not zero and then copied over.
+- Opening a package (`Package::open`) reads its tables from the parts of the
+  file read, rather than from a copy of them in a buffer the size of the
+  file: opening the texture and sound packages that defaults name was much
+  of the time defaults took.
 
 On Red Orchestra with Darkest Hour, `usagi-compile` makes the 18 packages it
-can in 5.5 s, from 45 s (7.9 s before the changes above). Each is
+can in 4.8 s, from 45 s (7.9 s before the changes above). Each is
 byte-identical to before, apart from its GUID.
 
 ### Reusing packages
@@ -236,9 +247,9 @@ path, size and time in the folder's `interfaces` file, with the compiler's
 file. The last 8 entries for each package are kept.
 
 On Red Orchestra with Darkest Hour, after a change to a function's body in
-any package, the 18 packages take 2.9 s, rather than 5.5 s: every package
+any package, the 18 packages take 2.6 s, rather than 4.8 s: every package
 after it is used again. (`DH_Engine` is always compiled, as its defaults
-look objects up by load order; it takes most of the 2.9 s.) Compiling with
+look objects up by load order; it takes most of the 2.6 s.) Compiling with
 an empty folder takes 0.8 s more than without one, to work out the
 interfaces of the game's packages the first time. After a change
 to `DH_Engine`'s declarations or defaults, those after it are compiled

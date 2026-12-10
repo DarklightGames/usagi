@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use memmap2::Mmap;
 
+use crate::reader::Reader;
 use crate::tables::{self, Tables};
 use crate::{Error, Export, Import, NameEntry, ObjectRef, Result, Summary, uz2};
 
@@ -208,12 +209,12 @@ impl Package {
         // The import and export tables, to the end of the file.
         let tables_at = (summary.import_offset.min(summary.export_offset) as usize).min(len);
         let rest = read_at(&mut file, tables_at, len)?;
-        // The file's size, with nothing but those parts in it.
-        let mut bytes = vec![0; len];
-        bytes[..head.len()].copy_from_slice(&head);
-        bytes[name_offset..][..names.len()].copy_from_slice(&names);
-        bytes[tables_at..].copy_from_slice(&rest);
-        let tables = tables::read(&bytes, &summary)?;
+        let tables = tables::read_parts(
+            Reader::at(&names, name_offset),
+            Reader::at(&rest, tables_at),
+            len,
+            &summary,
+        )?;
         Ok(Some(Package {
             name: String::new(),
             summary,

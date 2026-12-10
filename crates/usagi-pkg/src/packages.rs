@@ -254,6 +254,8 @@ struct FunctionsInfo {
 struct ClassIndex {
     exports: usize,
     classes: Arc<HashMap<String, usize>>,
+    /// Each class's export and name, as the package names it.
+    names: Arc<Vec<(usize, Arc<str>)>>,
 }
 
 impl ClassIndex {
@@ -261,6 +263,7 @@ impl ClassIndex {
         ClassIndex {
             exports: 0,
             classes: Arc::default(),
+            names: Arc::default(),
         }
         .extended(package)
     }
@@ -277,7 +280,11 @@ impl ClassIndex {
                     added
                         .get_or_insert_with(|| (*self.classes).clone())
                         .entry(name)
-                        .or_insert(i);
+                        .or_insert_with(|| {
+                            Arc::make_mut(&mut self.names)
+                                .push((i, Arc::clone(&package.names()[export.object_name].name)));
+                            i
+                        });
                 }
             }
         }
@@ -294,11 +301,13 @@ impl ClassIndex {
     fn replaced_by(self, package: &Package) -> ClassIndex {
         let exports = package.exports();
         let kept = self.exports <= exports.len()
-            && self.classes.iter().all(|(name, &i)| {
-                let export = &exports[i];
+            && self.names.iter().all(|(i, name)| {
+                let export = &exports[*i];
+                // A name kept from the package before is the same `Arc`.
+                let now = &package.names()[export.object_name].name;
                 export.class == ObjectRef::Null
                     && export.outer == ObjectRef::Null
-                    && package.name(export.object_name).eq_ignore_ascii_case(name)
+                    && (Arc::ptr_eq(now, name) || now.eq_ignore_ascii_case(name))
             });
         if kept {
             self.extended(package)
