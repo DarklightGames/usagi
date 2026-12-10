@@ -112,7 +112,7 @@ Each type's `ImportText` reads the value a character at a time:
 | float | `appAtof`: `1.f` is 1, text that isn't a number is 0. |
 | name | `ReadToken`: a quoted string or a name; `""` is `None`. |
 | string | `ParseToken` with escapes: a quoted string, where `\` takes the next character, or the text up to a space. |
-| object | `None`; `Class'Path'`, found by `StaticFindObject` or loaded by `StaticLoadObject`; or a bare path, found among loaded objects (`ANY_PACKAGE`). Not found is `None`. |
+| object | `None`; `Class'Path'`, found by `StaticFindObject` or loaded by `StaticLoadObject`; or a bare path, found among loaded objects (`ANY_PACKAGE`) of the property's class (`UObjectProperty::ImportText`, `Core/Src/UnProp.cpp`): for a class property, `Engine.Texture` is the class, never another object named `Texture` in `Engine`. Not found is `None`. |
 | delegate | `Object.Function`: the object found, and its function by the name it was declared with. Not found is none. |
 | dynamic array | `(a,b,,d)`: emptied, then each element imported; an empty element is zero. |
 | struct | `(X=1,Y[1]=2)`: each member named is imported in place, the rest are kept. A member it doesn't have is skipped to its `,` or `)`. A space makes a name it doesn't have: `(X =1)`. |

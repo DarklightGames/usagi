@@ -431,7 +431,7 @@ pub fn import<'t>(
             let end = text.find([',', ')', '\r', '\n']).unwrap_or(text.len());
             Some(&text[end..])
         }
-        Type::Object { .. } => {
+        Type::Object { class, .. } => {
             let (token, rest) = read_token(text, true)?;
             if token.eq_ignore_ascii_case("None") {
                 *value = Value::Object(None);
@@ -444,7 +444,17 @@ pub fn import<'t>(
                     let rest = rest.strip_prefix('\'')?;
                     (resolve.object(Some(&token), &path), rest)
                 }
-                None => (resolve.object(None, &token), rest),
+                // Without a class, the engine looks for an object of the
+                // property's class (`UObjectProperty::ImportText`,
+                // `Core/Src/UnProp.cpp`): a class property's is a class,
+                // whatever else has that name.
+                None => {
+                    let is_class = class
+                        .as_deref()
+                        .is_some_and(|c| c.eq_ignore_ascii_case("Core.Class"));
+                    let class = is_class.then_some("Class");
+                    (resolve.object(class, &token), rest)
+                }
             };
             match found {
                 Found::Is(object) => {

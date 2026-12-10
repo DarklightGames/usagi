@@ -200,7 +200,14 @@ function NotAProperty();
         property(&layout, "E").ty,
         Type::Array(Box::new(Type::Float))
     );
-    assert_eq!(property(&layout, "F").ty, Type::OBJECT);
+    // A class property holds a class.
+    assert_eq!(
+        property(&layout, "F").ty,
+        Type::Object {
+            class: Some("Core.Class".to_string()),
+            meta_class: None,
+        }
+    );
     assert_eq!(property(&layout, "G").ty, Type::OBJECT);
     assert_eq!(
         property(&layout, "H").ty,

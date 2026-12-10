@@ -552,3 +552,47 @@ fn defaults_into_values_that_are_unknown() {
         Some(&Value::zero(&Type::Delegate))
     );
 }
+
+/// Finds `Engine.Texture` as a class when asked for one, and as something
+/// else otherwise, as `StaticFindObject` with the property's class does.
+struct Named;
+
+impl Resolve for Named {
+    fn object(&self, class: Option<&str>, path: &str) -> Found<ObjectPath> {
+        match class {
+            Some(class) => Found::Is(ObjectPath::new(class, path)),
+            None => Found::Is(ObjectPath::new("ObjectProperty", "Engine.Other.Texture")),
+        }
+    }
+
+    fn delegate(&self, _: &str, _: &str) -> Found<(ObjectPath, String)> {
+        Found::Unknown
+    }
+}
+
+#[test]
+fn a_class_propertys_bare_value_is_a_class() {
+    let class = Type::Object {
+        class: Some("Core.Class".to_string()),
+        meta_class: Some("Engine.Texture".to_string()),
+    };
+    let mut value = Value::zero(&class);
+    import(&class, "Engine.Texture", &mut value, &Named).unwrap();
+    assert_eq!(
+        value,
+        Value::Object(Some(ObjectPath::new("Class", "Engine.Texture")))
+    );
+    // An object property's isn't told a class.
+    let object = Type::Object {
+        class: Some("Engine.Material".to_string()),
+        meta_class: None,
+    };
+    import(&object, "Engine.Texture", &mut value, &Named).unwrap();
+    assert_eq!(
+        value,
+        Value::Object(Some(ObjectPath::new(
+            "ObjectProperty",
+            "Engine.Other.Texture"
+        )))
+    );
+}
