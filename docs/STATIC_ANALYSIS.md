@@ -262,6 +262,10 @@ C025 and S024 work out the types of values as UCC does
 `CompileExpr` in `Editor/Src/UnScrCom.cpp`). The table of conversions
 (`GConversions`) is `usagi_runtime::conversion`, which the compiler uses too.
 
+Where UCC does something a plain reading of the language wouldn't predict (an
+`out` array that takes a subclass's, `array<int> X[2]` being a static array),
+it's in [UCC_TYPE_QUIRKS.md](UCC_TYPE_QUIRKS.md), and the code follows it.
+
 - **Literals.** A whole number is an `int` (even one that fits a byte), a
   number with a point a `float`, `vect(...)` a `Vector`, `rot(...)` a
   `Rotator`, `class'C'` a `class<C>` and `None` fits any object or class. An
