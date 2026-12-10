@@ -192,7 +192,7 @@ fn uri(path: &Path) -> Uri {
     };
     let mut encoded = String::from("file://");
     for b in path.bytes() {
-        if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
+        if b.is_ascii_alphanumeric() || b"/-._~:".contains(&b) {
             encoded.push(b as char);
         } else {
             encoded.push_str(&format!("%{b:02X}"));

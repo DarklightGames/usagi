@@ -258,6 +258,15 @@ fn packages_are_read_again_when_they_change() {
     let mut b = Builder::new();
     b.export(0, 0, "Nothing");
     b.write(&game.path().join("Textures"), "New.utx");
+    // Windows opens a folder only with backup semantics (and to write its time).
+    #[cfg(windows)]
+    let folder = {
+        let mut options = std::fs::File::options();
+        options.write(true);
+        std::os::windows::fs::OpenOptionsExt::custom_flags(&mut options, 0x0200_0000);
+        options.open(game.path().join("Textures")).unwrap()
+    };
+    #[cfg(not(windows))]
     let folder = std::fs::File::open(game.path().join("Textures")).unwrap();
     folder
         .set_modified(later + Duration::from_secs(10))

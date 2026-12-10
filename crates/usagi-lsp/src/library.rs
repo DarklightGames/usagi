@@ -179,7 +179,10 @@ fn search_path(root: &Path, dir: &Path, extension: &str) -> String {
         }
     }
     let Ok(relative) = normal.strip_prefix(root) else {
-        return format!("{}/*{extension}", normal.display());
+        return format!(
+            "{}/*{extension}",
+            normal.display().to_string().replace('\\', "/")
+        );
     };
     let mut parts: Vec<String> = (relative.components())
         .map(|c| c.as_os_str().to_string_lossy().into_owned())
