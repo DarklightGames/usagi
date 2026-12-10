@@ -59,6 +59,12 @@ pub enum Ask {
     Hints(Box<Hints>),
     /// A rename: answered to the editor.
     Rename(Box<Rename>),
+    /// The document at a path was closed: the project has its file's table
+    /// again, not the document's.
+    Closed {
+        path: PathBuf,
+        precedences: Precedences,
+    },
 }
 
 /// Inlay hints for a range of a document: arguments' names at calls.
@@ -125,7 +131,7 @@ pub fn spawn(
                 batch.reverse();
                 batch.retain(|ask| match ask {
                     Ask::Lint(request) => seen.insert(request.uri.clone()),
-                    Ask::Hints(_) | Ask::Rename(_) => true,
+                    Ask::Hints(_) | Ask::Rename(_) | Ask::Closed { .. } => true,
                 });
                 batch.reverse();
                 for ask in batch {
@@ -150,6 +156,11 @@ pub fn spawn(
                             };
                             let _ = client.send(response.into());
                         }
+                        Ask::Closed { path, precedences } => {
+                            for indexed in projects.indexed.values_mut() {
+                                indexed.closed(&path, &precedences);
+                            }
+                        }
                     }
                 }
             }
@@ -160,7 +171,23 @@ pub fn spawn(
 /// A file's table, and the time it was modified when it was parsed.
 struct Parsed {
     time: Option<SystemTime>,
-    table: Option<SymbolTable>,
+    table: Table,
+}
+
+/// Where a file's table is. A game's tables take hundreds of megabytes, so
+/// each is held once: here until the project is built, then by the project,
+/// which gives them back when it's built again.
+enum Table {
+    /// The file can't be read, or doesn't parse.
+    Unparsed,
+    Here(SymbolTable),
+    InProject,
+}
+
+impl Table {
+    fn parsed(table: Option<SymbolTable>) -> Table {
+        table.map_or(Table::Unparsed, Table::Here)
+    }
 }
 
 /// The index of one game's source.
@@ -169,6 +196,11 @@ struct Indexed {
     files: HashMap<PathBuf, Parsed>,
     /// The project of `files`, and each file's class in it, once built.
     project: Option<(Project, HashMap<PathBuf, ClassId>)>,
+    /// The files whose table in the project is an open document's, from its
+    /// text rather than the file's (which may not exist yet). Another
+    /// document's lints see it until the document is closed, or its file
+    /// changes.
+    open: HashSet<PathBuf>,
 }
 
 #[derive(Default)]
@@ -283,7 +315,7 @@ impl Projects {
                 .or_insert_with(|| Indexed::new(&rename.roots));
             indexed.refresh(&rename.roots, &rename.precedences);
             let failed = (indexed.files.iter())
-                .filter(|(file, parsed)| parsed.table.is_none() && **file != path)
+                .filter(|(file, parsed)| matches!(parsed.table, Table::Unparsed) && **file != path)
                 .map(|(file, _)| file.clone())
                 .min();
             let (project, class) = indexed
@@ -496,6 +528,7 @@ impl Indexed {
             index: Index::new(roots),
             files: HashMap::new(),
             project: None,
+            open: HashSet::new(),
         }
     }
 
@@ -508,23 +541,41 @@ impl Indexed {
         }
         let listed: HashSet<&PathBuf> = self.index.files().map(|(_, path)| path).collect();
         let before = self.files.len();
-        self.files.retain(|path, _| listed.contains(path));
+        let open = &self.open;
+        self.files
+            .retain(|path, _| listed.contains(path) || open.contains(path));
         let mut changed = self.files.len() != before;
         let stale: Vec<(PathBuf, Option<SystemTime>)> = (listed.into_iter())
             .map(|path| (path.clone(), modified(path)))
             .filter(|(path, time)| self.files.get(path).is_none_or(|p| p.time != *time))
             .collect();
         changed |= !stale.is_empty();
+        if changed {
+            self.take_apart();
+        }
         for (path, parsed) in parse_all(stale, precedences) {
+            // The file's table, until its document is linted again.
+            self.open.remove(&path);
             self.files.insert(path, parsed);
         }
-        if changed {
-            self.project = None;
+    }
+
+    /// Takes the tables back from the project, if it's built, to build it
+    /// again.
+    fn take_apart(&mut self) {
+        let Some((project, _)) = self.project.take() else {
+            return;
+        };
+        for (origin, table) in project.into_files() {
+            if let Some(parsed) = self.files.get_mut(&origin.path) {
+                parsed.table = Table::Here(table);
+            }
         }
     }
 
     /// The project, with `table` as the class at `path`, and the class.
     fn project_with(&mut self, path: &Path, table: SymbolTable) -> Option<(&Project, ClassId)> {
+        self.open.insert(path.to_path_buf());
         let table = match &mut self.project {
             Some((project, classes)) => match classes.get(path) {
                 Some(&class) => match project.replace_table(class, table) {
@@ -545,16 +596,36 @@ impl Indexed {
 
     /// Builds the project of the files, with `table` as the one at `path`.
     fn build(&mut self, path: &Path, table: SymbolTable) {
+        self.take_apart();
         let roots = (self.index.files()).map(|(root, file)| (file.clone(), root));
         let mut roots: HashMap<PathBuf, usize> = roots.collect();
-        roots.entry(path.to_path_buf()).or_insert(0);
+        // Open documents that aren't on disk, this one among them.
+        for file in self.files.keys().chain([&path.to_path_buf()]) {
+            roots.entry(file.clone()).or_insert(0);
+        }
+        (self.files.entry(path.to_path_buf())).or_insert(Parsed {
+            time: None,
+            table: Table::Unparsed,
+        });
         let mut current = Some(table);
         let files: Vec<(Origin, SymbolTable)> = (roots.into_iter())
             .filter_map(|(file, root)| {
+                let parsed = self.files.get_mut(&file);
                 let table = if file == path {
+                    // The file's own table, if any, is dropped for it.
+                    if let Some(parsed) = parsed {
+                        parsed.table = Table::InProject;
+                    }
                     current.take()?
                 } else {
-                    self.files.get(&file)?.table.clone()?
+                    let parsed = parsed?;
+                    match std::mem::replace(&mut parsed.table, Table::InProject) {
+                        Table::Here(table) => table,
+                        other => {
+                            parsed.table = other;
+                            return None;
+                        }
+                    }
                 };
                 let origin = Origin {
                     root,
@@ -569,6 +640,40 @@ impl Indexed {
             .map(|class| (project.origin(class).path.clone(), class))
             .collect();
         self.project = Some((project, classes));
+    }
+
+    /// The document at `path` was closed: the project has its file's table
+    /// again, parsed now, so that what it had that wasn't saved is gone.
+    fn closed(&mut self, path: &Path, precedences: &Precedences) {
+        if !self.open.remove(path) {
+            return;
+        }
+        let time = modified(path);
+        let mut table = parse(path, precedences);
+        // In place, if the class and its parent are the same.
+        if let Some((project, classes)) = &mut self.project
+            && let Some(&class) = classes.get(path)
+            && let Some(parsed) = self.files.get_mut(path)
+            && let Some(file) = table.take()
+        {
+            match project.replace_table(class, file) {
+                Ok(()) => {
+                    parsed.time = time;
+                    return;
+                }
+                Err(file) => table = Some(file),
+            }
+        }
+        self.take_apart();
+        if !self.index.files().any(|(_, file)| file == path) {
+            // A document that was never saved.
+            self.files.remove(path);
+        } else if let Some(parsed) = self.files.get_mut(path) {
+            *parsed = Parsed {
+                time,
+                table: Table::parsed(table),
+            };
+        }
     }
 }
 
@@ -590,7 +695,7 @@ fn parse_all(
                             .map(|(path, time)| {
                                 let parsed = Parsed {
                                     time: *time,
-                                    table: parse(path, precedences),
+                                    table: Table::parsed(parse(path, precedences)),
                                 };
                                 (path.clone(), parsed)
                             })

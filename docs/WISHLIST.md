@@ -180,10 +180,10 @@ across the hierarchy. Things to settle first:
     build adds is unknown until the server restarts.
   * Lint the other open documents again when a class they use changes.
     Only the edited document is linted now.
-  * Use the other open documents' unsaved text. The project has what's on
-    disk plus the document being linted, so a class that exists only in
-    another editor tab is unknown, and problems in the classes that extend
-    it aren't reported.
+  * Use the unsaved text of open documents the project lints don't run on.
+    The project has an open document's text once it has been linted (or
+    asked for inlay hints or a rename), but a file outside the
+    configuration's `include` never is, so it counts as it is on disk.
 * Signature help for a call on another object's member (`Other.F(`), which
   is a common thing to type. Signature help ([LANGUAGE_SERVER.md](LANGUAGE_SERVER.md))
   finds a function the file declares, or an inherited one by its name, but

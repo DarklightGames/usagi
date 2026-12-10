@@ -177,6 +177,9 @@ pub struct Project {
     /// The names of every enum, and enum value, any class declares.
     global_names: HashSet<Name>,
     problems: Vec<Problem>,
+    /// The files [`Project::build`] left out (no class, or a duplicate),
+    /// for [`Project::into_files`].
+    left_out: Vec<(Origin, SymbolTable)>,
 }
 
 impl Project {
@@ -189,9 +192,13 @@ impl Project {
         let mut classes: Vec<Class> = Vec::new();
         let mut by_name: HashMap<Name, Vec<ClassId>> = HashMap::new();
         let mut problems = Vec::new();
+        let mut left_out = Vec::new();
 
         for (origin, table) in files {
-            let Some(info) = table.class() else { continue };
+            let Some(info) = table.class() else {
+                left_out.push((origin, table));
+                continue;
+            };
             let name = names.intern(&info.name);
             let same = by_name.get(&name).map(Vec::as_slice).unwrap_or_default();
             if let Some(&kept) = same
@@ -201,8 +208,9 @@ impl Project {
                 problems.push(Problem::DuplicateClass {
                     name: info.name.clone(),
                     kept: classes[kept.0].origin.clone(),
-                    dropped: origin,
+                    dropped: origin.clone(),
                 });
+                left_out.push((origin, table));
                 continue;
             }
             if let Some(&used) = same.first() {
@@ -262,7 +270,18 @@ impl Project {
             by_name,
             global_names,
             problems,
+            left_out,
         }
+    }
+
+    /// The files the project was built from, each with its table as it is
+    /// now (after [`Project::replace_table`]), those left out included: to
+    /// build it again without copying them.
+    pub fn into_files(self) -> Vec<(Origin, SymbolTable)> {
+        (self.classes.into_iter())
+            .map(|class| (class.origin, class.table))
+            .chain(self.left_out)
+            .collect()
     }
 
     /// `name`, interned, if the project declares something of that name.

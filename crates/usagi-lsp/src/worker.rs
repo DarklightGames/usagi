@@ -34,6 +34,8 @@ pub enum Job {
     },
     /// A configuration file changed: load them again when next needed.
     Reload,
+    /// The document of a file was closed.
+    Closed { path: PathBuf },
     /// Hover or go-to-definition on a name the document's own table can't
     /// resolve, found in the project's source.
     Resolve(Box<Resolve>),
@@ -254,6 +256,11 @@ impl Worker {
                 let _ = self.client.send(Response::new_ok(id, edits).into());
             }
             Job::Reload => self.configs.clear(),
+            Job::Closed { path } => {
+                let config = self.config(Some(&path));
+                let precedences = config.settings.precedences.clone();
+                let _ = (self.projects).send(crate::project::Ask::Closed { path, precedences });
+            }
             Job::Hints(mut hints) => {
                 let config = self.config(hints.path.as_deref());
                 hints.roots = self.source_roots(hints.path.as_deref());

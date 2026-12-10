@@ -442,13 +442,21 @@ runs against, so it should say which packages it checked.
      Orchestra with Darkest Hour. Before each run, the files are checked:
      one that changed on disk is parsed again, and the folders are listed
      again when they change; then the project is built again.
+   - **Each table is held once.** The project takes the files' tables
+     rather than copying them, and gives them back (`Project::into_files`)
+     to be built again, with only the changed files parsed again. On Red
+     Orchestra with Darkest Hour the thread holds about 430 MB; with a
+     copy, as it was, about 720 MB.
    - **The document's own table** replaces its file's
      (`Project::replace_table`), so the problems are those of the text in
      the editor; a document not on disk is added. The project is built
      again only when files changed on disk, or the document's class or
      parent changed. A run after an edit takes about 60 ms on Darkest Hour.
-     Other open documents count as they were last linted, or as they are on
-     disk once the project is built again.
+   - **Other open documents** count with their text as it was when they
+     were last linted (or asked for inlay hints or a rename), saved or not,
+     even after the project is built again, and whether or not they're on
+     disk. When one is closed, its file is parsed again (or, never saved,
+     it's dropped), so changes that weren't saved don't outlive it.
    - **Only the lints enabled** for the file run
      (`project_lint::lint_selected`): C022 to C027 by default, the
      others when the configuration selects them.
@@ -462,8 +470,8 @@ runs against, so it should say which packages it checked.
    - **Not yet** (on the [wishlist](WISHLIST.md#language-server)): a
      class's packages read again after a build (the class names are read
      once), other documents linted again when a class they use changes,
-     and other documents' unsaved text (a class only in another editor tab
-     is unknown).
+     and the unsaved text of open documents the project lints don't run on
+     (outside the configuration's `include`).
    - **Inlay hints (built, `textDocument/inlayHint`):** each argument's
      name before it at a call (`Hit(Damage: 3, bFatal: true)`), from the
      function's declaration, found through the index as S023 finds it

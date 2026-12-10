@@ -1398,14 +1398,52 @@ fn the_project_lints_run_after_each_parse() {
     assert_eq!(undeclared(&mut client), []);
     assert_eq!(undeclared(&mut client), []);
     assert_eq!(inlay_hints(&mut client, &twin, (0, 3)), []);
-    // Only what's on disk and the document itself are in the project, so
-    // what a class may inherit from another unsaved one isn't known.
+    // Open documents are classes of the project, saved or not: `Other`
+    // inherits from `Fresh`, which isn't on disk.
     client.open(
         &other,
         "class Other extends Fresh;\nfunction H() { Nope = 2; }\n",
     );
     let _ = undeclared(&mut client);
+    assert_eq!(undeclared(&mut client), [(1, "Nope".to_string())]);
+    let close = |client: &mut Client, uri: &Uri| {
+        client.notify(
+            DidCloseTextDocument::METHOD,
+            DidCloseTextDocumentParams {
+                text_document: TextDocumentIdentifier::new(uri.clone()),
+            },
+        );
+        let published = client.diagnostics();
+        assert_eq!(published.uri, *uri);
+    };
+    // Until it's closed: then it's gone, and what `Other` may inherit
+    // isn't known.
+    close(&mut client, &fresh);
+    client.change(&other, 2, range((0, 0), (0, 0)), "\n");
+    let _ = undeclared(&mut client);
     assert_eq!(undeclared(&mut client), []);
+
+    // A class on disk whose document has changes that aren't saved: other
+    // documents see the changes, even after the project is built again.
+    client.change(&other, 3, range((1, 20), (1, 25)), "Object");
+    let _ = undeclared(&mut client);
+    assert_eq!(undeclared(&mut client), [(2, "Nope".to_string())]);
+    let unsaved = "class Object;\nvar int Flags, A, Nope;\nfunction Pair(int X, int Y);\n";
+    let object_uri = uri(&object);
+    client.open(&object_uri, unsaved);
+    let _ = undeclared(&mut client);
+    let _ = undeclared(&mut client);
+    let lint_other = |client: &mut Client, version: i32| {
+        client.change(&other, version, range((0, 0), (0, 0)), "\n");
+        let _ = undeclared(client);
+        undeclared(client)
+    };
+    assert_eq!(lint_other(&mut client, 4), []);
+    std::fs::write(core.join("New.uc"), "class New;\n").unwrap();
+    assert_eq!(lint_other(&mut client, 5), []);
+    // Closed without saving, the file's own table is back.
+    close(&mut client, &object_uri);
+    assert_eq!(lint_other(&mut client, 6), [(5, "Nope".to_string())]);
     client.shutdown();
 }
 

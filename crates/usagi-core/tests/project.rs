@@ -546,6 +546,44 @@ fn a_class_s_table_is_replaced_in_place() {
     );
 }
 
+#[test]
+fn gives_its_files_back() {
+    let empty = SymbolTable::build(&Program { statements: vec![] });
+    let table = |source: &str| parse_program(source).unwrap().symbols;
+    let mut p = Project::build(vec![
+        (origin(0, "a.uc"), empty),
+        (origin(0, "b.uc"), table(OBJECT)),
+        (origin(0, "c.uc"), table(ACTOR)),
+        // A duplicate of Actor, in the same package.
+        (
+            origin(0, "d.uc"),
+            table("class Actor extends Object;\nvar int Dup;\n"),
+        ),
+    ]);
+    assert_eq!(p.len(), 2);
+    let actor = class(&p, "Actor");
+    let changed = "class Actor extends Object;\nvar int Added;\n";
+    assert!(p.replace_table(actor, table(changed)).is_ok());
+    // Every file, the ones left out too, with the tables as replaced.
+    let mut files = p.into_files();
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    let paths: Vec<_> = files
+        .iter()
+        .map(|(o, _)| o.path.to_str().unwrap())
+        .collect();
+    assert_eq!(paths, ["a.uc", "b.uc", "c.uc", "d.uc"]);
+    let declares = |i: usize, name: &str| files[i].1.iter().any(|(_, s)| s.name.as_str() == name);
+    assert!(declares(2, "Added") && declares(3, "Dup"));
+    // And builds the same again.
+    let p = Project::build(files);
+    assert_eq!(p.len(), 2);
+    assert!(
+        p.lookup(class(&p, "Actor"), Namespace::Value, "Added")
+            .found()
+            .is_some()
+    );
+}
+
 /// The names of some members, with how far up each is declared.
 fn names(p: &Project, members: Vec<(Declaration, usize)>) -> Vec<(String, usize)> {
     (members.into_iter())

@@ -895,11 +895,11 @@ fn declared_item(session: &Session, declaration: Declaration, group: u8, depth: 
     Item {
         label: symbol.name.to_string(),
         kind,
-        detail: text.map(|(text, _)| declaration_line(text, start)),
+        detail: text.map(|(text, tokens, _)| declaration_line(text, tokens, start)),
         type_,
         owner: Some(project.name(declaration.class).to_string()),
-        documentation: text.map(|(text, comments)| {
-            comment_above(text, comments, declaration_extent(text, start).0)
+        documentation: text.map(|(text, tokens, comments)| {
+            comment_above(text, comments, declaration_extent(text, tokens, start).0)
         }),
         order: (group, depth),
         arguments,

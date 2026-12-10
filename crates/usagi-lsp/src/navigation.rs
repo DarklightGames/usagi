@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use usagi_core::ProgramResult;
 use usagi_core::ast::AstSpan;
+use usagi_core::lexer::{Token, TokenKind, lex};
 use usagi_core::symbols::{Namespace, SymbolId, SymbolKind};
 
 use crate::classes::Target;
@@ -80,6 +81,7 @@ impl Tree {
         let symbol = self.result.symbols.symbol(id);
         let markdown = describe(
             &self.text,
+            &lex(&self.text),
             &self.result.comments,
             symbol.span.start,
             &symbol.kind,
@@ -184,8 +186,10 @@ impl Tree {
     pub fn signature(&self, offset: usize) -> Option<String> {
         let (id, _) = self.symbol_at(offset)?;
         let symbol = self.result.symbols.symbol(id);
-        matches!(symbol.kind, SymbolKind::Function { .. })
-            .then(|| crate::signature::label(&declaration_line(&self.text, symbol.span.start)))
+        matches!(symbol.kind, SymbolKind::Function { .. }).then(|| {
+            let tokens = lex(&self.text);
+            crate::signature::label(&declaration_line(&self.text, &tokens, symbol.span.start))
+        })
     }
 
     /// What the name at `offset` may be that the file's table doesn't
@@ -317,9 +321,15 @@ pub fn word_at(text: &str, offset: usize) -> Option<(Target, Range<usize>)> {
 
 /// The declaration in `text` that has a name at `start`, as Markdown, with
 /// what it is (`kind`) and the comments just above it.
-pub fn describe_line(text: &str, comments: &[Range<usize>], start: usize, kind: &str) -> String {
-    let (begin, _) = declaration_extent(text, start);
-    let declaration = declaration_text(text, start);
+pub fn describe_line(
+    text: &str,
+    tokens: &[Token],
+    comments: &[Range<usize>],
+    start: usize,
+    kind: &str,
+) -> String {
+    let (begin, _) = declaration_extent(text, tokens, start);
+    let declaration = declaration_text(text, tokens, start);
     let mut markdown = format!("```unrealscript\n{declaration}\n```\n*{kind}*");
     let comment = comment_above(text, comments, begin);
     if !comment.is_empty() {
@@ -332,11 +342,10 @@ pub fn describe_line(text: &str, comments: &[Range<usize>], start: usize, kind: 
 /// Where the declaration with a name at `start` begins (the start of its
 /// first line) and ends: the lines it's written on, from the first line of
 /// its modifiers to the `;` that ends it or the `{` that opens its body.
-pub fn declaration_extent(text: &str, start: usize) -> (usize, usize) {
-    use usagi_core::lexer::{TokenKind, lex};
+/// `tokens` are the text's, as [`lex`] gives them.
+pub fn declaration_extent(text: &str, tokens: &[Token], start: usize) -> (usize, usize) {
     let line_start = |at: usize| text[..at].rfind('\n').map_or(0, |i| i + 1);
     let line_end = |at: usize| text[at..].find('\n').map_or(text.len(), |i| at + i);
-    let tokens = lex(text);
     let significant = |kind: TokenKind| {
         !matches!(
             kind,
@@ -349,11 +358,10 @@ pub fn declaration_extent(text: &str, start: usize) -> (usize, usize) {
     // from: those whose last token doesn't end something.
     let mut begin = line_start(start);
     loop {
-        let before = tokens
+        let before = tokens[..tokens.partition_point(|t| t.span.end <= begin)]
             .iter()
             .rev()
-            .filter(|t| t.span.end <= begin && significant(t.kind))
-            .next();
+            .find(|t| significant(t.kind));
         match before {
             Some(token)
                 if token.kind != TokenKind::Directive
@@ -374,7 +382,8 @@ pub fn declaration_extent(text: &str, start: usize) -> (usize, usize) {
             .take(40)
             .map(|l| l.len() + 1)
             .sum::<usize>();
-    for token in tokens.iter().filter(|t| t.span.start >= begin) {
+    let from = tokens.partition_point(|t| t.span.start < begin);
+    for token in &tokens[from..] {
         if token.span.start >= limit {
             break;
         }
@@ -392,9 +401,10 @@ pub fn declaration_extent(text: &str, start: usize) -> (usize, usize) {
             }
             "{" if depth <= 0 => {
                 let rest = line_end(token.span.end);
-                let opens_body = tokens
+                let after = tokens.partition_point(|t| t.span.start < token.span.end);
+                let opens_body = tokens[after..]
                     .iter()
-                    .filter(|t| t.span.start >= token.span.end && t.span.start < rest)
+                    .take_while(|t| t.span.start < rest)
                     .all(|t| !significant(t.kind));
                 end = if opens_body { token.span.start } else { rest };
                 break;
@@ -411,16 +421,16 @@ pub fn declaration_extent(text: &str, start: usize) -> (usize, usize) {
 
 /// The declaration with a name at `start`, as written over its lines (see
 /// [`declaration_extent`]), without the indentation they share.
-pub fn declaration_text(text: &str, start: usize) -> String {
+pub fn declaration_text(text: &str, tokens: &[Token], start: usize) -> String {
     // One value, not the whole enum.
-    if let Some(value) = enum_value(text, start) {
+    if let Some(value) = enum_value(text, tokens, start) {
         return value;
     }
     // One parameter, not the whole list it's in.
-    if let Some(parameter) = parameter(text, start) {
+    if let Some(parameter) = parameter(text, tokens, start) {
         return parameter;
     }
-    let (begin, end) = declaration_extent(text, start);
+    let (begin, end) = declaration_extent(text, tokens, start);
     let indent = text[begin..]
         .find(|c: char| !c.is_whitespace() || c == '\n')
         .unwrap_or(0);
@@ -438,26 +448,25 @@ pub fn declaration_text(text: &str, start: usize) -> String {
 
 /// The value with a name at `start`, if it's in an enum's braces: its name,
 /// up to the `,` or `}` after it.
-fn enum_value(text: &str, start: usize) -> Option<String> {
-    use usagi_core::lexer::{TokenKind, lex};
-    let tokens = lex(text);
-    let significant: Vec<_> = tokens
-        .iter()
-        .filter(|t| {
-            !matches!(
-                t.kind,
-                TokenKind::Whitespace | TokenKind::LineComment | TokenKind::BlockComment
-            )
-        })
-        .collect();
-    let index = significant.iter().position(|t| t.span.start == start)?;
-    let word = |i: usize| &text[significant[i].span.clone()];
+fn enum_value(text: &str, tokens: &[Token], start: usize) -> Option<String> {
+    let significant = |t: &&Token| {
+        !matches!(
+            t.kind,
+            TokenKind::Whitespace | TokenKind::LineComment | TokenKind::BlockComment
+        )
+    };
+    let at = tokens.partition_point(|t| t.span.start < start);
+    let name = tokens
+        .get(at)
+        .filter(|t| t.span.start == start && significant(t))?;
+    let word = |t: &Token| &text[t.span.clone()];
     // The name follows the `{` or a `,`, and the braces are an enum's.
-    if !matches!(word(index.checked_sub(1)?), "{" | ",") {
+    let mut before = tokens[..at].iter().rev().filter(significant).peekable();
+    if !matches!(word(before.peek()?), "{" | ",") {
         return None;
     }
     let mut depth = 0;
-    let open = (0..index).rev().find(|&i| match word(i) {
+    before.find(|t| match word(t) {
         "}" => {
             depth += 1;
             false
@@ -469,24 +478,28 @@ fn enum_value(text: &str, start: usize) -> Option<String> {
         "{" => true,
         _ => false,
     })?;
-    let header = open.checked_sub(2)?;
-    if !word(header).eq_ignore_ascii_case("enum") {
+    // `enum Name {`.
+    if !word(before.nth(1)?).eq_ignore_ascii_case("enum") {
         return None;
     }
-    let end = (index..significant.len())
-        .find(|&i| matches!(word(i), "," | "}"))
-        .unwrap_or(significant.len());
-    let last = significant.get(end.checked_sub(1)?)?;
+    let mut last = name;
+    for token in tokens[at..].iter().filter(significant) {
+        if matches!(word(token), "," | "}") {
+            break;
+        }
+        last = token;
+    }
     Some(text[start..last.span.end].trim().to_string())
 }
 
 /// The parameter with a name at `start`, if it's in a parentheses (a
 /// function's arguments): the words from after the `(` or `,` before it to
 /// the `,` or `)` after it, on one line, with no comments.
-fn parameter(text: &str, start: usize) -> Option<String> {
-    use usagi_core::lexer::{TokenKind, lex};
-    let tokens = lex(text);
-    let at = tokens.iter().position(|t| t.span.start >= start)?;
+fn parameter(text: &str, tokens: &[Token], start: usize) -> Option<String> {
+    let at = tokens.partition_point(|t| t.span.start < start);
+    if at == tokens.len() {
+        return None;
+    }
     let mark = |i: usize| {
         (tokens[i].kind == TokenKind::Punctuation).then(|| &text[tokens[i].span.clone()])
     };
@@ -543,8 +556,8 @@ fn parameter(text: &str, start: usize) -> Option<String> {
 }
 
 /// [`declaration_text`] on one line, for a completion's detail.
-pub fn declaration_line(text: &str, start: usize) -> String {
-    let text = declaration_text(text, start);
+pub fn declaration_line(text: &str, tokens: &[Token], start: usize) -> String {
+    let text = declaration_text(text, tokens, start);
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -552,6 +565,7 @@ pub fn declaration_line(text: &str, start: usize) -> String {
 /// in `owner`, if it's another class's.
 pub fn describe(
     text: &str,
+    tokens: &[Token],
     comments: &[Range<usize>],
     start: usize,
     symbol: &SymbolKind,
@@ -561,7 +575,7 @@ pub fn describe(
         Some(owner) => format!("{} in {owner}", kind(symbol)),
         None => kind(symbol).to_string(),
     };
-    describe_line(text, comments, start, &what)
+    describe_line(text, tokens, comments, start, &what)
 }
 
 /// The text of the comments just above the line starting at `start`,
@@ -569,10 +583,9 @@ pub fn describe(
 pub fn comment_above(text: &str, comments: &[Range<usize>], start: usize) -> String {
     let mut end = start;
     let mut found: Vec<&str> = Vec::new();
-    for comment in comments.iter().rev() {
-        if comment.end > end {
-            continue;
-        }
+    // Those that end by `start`; they're in order.
+    let before = comments.partition_point(|c| c.end <= start);
+    for comment in comments[..before].iter().rev() {
         // Only whitespace between it and what's below it, and it starts its
         // own line: not the comment at the end of the line above.
         let line_start = text[..comment.start].rfind('\n').map_or(0, |i| i + 1);
@@ -701,7 +714,11 @@ function Hurt(int Amount)
         let comments = usagi_core::source::comment_ranges(text);
         let above = |name: &str| {
             let start = text.find(name).unwrap();
-            comment_above(text, &comments, declaration_extent(text, start).0)
+            comment_above(
+                text,
+                &comments,
+                declaration_extent(text, &lex(text), start).0,
+            )
         };
         assert_eq!(above("A;"), "Near.");
         assert_eq!(above("B;"), "");
@@ -733,38 +750,53 @@ enum E
 ";
         let at = |needle: &str| text.find(needle).unwrap();
         assert_eq!(
-            declaration_text(text, at("Hurt(")),
+            declaration_text(text, &lex(text), at("Hurt(")),
             "static final function int\n    Hurt(int Amount,\n         optional float Scale)"
         );
         assert_eq!(
-            declaration_line(text, at("Hurt(")),
+            declaration_line(text, &lex(text), at("Hurt(")),
             "static final function int Hurt(int Amount, optional float Scale)"
         );
-        assert_eq!(declaration_text(text, at("Left")), "local int Left;");
-        // An argument is shown alone, whichever line it's on.
-        assert_eq!(declaration_text(text, at("Amount")), "int Amount");
-        assert_eq!(declaration_text(text, at("Scale")), "optional float Scale");
         assert_eq!(
-            declaration_text(text, at("Calm")),
+            declaration_text(text, &lex(text), at("Left")),
+            "local int Left;"
+        );
+        // An argument is shown alone, whichever line it's on.
+        assert_eq!(
+            declaration_text(text, &lex(text), at("Amount")),
+            "int Amount"
+        );
+        assert_eq!(
+            declaration_text(text, &lex(text), at("Scale")),
+            "optional float Scale"
+        );
+        assert_eq!(
+            declaration_text(text, &lex(text), at("Calm")),
             "var() config\n    int Calm, // Quiet.\n    Pain;"
         );
         assert_eq!(
-            declaration_text(text, at("S {")),
+            declaration_text(text, &lex(text), at("S {")),
             "struct S { var int X; };"
         );
-        assert_eq!(declaration_text(text, at("B\n")), "B");
+        assert_eq!(declaration_text(text, &lex(text), at("B\n")), "B");
         let comments = usagi_core::source::comment_ranges(text);
-        let markdown = describe_line(text, &comments, at("Hurt("), "function");
+        let markdown = describe_line(text, &lex(text), &comments, at("Hurt("), "function");
         assert!(markdown.ends_with("---\n\nHurts."), "{markdown}");
         let text = "function F(out int A, // First.\n    /* x */ coerce string B,\n    int C);";
         let at = |needle: &str| text.find(needle).unwrap();
-        assert_eq!(declaration_text(text, at("A,")), "out int A");
-        assert_eq!(declaration_text(text, at("B,")), "coerce string B");
-        assert_eq!(declaration_text(text, at("C)")), "int C");
+        assert_eq!(declaration_text(text, &lex(text), at("A,")), "out int A");
+        assert_eq!(
+            declaration_text(text, &lex(text), at("B,")),
+            "coerce string B"
+        );
+        assert_eq!(declaration_text(text, &lex(text), at("C)")), "int C");
         let text = "var(Group) int Calm;";
-        assert_eq!(declaration_text(text, text.find("Calm").unwrap()), text);
+        assert_eq!(
+            declaration_text(text, &lex(text), text.find("Calm").unwrap()),
+            text
+        );
         let text = "var int Calm";
-        assert_eq!(declaration_text(text, 8), text);
+        assert_eq!(declaration_text(text, &lex(text), 8), text);
     }
 
     #[test]

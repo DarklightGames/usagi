@@ -567,6 +567,9 @@ impl Server {
                     return;
                 };
                 let uri = params.text_document.uri;
+                if let Some(path) = uri_to_path(&uri) {
+                    let _ = self.jobs.send(Job::Closed { path });
+                }
                 self.documents.remove(&uri);
                 self.due.remove(&uri);
                 self.reported.remove(&uri);

@@ -15,12 +15,14 @@
 //!
 //! Classes that have no source (only compiled packages) aren't found yet.
 
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use usagi_core::lexer::Token;
 use usagi_core::operators::Precedences;
 use usagi_core::project::{ClassId, Declaration, Origin, Parent, Project};
 use usagi_core::symbols::{MemberOf, MemberUse, Namespace, ReferenceKind, ScopeKind, SymbolTable};
@@ -394,6 +396,7 @@ impl Classes {
             tried: HashSet::new(),
             project: Project::build(Vec::new()),
             enum_values: None,
+            current_tokens: OnceCell::new(),
         };
         if let Some((table, ..)) = current.tree {
             let root = roots
@@ -422,13 +425,18 @@ pub(crate) struct Session<'a> {
     precedences: &'a Precedences,
     current: &'a Current<'a>,
     files: Vec<(Origin, SymbolTable)>,
-    sources: HashMap<PathBuf, Arc<Source>>,
+    /// The classes loaded, each with its tokens once its declarations are
+    /// shown. Tokens take several times the text's memory and lexing is
+    /// quick, so they're kept for one lookup, not with the parse.
+    sources: HashMap<PathBuf, (Arc<Source>, OnceCell<Vec<Token>>)>,
     /// The classes looked for in the index, in lowercase.
     tried: HashSet<String>,
     pub(crate) project: Project,
     /// The values of the enums of the classes the document declares things
     /// with, by name in lowercase, once they're needed.
     enum_values: Option<HashMap<String, Declaration>>,
+    /// The document's tree's text's tokens, once they're needed.
+    current_tokens: OnceCell<Vec<Token>>,
 }
 
 /// The class a type names, if it's a class or an object of one.
@@ -472,7 +480,7 @@ impl Session<'_> {
                     path: path.clone(),
                 };
                 self.files.push((origin, source.table.clone()));
-                self.sources.insert(path, source);
+                self.sources.insert(path, (source, OnceCell::new()));
                 loaded = true;
             }
         }
@@ -732,20 +740,25 @@ impl Session<'_> {
         None
     }
 
-    /// The text and comments of the file `path`: the document's tree's, or
-    /// a loaded class's.
-    pub(crate) fn text(&self, path: &Path) -> Option<(&str, &[Range<usize>])> {
+    /// The text, tokens and comments of the file `path`: the document's
+    /// tree's, or a loaded class's.
+    pub(crate) fn text(&self, path: &Path) -> Option<(&str, &[Token], &[Range<usize>])> {
         if *path == self.current.path {
             let (_, comments, text) = self.current.tree?;
-            return Some((text, comments));
+            let tokens = self
+                .current_tokens
+                .get_or_init(|| usagi_core::lexer::lex(text));
+            return Some((text, tokens, comments));
         }
-        let source = self.sources.get(path)?;
-        Some((&source.document.text, &source.comments))
+        let (source, tokens) = self.sources.get(path)?;
+        let text = &source.document.text;
+        let tokens = tokens.get_or_init(|| usagi_core::lexer::lex(text));
+        Some((text, tokens, &source.comments))
     }
 
     fn place(&self, path: &Path, span: Range<usize>) -> Place {
         match self.sources.get(path) {
-            Some(source) if *path != self.current.path => {
+            Some((source, _)) if *path != self.current.path => {
                 Place::File(path.to_path_buf(), source.clone(), span)
             }
             _ => Place::Current(span),
@@ -756,14 +769,23 @@ impl Session<'_> {
         let symbol = self.project.symbol(declaration);
         let owner = self.project.name(declaration.class);
         let path = &self.project.origin(declaration.class).path;
-        let (text, comments) = self.text(path)?;
+        let (text, tokens, comments) = self.text(path)?;
         let span = symbol.span.start..symbol.span.end.max(symbol.span.start);
         let signature = matches!(symbol.kind, SymbolKind::Function { .. }).then(|| {
-            crate::signature::label(&crate::navigation::declaration_line(text, span.start))
+            crate::signature::label(&crate::navigation::declaration_line(
+                text, tokens, span.start,
+            ))
         });
         Some(Found {
             signature,
-            markdown: describe(text, comments, span.start, &symbol.kind, Some(owner)),
+            markdown: describe(
+                text,
+                tokens,
+                comments,
+                span.start,
+                &symbol.kind,
+                Some(owner),
+            ),
             place: self.place(path, span),
         })
     }
@@ -773,11 +795,11 @@ impl Session<'_> {
         let class = self.class(name)?;
         let info = self.project.table(class).class()?;
         let path = self.project.origin(class).path.clone();
-        let (text, comments) = self.text(&path)?;
+        let (text, tokens, comments) = self.text(&path)?;
         let span = info.span.start..info.span.end.max(info.span.start);
         Some(Found {
             signature: None,
-            markdown: crate::navigation::describe_line(text, comments, span.start, "class"),
+            markdown: crate::navigation::describe_line(text, tokens, comments, span.start, "class"),
             place: self.place(&path, span),
         })
     }
