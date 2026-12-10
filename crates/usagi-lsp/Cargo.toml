@@ -14,10 +14,10 @@ repository.workspace = true
 name = "usagi_lsp"
 
 [dependencies]
-usagi-core = { path = "../usagi-core", version = "0.6.0" }
-usagi-config = { path = "../usagi-config", version = "0.6.0" }
-usagi-pkg = { path = "../usagi-pkg", version = "0.6.0" }
-usagi-runtime = { path = "../usagi-runtime", version = "0.6.0" }
+usagi-core = { path = "../usagi-core", version = "0.7.0" }
+usagi-config = { path = "../usagi-config", version = "0.7.0" }
+usagi-pkg = { path = "../usagi-pkg", version = "0.7.0" }
+usagi-runtime = { path = "../usagi-runtime", version = "0.7.0" }
 crossbeam-channel = "0.5.17"
 lsp-server = "0.10.0"
 lsp-types = "0.97.0"
