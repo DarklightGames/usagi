@@ -18,11 +18,18 @@
 
 mod audio;
 mod dxt;
+mod editor;
+mod factory;
 mod image;
 pub mod preview;
 mod texture;
 
 pub use audio::{Audio, AudioFormat, WavWriter};
+pub use editor::{
+    EditorOptions, EditorProperties, EditorTexture, editor_texture, editor_texture_data,
+    editor_texture_tags,
+};
+pub use factory::{BmpReader, PcxReader, texture_factory};
 pub use image::{DdsReader, DdsWriter, Image, Level, Pixels, PngWriter, TgaReader, TgaWriter};
 pub use preview::{Preview, preview};
 pub use texture::{
