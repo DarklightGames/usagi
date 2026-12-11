@@ -1307,6 +1307,10 @@ pub struct ProgramError {
     pub lint: Option<Lint>,
     /// A suggested fix, if the lint has one for this problem.
     pub fix: Option<crate::fix::Fix>,
+    /// Fixes to choose one of, when there's no one fix: an editor offers
+    /// each, for a person to pick (S025's, one for each object a reference
+    /// may mean). `usagi lint --fix` applies none of them.
+    pub choices: Vec<crate::fix::Fix>,
 }
 
 pub struct ProgramResult {
@@ -1383,6 +1387,7 @@ fn recovered_problems(root: &Node, program: &Program) -> Vec<ProgramError> {
                 severity: ProgramErrorSeverity::Warning,
                 lint: None,
                 fix: None,
+                choices: Vec::new(),
             });
         } else if let Some((value, true)) = overflowing_decimal(&pair) {
             problems.push(ProgramError {
@@ -1397,6 +1402,7 @@ fn recovered_problems(root: &Node, program: &Program) -> Vec<ProgramError> {
                 severity: ProgramErrorSeverity::Warning,
                 lint: None,
                 fix: None,
+                choices: Vec::new(),
             });
         }
     }
@@ -1413,6 +1419,7 @@ fn recovered_problems(root: &Node, program: &Program) -> Vec<ProgramError> {
                     severity: ProgramErrorSeverity::Warning,
                     lint: None,
                     fix: None,
+                    choices: Vec::new(),
                 });
             }
             if !d.closed {
@@ -1423,6 +1430,7 @@ fn recovered_problems(root: &Node, program: &Program) -> Vec<ProgramError> {
                     severity: ProgramErrorSeverity::Warning,
                     lint: None,
                     fix: None,
+                    choices: Vec::new(),
                 });
             }
         }
@@ -1541,6 +1549,7 @@ pub fn parse_bytes_with_precedences(
             severity: ProgramErrorSeverity::Warning,
             lint: None,
             fix: None,
+            choices: Vec::new(),
         })
         .collect();
     let strict = options.mode == ParseMode::Strict;
@@ -1597,6 +1606,7 @@ pub fn check_file_name(result: &mut ProgramResult, contents: &str, file_stem: &s
         severity: Lint::ClassNameMismatch.severity(),
         lint: Some(Lint::ClassNameMismatch),
         fix: None,
+        choices: Vec::new(),
     };
     if result.suppressions.suppress(&error, line) {
         // A selector that was unused may be used now.

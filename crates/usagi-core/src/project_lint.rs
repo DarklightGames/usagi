@@ -354,6 +354,7 @@ fn redundant_default_properties(
             severity: lint.severity(),
             lint: Some(lint),
             fix: deletion.map(|range| Fix::safe("Remove the line", vec![Edit::delete(range)])),
+            choices: Vec::new(),
         });
     }
 }
@@ -475,6 +476,7 @@ fn undeclared_names(context: &Context, class: ClassId, errors: &mut Vec<ProgramE
             severity: lint.severity(),
             lint: Some(lint),
             fix: None,
+            choices: Vec::new(),
         });
     }
 }
@@ -501,6 +503,7 @@ fn undeclared_default_properties(
                 severity: lint.severity(),
                 lint: Some(lint),
                 fix: None,
+                choices: Vec::new(),
             });
         }
     }
@@ -528,12 +531,29 @@ fn ambiguous_object_references(context: &Context, class: ClassId, errors: &mut V
         if found.len() < 2 {
             continue;
         }
+        // One choice for each object that its full path would find alone:
+        // not the one at the path as written, which the others still match.
+        let choices = found
+            .iter()
+            .filter(|path| !path.eq_ignore_ascii_case(&reference.path))
+            .filter(|path| objects(&reference.class, path).len() == 1)
+            .map(|path| Fix {
+                title: format!("Use `{}'{path}'`", reference.class),
+                edits: vec![Edit::replace(
+                    reference.span.start..reference.span.end,
+                    path.clone(),
+                )],
+                // It chooses which object the code refers to.
+                applicability: Applicability::Unsafe,
+            })
+            .collect();
         errors.push(ProgramError {
             message: ambiguity(&reference.class, &reference.path, &found),
             span: reference.span,
             severity: lint.severity(),
             lint: Some(lint),
             fix: None,
+            choices,
         });
     }
 }
@@ -600,6 +620,7 @@ fn non_exhaustive_switches(project: &Project, class: ClassId, errors: &mut Vec<P
             severity: lint.severity(),
             lint: Some(lint),
             fix: None,
+            choices: Vec::new(),
         });
     }
 }
@@ -737,6 +758,7 @@ fn could_be_static(project: &Project, class: ClassId, errors: &mut Vec<ProgramEr
             severity: lint.severity(),
             lint: Some(lint),
             fix: None,
+            choices: Vec::new(),
         });
     }
 }
@@ -829,6 +851,7 @@ fn actor_references_in_objects(project: &Project, class: ClassId, errors: &mut V
             severity: lint.severity(),
             lint: Some(lint),
             fix: None,
+            choices: Vec::new(),
         });
     }
 }
@@ -983,6 +1006,7 @@ fn call_arguments(context: &Context, class: ClassId, errors: &mut Vec<ProgramErr
                 severity: lint.severity(),
                 lint: Some(lint),
                 fix: None,
+                choices: Vec::new(),
             });
         }
         if call.arguments.len() > parameters.len() {
@@ -1001,6 +1025,7 @@ fn call_arguments(context: &Context, class: ClassId, errors: &mut Vec<ProgramErr
                 severity: lint.severity(),
                 lint: Some(lint),
                 fix: None,
+                choices: Vec::new(),
             });
         }
     }
@@ -1050,6 +1075,7 @@ fn type_mismatches(context: &Context, class: ClassId, errors: &mut Vec<ProgramEr
             severity: lint.severity(),
             lint: Some(lint),
             fix: None,
+            choices: Vec::new(),
         });
     };
     for typed in table.typed_values() {
@@ -1353,6 +1379,7 @@ fn default_out_arguments(project: &Project, class: ClassId, errors: &mut Vec<Pro
             severity: lint.severity(),
             lint: Some(lint),
             fix: None,
+            choices: Vec::new(),
         });
     }
 }
@@ -1388,6 +1415,7 @@ fn unassigned_object_locals(project: &Project, class: ClassId, errors: &mut Vec<
             severity: lint.severity(),
             lint: Some(lint),
             fix: None,
+            choices: Vec::new(),
         });
     }
 }
@@ -1460,6 +1488,7 @@ fn unused_out_arguments(project: &Project, class: ClassId, errors: &mut Vec<Prog
                 severity: lint.severity(),
                 lint: Some(lint),
                 fix: None,
+                choices: Vec::new(),
             });
         }
     }
@@ -1890,6 +1919,7 @@ fn unused_functions(
             severity: lint.severity(),
             lint: Some(lint),
             fix,
+            choices: Vec::new(),
         });
     }
 }
@@ -2085,6 +2115,7 @@ fn unused_variables(context: &Context, class: ClassId, errors: &mut Vec<ProgramE
             severity: lint.severity(),
             lint: Some(lint),
             fix: None,
+            choices: Vec::new(),
         });
     }
 }

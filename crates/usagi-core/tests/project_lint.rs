@@ -3014,3 +3014,53 @@ fn object_references_that_several_objects_match() {
     );
     assert!(!Lint::AmbiguousObjectReference.is_opt_in());
 }
+
+#[test]
+fn an_ambiguous_reference_offers_each_object_its_full_path_finds_alone() {
+    let pawn = "class Pawn extends Object;\n\
+        defaultproperties\n\
+        {\n\
+        \x20   S=Sound'Snd.Bang'\n\
+        }\n";
+    let p = project(&[pawn]);
+    let class = p.classes().next().unwrap();
+    let library = usagi_runtime::NoLibrary;
+    // `Snd.Bang` itself, which the others still match; `Snd.A.Bang`, found
+    // alone; and `Snd.B.Bang`, which `Snd.B.C.Bang` matches too.
+    let objects = |_class: &str, path: &str| -> Vec<String> {
+        let all = |paths: &[&str]| paths.iter().map(|p| p.to_string()).collect();
+        match path {
+            "Snd.Bang" => all(&["Snd.Bang", "Snd.A.Bang", "Snd.B.Bang", "Snd.B.C.Bang"]),
+            "Snd.A.Bang" | "Snd.B.C.Bang" => all(&[path]),
+            "Snd.B.Bang" => all(&["Snd.B.Bang", "Snd.B.C.Bang"]),
+            _ => Vec::new(),
+        }
+    };
+    let context = project_lint::Context::new(&p, &library).with_objects(&objects);
+    let error = project_lint::lint_in(&context, class, pawn).remove(0);
+    assert_eq!(error.lint, Some(Lint::AmbiguousObjectReference));
+    assert!(error.fix.is_none());
+    let choices: Vec<_> = (error.choices.iter())
+        .map(|fix| {
+            assert_eq!(fix.applicability, Applicability::Unsafe);
+            let (fixed, _) = usagi_core::fix::apply(pawn, [fix]);
+            (
+                fix.title.as_str(),
+                fixed.lines().nth(3).unwrap().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        choices,
+        [
+            (
+                "Use `Sound'Snd.A.Bang'`",
+                "    S=Sound'Snd.A.Bang'".to_string()
+            ),
+            (
+                "Use `Sound'Snd.B.C.Bang'`",
+                "    S=Sound'Snd.B.C.Bang'".to_string()
+            ),
+        ]
+    );
+}

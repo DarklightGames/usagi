@@ -198,6 +198,7 @@ impl<'a> Visitor<'a> {
             severity: lint.severity(),
             lint: Some(lint),
             fix,
+            choices: Vec::new(),
         })
     }
 
