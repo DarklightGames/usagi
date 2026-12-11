@@ -66,7 +66,8 @@ pub fn hover(library: &mut Library, dir: &Path, class: &str, path: &str) -> Opti
 }
 
 /// A texture's format and size, and its picture, no taller than
-/// [`PICTURE_HEIGHT`], if the Markdown it makes isn't too long to render.
+/// [`PICTURE_HEIGHT`], and smaller still if the Markdown would be too long
+/// to render.
 fn picture(image: &Image, path: &str) -> String {
     let level = &image.levels[0];
     let mipmaps = image.levels.len();
@@ -78,10 +79,6 @@ fn picture(image: &Image, path: &str) -> String {
         mipmaps,
         if mipmaps == 1 { "" } else { "s" }
     );
-    let mut png = Vec::new();
-    PngWriter
-        .write(&image.thumbnail(PICTURE_HEIGHT), &mut png)
-        .expect("PNG holds any image");
     // The alt text is the object's name, without what Markdown would take
     // as the end of it.
     let alt = path
@@ -89,12 +86,31 @@ fn picture(image: &Image, path: &str) -> String {
         .next()
         .unwrap_or(path)
         .replace([']', '['], "");
-    let picture = format!("![{alt}](data:image/png;base64,{})", base64(&png));
-    // What comes before it is a line or two.
-    if picture.len() + about.len() + path.len() + 64 > MARKDOWN_LIMIT {
-        return format!("{about}\n\n*Its picture is too large to show.*");
-    }
+    // What comes before the picture is a line or two.
+    let room = MARKDOWN_LIMIT.saturating_sub(about.len() + path.len() + alt.len() + 64);
+    let picture = format!(
+        "![{alt}](data:image/png;base64,{})",
+        base64_png(image, PICTURE_HEIGHT, room)
+    );
     format!("{about}\n\n{picture}")
+}
+
+/// `image`'s picture as a PNG in base 64, no taller than `height`, and
+/// halved in height again for as long as it's longer than `room`: always a
+/// picture, if only a pixel tall.
+fn base64_png(image: &Image, height: usize, room: usize) -> String {
+    let mut height = height.max(1);
+    loop {
+        let mut png = Vec::new();
+        PngWriter
+            .write(&image.thumbnail(height), &mut png)
+            .expect("PNG holds any image");
+        let text = base64(&png);
+        if text.len() <= room || height == 1 {
+            return text;
+        }
+        height /= 2;
+    }
 }
 
 /// `bytes` in base 64, as a `data:` URI takes them (RFC 4648, padded).
@@ -120,6 +136,55 @@ fn base64(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An `RGBA8` image of noise, `width`×`height`, with no mipmaps.
+    fn noise(width: usize, height: usize) -> Image {
+        let mut seed = 1u32;
+        let data = (0..width * height * 4)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                (seed >> 16) as u8
+            })
+            .collect();
+        Image {
+            format: usagi_pkg::TextureFormat::Rgba8,
+            levels: vec![usagi_io::Level {
+                width,
+                height,
+                data,
+            }],
+            palette: Vec::new(),
+        }
+    }
+
+    /// The size of a PNG in base 64, from its header.
+    fn size(text: &str) -> (u32, u32) {
+        let digit = |c: u8| {
+            let digits = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            digits.iter().position(|&d| d == c).unwrap() as u32
+        };
+        // The width and height are bytes 16 to 23: digits 0 to 31 hold 0 to 23.
+        let bits: Vec<u8> = (text.as_bytes()[..32].chunks(4))
+            .flat_map(|c| {
+                let n = c.iter().fold(0, |n, &d| n << 6 | digit(d));
+                [(n >> 16) as u8, (n >> 8) as u8, n as u8]
+            })
+            .collect();
+        let int = |at: usize| u32::from_be_bytes(bits[at..at + 4].try_into().unwrap());
+        (int(16), int(20))
+    }
+
+    #[test]
+    fn a_picture_too_long_to_render_is_made_smaller_until_it_isnt() {
+        let image = noise(64, 64);
+        // Noise doesn't compress: 64×64 takes about 22,000 digits.
+        assert_eq!(size(&base64_png(&image, 128, 100_000)), (64, 64));
+        let smaller = base64_png(&image, 128, 10_000);
+        assert!(smaller.len() <= 10_000);
+        assert_eq!(size(&smaller), (32, 32));
+        // At a pixel tall, it's shown however long it is.
+        assert_eq!(size(&base64_png(&image, 128, 0)), (1, 1));
+    }
 
     #[test]
     fn base64_is_padded() {

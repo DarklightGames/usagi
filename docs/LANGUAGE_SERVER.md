@@ -350,7 +350,8 @@ the packages, reporting a reference that no object matches, or several do.
      characters (`preprocessMarkdownString`,
      `src/vs/base/browser/markdownRenderer.ts`), which would leave the
      picture's link as text, so a picture that would take more (a very wide
-     texture) isn't sent, and the hover says so. One that can't be drawn
+     or noisy texture) is halved in height again until it doesn't, down to
+     a pixel tall: there's always a picture. One that can't be drawn
      says why. On Darkest Hour, a 1024×1024 DXT1 texture's hover takes
      about 0.1 s (release build), and its Markdown is about 20 KB.
    - **Not yet:** objects a mod's source is about to add (see
