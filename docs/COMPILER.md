@@ -139,12 +139,33 @@ compiled. `src/exec.rs` reads them as UCC does:
   quote, with `\\` and `\"` escaped, any other to a space, tab or comma.
   `NEW` takes the object's name from the file's when it has no `NAME=`.
 
-A command that `SafeExec` runs nothing for (`STATICMESH SETPROJECTION`, or
-`OBJ LOAD` with no `FILE=`) is ignored with a warning, as UCC ignores it.
-`OBJ LOAD FILE=` is ignored with a warning too, as packages are found
-without it, but the package it loads is noted: a bare name in code finds
-objects in it. Any other command is an error naming it (`TEXTURE IMPORT`,
-`NEW SOUND`): the package would be missing what it makes.
+A class's commands run in order, after its superclass's declarations and
+before its own (`Builder::run_execs`, `src/build/execs.rs`), as UCC's
+first pass meets them, so the code and defaults of the package can name what
+they make. A file is found from the package's folder (`<game>/<Package>`,
+UCC's current folder as it compiles the class, `UnScrCom.cpp:6638`), each
+part of its path in any case, as Windows finds it.
+
+- `NEW SOUND` (and `AUDIO IMPORT`) makes a `Sound`, as `USoundFactory`
+  does (`Editor/Src/UnEdFact.cpp:1754`): its data is the `.wav` or `.mp3`
+  file's bytes and its file type the file's extension, spelled as the first
+  package loaded that has the name spells it (UCC wrote `WAV` for Darkest
+  Hour's `.wav`). From licensee version 2, its `Likelihood` is 1, as in
+  Darkest Hour's packages (Red Orchestra's `USound` isn't in the engine's
+  source). Its flags are the command's (`RF_Public|RF_Standalone` unless it
+  says `PUBLIC` or `PRIVATE`) and `RF_LoadForClient|RF_LoadForServer|
+  RF_LoadForEdit`. `GROUP=` makes the group in the package. Built this way,
+  `DH_AdminMenuMutator.Klaxon` is the same as UCC's.
+- A command that `SafeExec` runs nothing for (`STATICMESH SETPROJECTION`,
+  `MESHMAP NEW`, or `OBJ LOAD` with no `FILE=`) is ignored with a warning,
+  as UCC ignores it.
+- `OBJ LOAD FILE=` is ignored with a warning too, as packages are found
+  without it, but the package it loads is noted: a bare name in code finds
+  objects in it.
+- Any other command is an error naming it (`TEXTURE IMPORT`,
+  `NEW TrueTypeFontFactory`): the package would be missing what it makes.
+  So is an object made in another package (`PACKAGE=Other`), which UCC
+  makes but doesn't save, a file that isn't there, and a name used twice.
 
 ### Trying the compiler: `usagi-compile`
 
@@ -229,8 +250,8 @@ again, rather than compiling it, when nothing it was made from has changed.
 A compiled package is kept under a key, a digest of everything it was made
 from that's known before compiling it: the compiler's file (its size and
 time), the package's name and where it's written, the game's paths, the
-`.ini` files, the packages that are visible and loaded, and its sources,
-with their names. Along with it, its entry says what else it was made from:
+`.ini` files, the packages that are visible and loaded, its sources,
+with their names, and the files its `#exec` lines import. Along with it, its entry says what else it was made from:
 each package it asked `Packages` for, in order (`Packages::record_requests`,
 `Request`), and what each one was then:
 - a package of the build (one in the session, or an `EditPackages` package
@@ -307,8 +328,8 @@ UCC is a bug until shown otherwise.
 - It sits behind a flag of `usagi build`, next to the UCC path, until it
   matches UCC.
 - The language is what `usagi-core` parses: a straight port, with none of
-  the extensions below for now. `#exec` imports and debug info
-  (`EX_DebugInfo`) can wait.
+  the extensions below for now. Most `#exec` imports (all but sounds) and
+  debug info (`EX_DebugInfo`) can wait.
 - Comparison packages built by UCC stay local to the machine.
 
 ## Extending the language
@@ -647,8 +668,8 @@ What whole-package parity needs, from reading `UObject::SavePackage`
   `Rotator` and `Color` are written whole, each member and element, since
   `UStructProperty::SerializeItem` gives them no defaults to leave any out.
   Not yet built: subobjects of compiled superclasses named by a bare name,
-  and objects the package makes with `#exec` (a class whose defaults name
-  one is left out, as a lenient build says).
+  and objects the package makes with an `#exec` command that isn't
+  supported yet (see [`#exec` commands](#7-exec-commands)).
 - `ignores` stubs take the net flags of the function they ignore (as the
   second pass visits them, so the order of the class's children matters), and
   a function of this package only passes its own flags on once the second
@@ -673,5 +694,6 @@ What whole-package parity needs, from reading `UObject::SavePackage`
 
 Not yet: the tables' order without dumps of UCC's global tables (deriving
 the native classes and names, and the order packages were loaded in),
-`#exec` imports, `EX_DebugInfo` and line numbers (`usagi build --debug`),
-making `--compiler=usagi` the default, and the extended syntax.
+`#exec` imports other than sounds, `EX_DebugInfo` and line numbers
+(`usagi build --debug`), making `--compiler=usagi` the default, and the
+extended syntax.

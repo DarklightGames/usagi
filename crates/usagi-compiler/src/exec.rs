@@ -10,6 +10,8 @@
 //! same rules as the engine's `ParseCommand` and `Parse`
 //! (`Core/Src/UnMisc.cpp`).
 
+use std::path::{Path, PathBuf};
+
 /// `RF_Public` and `RF_Standalone` (`Core/Inc/UnObjBas.h`): the flags of an
 /// object `NEW` makes, unless it says otherwise.
 const RF_PUBLIC: u32 = 0x0000_0004;
@@ -320,6 +322,37 @@ fn parse_token(s: &mut &str, max: usize) -> String {
     token.chars().take(max - 1).collect()
 }
 
+/// `appFExt`: a file's extension, after its last dot, past any drive and
+/// `/` folders (not `\` ones: a dot in one makes the rest the extension).
+pub fn file_extension(file: &str) -> &str {
+    let file = file.split_once(':').map_or(file, |(_, rest)| rest);
+    let file = file.rsplit('/').next().unwrap_or(file);
+    file.rsplit('.').next().unwrap_or(file)
+}
+
+/// The file `file` names (`..\Pkg\Sounds\A.wav`, split on `\` and `/`),
+/// from `folder`, as Windows finds it: each part in any case. `None` if
+/// there's no such file.
+pub fn resolve(folder: &Path, file: &str) -> Option<PathBuf> {
+    let mut at = folder.to_path_buf();
+    for part in file.split(['\\', '/']) {
+        match part {
+            "" | "." => {}
+            ".." => at.push(".."),
+            _ if at.join(part).exists() => at.push(part),
+            _ => {
+                let lower = part.to_lowercase();
+                let entry = std::fs::read_dir(&at)
+                    .ok()?
+                    .flatten()
+                    .find(|e| e.file_name().to_string_lossy().to_lowercase() == lower)?;
+                at.push(entry.file_name());
+            }
+        }
+    }
+    at.is_file().then_some(at)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -587,5 +620,39 @@ mod tests {
         let mut s = "new.x";
         assert!(parse_command(&mut s, "NEW"));
         assert_eq!(s, ".x");
+    }
+
+    #[test]
+    fn extensions() {
+        assert_eq!(file_extension(r"..\DH\Sounds\Klaxon.wav"), "wav");
+        assert_eq!(file_extension("C:a.WAV"), "WAV");
+        assert_eq!(file_extension("dir.x/file"), "file");
+        assert_eq!(file_extension(r"..\Sounds\noext"), r"\Sounds\noext");
+    }
+
+    #[test]
+    fn files_are_found_in_any_case() {
+        let dir = tempfile::tempdir().unwrap();
+        let package = dir.path().join("Pkg");
+        std::fs::create_dir_all(package.join("Sounds").join("Cow")).unwrap();
+        std::fs::write(package.join("Sounds").join("Cow").join("WALK.wav"), "x").unwrap();
+        let found = package.join("Sounds").join("Cow").join("WALK.wav");
+        for file in [
+            r"Sounds\Cow\WALK.wav",
+            r"sounds\cow\walk.WAV",
+            "./Sounds//Cow/walk.wav",
+            r"..\Pkg\Sounds\Cow\walk.wav",
+        ] {
+            let got = resolve(&package, file).unwrap();
+            assert_eq!(
+                got.canonicalize().unwrap(),
+                found.canonicalize().unwrap(),
+                "{file}"
+            );
+        }
+        assert_eq!(resolve(&package, r"Sounds\Cow\Run.wav"), None);
+        assert_eq!(resolve(&package, r"Nowhere\walk.wav"), None);
+        // A folder isn't a file.
+        assert_eq!(resolve(&package, "Sounds"), None);
     }
 }

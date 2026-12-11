@@ -30,6 +30,8 @@ use crate::defaults::DefaultSlot;
 use crate::env::{Env, Field};
 use crate::{Result, bail};
 
+mod execs;
+
 /// `RF_Public | RF_LoadForClient | RF_LoadForServer | RF_LoadForEdit`
 /// (`Core/Inc/UnObjBas.h`): the flags of most things a class declares.
 const CPF_NET: u32 = 0x0000_0020;
@@ -400,6 +402,9 @@ pub struct Builder<'a> {
     /// Packages `#exec OBJ LOAD` loaded: a bare name in code finds objects
     /// in them too, as in `visible` (see `with_obj_loaded`).
     obj_loaded: Vec<String>,
+    /// The package's folder, which the files `#exec` lines import are found
+    /// in (see `with_folder`).
+    folder: Option<std::path::PathBuf>,
     classes: std::collections::HashSet<String>,
     /// The classes' second passes, in the order they were declared.
     work: Vec<ClassWork<'a>>,
@@ -482,6 +487,7 @@ impl<'a> Builder<'a> {
             replicated: Default::default(),
             visible,
             obj_loaded: Vec::new(),
+            folder: None,
             classes: std::collections::HashSet::new(),
             work: Vec::new(),
             sources: HashMap::new(),
@@ -506,6 +512,15 @@ impl<'a> Builder<'a> {
     /// they were loaded after the packages the package can see.
     pub fn with_obj_loaded(mut self, packages: Vec<String>) -> Self {
         self.obj_loaded = packages;
+        self
+    }
+
+    /// The package's folder (`<game>/<Package>`, which `Classes` is in): a
+    /// file an `#exec` line imports is found from it, as UCC compiles a
+    /// class in `..\<Package>` (`UnScrCom.cpp:6638`). Without it, a line
+    /// that imports a file is an error.
+    pub fn with_folder(mut self, folder: std::path::PathBuf) -> Self {
+        self.folder = Some(folder);
         self
     }
 
@@ -2074,6 +2089,9 @@ impl<'a> Builder<'a> {
                 self.declarations(parent_source, parent_object, &parent_record)?;
             }
         }
+        // Its `#exec` lines run as UCC's first pass meets them, before what
+        // it declares can name what they make.
+        self.run_execs(source)?;
         let class_path = self.editor_path(object);
         let class_name = class_path.rsplit('.').next().unwrap_or("").to_string();
         // The class's fields, first first: a new field goes to the front,

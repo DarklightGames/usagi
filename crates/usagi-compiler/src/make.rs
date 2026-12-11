@@ -322,6 +322,7 @@ impl<'a> Make<'a> {
             .with_global_order(self.global_order.clone())
             .with_global_tables(self.global_names.clone(), self.global_objects.clone())
             .with_obj_loaded(obj_loaded)
+            .with_folder(package_folder(classes))
             .with_config(
                 Some(self.system_ini.clone()),
                 self.user_ini.cloned(),
@@ -513,6 +514,15 @@ impl<'a> Make<'a> {
             hasher.str(&file.strip_prefix(classes).unwrap_or(file).to_string_lossy());
             hasher.str(&source.text);
         }
+        // What the `#exec` lines import.
+        let folder = package_folder(classes);
+        for file in imported_files(sources, name) {
+            hasher.str(&file);
+            match crate::exec::resolve(&folder, &file).and_then(|p| std::fs::read(p).ok()) {
+                Some(bytes) => hasher.bytes(&bytes),
+                None => hasher.str("no file"),
+            }
+        }
         hasher.finish()
     }
 
@@ -649,6 +659,28 @@ fn parse_folder(classes: &Path) -> Parsed {
         .collect()
 }
 
+/// The folder of the package whose `Classes` folder is `classes`.
+fn package_folder(classes: &Path) -> PathBuf {
+    classes.parent().unwrap_or(classes).to_path_buf()
+}
+
+/// The files the `#exec` lines of package `package`'s sources import, as
+/// they name them, in order.
+fn imported_files(sources: &[Source], package: &str) -> Vec<String> {
+    use crate::exec::Command;
+    let mut files = Vec::new();
+    for source in sources {
+        for line in crate::exec::exec_lines(&source.text) {
+            if let Command::New { file, .. } = crate::exec::command(&line.command, package)
+                && !file.is_empty()
+            {
+                files.push(file);
+            }
+        }
+    }
+    files
+}
+
 /// The package an `OBJ LOAD` loads: its `PACKAGE=`, or else the name of
 /// its file (`FILE=..\Textures\Foo.utx` loads `Foo`).
 fn loaded_package(file: &str, package: Option<&str>) -> Option<String> {
@@ -708,6 +740,8 @@ fn check_execs(
             Command::Nothing(why) => {
                 warn(format!("{at}: warning: ignoring `{text}`: {why}"));
             }
+            // Made when the class is built.
+            Command::New { class, .. } if class.eq_ignore_ascii_case("Sound") => {}
             Command::New { class, .. } => {
                 return Err(format!(
                     "{at}: error: `{text}` isn't supported yet (`NEW {class}`)"
@@ -862,8 +896,8 @@ mod tests {
                 "A.uc:1: error: `#exec TEXTURE IMPORT FILE=A.pcx` isn't supported yet (`TEXTURE IMPORT`)",
             ),
             (
-                "#exec AUDIO IMPORT FILE=A.wav\n",
-                "A.uc:1: error: `#exec AUDIO IMPORT FILE=A.wav` isn't supported yet (`NEW SOUND`)",
+                "#exec NEW StaticMesh FILE=A.ase\n",
+                "A.uc:1: error: `#exec NEW StaticMesh FILE=A.ase` isn't supported yet (`NEW StaticMesh`)",
             ),
         ] {
             let got = check_execs(Path::new("A.uc"), line, "P", &mut |_| {}, &mut |_| {
@@ -871,5 +905,31 @@ mod tests {
             });
             assert_eq!(got.unwrap_err(), error);
         }
+    }
+
+    #[test]
+    fn sounds_are_imported_and_their_files_listed() {
+        let text = "class A extends Object;\n#exec AUDIO IMPORT FILE=Sounds\\A.wav\n\
+            #exec OBJ LOAD FILE=B.uax\n#exec NEW SOUND NAME=Empty\n";
+        let mut warnings = Vec::new();
+        check_execs(
+            Path::new("A.uc"),
+            text,
+            "P",
+            &mut |w| warnings.push(w),
+            &mut |_| {},
+        )
+        .unwrap();
+        // Only the `OBJ LOAD` is ignored.
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        let source = Source {
+            text: text.to_string(),
+            program: usagi_core::parse_program(text).unwrap().program,
+        };
+        assert_eq!(imported_files(&[source], "P"), [r"Sounds\A.wav"]);
+        assert_eq!(
+            package_folder(&Path::new("Game").join("P").join("Classes")),
+            Path::new("Game").join("P")
+        );
     }
 }
