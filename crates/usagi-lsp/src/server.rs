@@ -754,19 +754,24 @@ impl Server {
         let mut actions = Vec::new();
         if wants(&CodeActionKind::QUICKFIX) {
             for problem in &reported.problems {
-                let Some(fix) = &problem.fix else { continue };
                 let diagnostic = diagnostic(document, problem);
                 if !overlaps(diagnostic.range, params.range) {
                     continue;
                 }
-                actions.push(CodeActionOrCommand::CodeAction(CodeAction {
-                    title: fix.title.clone(),
-                    kind: Some(CodeActionKind::QUICKFIX),
-                    diagnostics: Some(vec![diagnostic]),
-                    edit: Some(edit(text_edits(document, fix))),
-                    is_preferred: Some(fix.applicability == Applicability::Safe),
-                    ..CodeAction::default()
-                }));
+                // The fix, and each of the fixes to choose from, which none
+                // is preferred over.
+                let choices = problem.choices.iter().map(|fix| (fix, false));
+                let fix = problem.fix.iter().map(|fix| (fix, true));
+                for (fix, may_prefer) in fix.chain(choices) {
+                    actions.push(CodeActionOrCommand::CodeAction(CodeAction {
+                        title: fix.title.clone(),
+                        kind: Some(CodeActionKind::QUICKFIX),
+                        diagnostics: Some(vec![diagnostic.clone()]),
+                        edit: Some(edit(text_edits(document, fix))),
+                        is_preferred: Some(may_prefer && fix.applicability == Applicability::Safe),
+                        ..CodeAction::default()
+                    }));
+                }
             }
         }
         let fix_all = CodeActionKind::from(FIX_ALL);

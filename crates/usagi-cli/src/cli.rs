@@ -282,6 +282,19 @@ pub struct PkgDiffArgs {
     #[arg(long)]
     pub all: bool,
 
+    /// Also compare where classes' and their functions' and states' source
+    /// is: their lines and positions in the text, debug information's and
+    /// `assert`s' lines, and the checksums of the source of the classes a
+    /// class depends on. They change whenever the source above them does.
+    #[arg(long)]
+    pub positions: bool,
+
+    /// Compare names, object paths and labels in the case they're spelled
+    /// in. By default they match in any case, as the engine matches them;
+    /// strings keep their case either way.
+    #[arg(long)]
+    pub match_case: bool,
+
     /// Exit with code 1 if the packages differ.
     #[arg(long)]
     pub exit_code: bool,
@@ -433,6 +446,18 @@ pub struct PkgObjArgs {
     /// and its value's bytes. Text format only.
     #[arg(long)]
     pub raw: bool,
+
+    /// Show the bytecode of classes, states and functions, disassembled,
+    /// instead of properties: a class's own, then its states' and
+    /// functions'. Text or JSON format.
+    #[arg(long)]
+    pub code: bool,
+
+    /// With `--code`, also show where the source is: each object's line and
+    /// position in its class's text, debug information's lines and
+    /// positions, and `assert`s' lines.
+    #[arg(long, requires = "code")]
+    pub positions: bool,
 
     /// How to print the properties.
     #[arg(long, value_enum, default_value_t = PkgObjFormat::Text)]
@@ -672,6 +697,16 @@ pub struct BuildArgs {
     /// if a file doesn't parse.
     #[arg(long)]
     pub check: bool,
+
+    /// Strict rules (overrides `strict`): with `--check`, fail files that
+    /// permissive parsing would recover; with usagi's compiler, fail on an
+    /// object reference that several objects match (S025).
+    #[arg(long, overrides_with = "no_strict")]
+    pub strict: bool,
+
+    /// Don't apply strict rules (overrides `strict`).
+    #[arg(long)]
+    pub no_strict: bool,
 
     /// Print all of UCC's output.
     #[arg(long, short)]

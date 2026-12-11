@@ -2178,3 +2178,102 @@ fn functions_assigned_in_defaultproperties_are_referred_to() {
         .collect();
     assert_eq!(names, ["onclicked", "OnPressed", "ROLE_None"]);
 }
+
+#[test]
+fn misread_exponent() {
+    // Each number, what's reported, and what the fix writes.
+    for (body, written, message, fixed) in [
+        (
+            "Z = 1.401298E-45f;",
+            "1.401298E-45f",
+            "UCC reads `1.401298E-45f` as `1.401298 - 45`, not 1.401298e-45",
+            Some("0.000000000000000000000000000000000000000000001401298"),
+        ),
+        (
+            "Z = -3.40282347E+38f;",
+            "-3.40282347E+38f",
+            "UCC reads `-3.40282347E+38f` as `-3.40282347 + 38`, not -3.40282347e38",
+            Some("-3.40282347E38f"),
+        ),
+        (
+            "Z = A * 1.5e+3;",
+            "1.5e+3",
+            "UCC reads `1.5e+3` as `1.5 + 3`, not 1.5e3",
+            Some("1.5e3"),
+        ),
+        (
+            "Z = 1E5;",
+            "1E5",
+            "UCC reads `1E5` as the int 1, not 1e5",
+            Some("1.0E5"),
+        ),
+        (
+            "Z = 1E-5;",
+            "1E-5",
+            "UCC reads `1E-5` as `1 - 5`, not 1e-5",
+            Some("0.00001"),
+        ),
+        (
+            "Z = 1E+5f;",
+            "1E+5f",
+            "UCC reads `1E+5f` as `1 + 5`, not 1e5",
+            Some("1.0E5f"),
+        ),
+        (
+            "Z = 1E5f;",
+            "1E5f",
+            "UCC reads `1E5f` as the int 1, not 1e5",
+            Some("1.0E5f"),
+        ),
+        (
+            "Z = 100.0E-2;",
+            "100.0E-2",
+            "UCC reads `100.0E-2` as `100.0 - 2`, not 1e0",
+            Some("1.0"),
+        ),
+        // Too long for UCC to read in full, or not a number at all.
+        (
+            "Z = 1.0E-70;",
+            "1.0E-70",
+            "UCC reads `1.0E-70` as `1.0 - 70`, not 1e-70",
+            None,
+        ),
+        (
+            "Z = 1E+999;",
+            "1E+999",
+            "UCC reads `1E+999` as `1 + 999`, not inf",
+            None,
+        ),
+    ] {
+        let source = function("", body);
+        let result = parse_program(&source).unwrap();
+        let problem = (result.errors.iter())
+            .find(|e| e.lint == Some(Lint::MisreadExponent))
+            .unwrap_or_else(|| panic!("S026 isn't reported in {body}"));
+        assert_eq!(&source[problem.span.start..problem.span.end], written);
+        assert_eq!(problem.message, message);
+        let fix = problem.fix.as_ref();
+        assert_eq!(
+            fix.map(|f| f.edits[0].replacement.as_str()),
+            fixed,
+            "{body}"
+        );
+        assert!(fix.is_none_or(|f| f.applicability == Applicability::Unsafe));
+    }
+    for body in [
+        "Z = 1.5e3;",
+        "Z = 2.5f + 38f;",
+        "Z = MaxE+1;",
+        "Z = 1.5E;",
+        "Z = 1E;",
+        "Z = 1.5E + 3;",
+        // Hex: `E` is a digit.
+        "Z = 0xE0;",
+        "Z = 0x1E+5;",
+        // Not a number however it's read.
+        "Z = 1.5E+3.5;",
+        "Z = 1E5A;",
+    ] {
+        assert_no_lint("S026", body);
+    }
+}

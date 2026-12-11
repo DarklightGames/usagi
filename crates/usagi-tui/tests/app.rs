@@ -470,6 +470,86 @@ fn game(root: &Path) {
     again.serialize(&mut saver).unwrap();
     b.set_data(static_mesh, [tags, saver.into_bytes()].concat());
     b.write(&system, "Engine.u");
+    script_package(&system);
+}
+
+/// `Script.u`: class `S`, with the operator `<` (native 150), a function
+/// `Tick` with a local `L` and code, and a state `Idle` with a label.
+fn script_package(system: &Path) {
+    use usagi_pkg::script::{Call, Expr, Label};
+    use usagi_pkg::{Function, State};
+    let mut b = Builder::new();
+    let class = b.export(0, 0, "S");
+    let less = b.function(class, "Less_IntInt", "<", 0, 0, 0x1400, 150, 24);
+    let tick = b.function_with_code(class, "Tick", vec![]);
+    let l = b.property(tick, "L", PropertyKind::Int, 1, 0, 0);
+    let mut structure = b.structure("Tick", 0, l);
+    structure.field.next = ob(less);
+    structure.script.exprs = vec![
+        // 0
+        Expr::Let {
+            variable: Box::new(Expr::LocalVariable(ob(l))),
+            value: Box::new(Expr::Native {
+                index: 150,
+                call: Call {
+                    args: vec![Expr::IntZero, Expr::IntOne],
+                    debug_info: None,
+                },
+            }),
+        },
+        // 10
+        Expr::JumpIfNot {
+            offset: 19,
+            condition: Box::new(Expr::BoolVariable),
+        },
+        // 14
+        Expr::LocalVariable(ob(l)),
+        // 19
+        Expr::Assert {
+            line: 7,
+            condition: Box::new(Expr::False),
+        },
+        Expr::Return(Box::new(Expr::Nothing)),
+        Expr::EndOfScript,
+    ];
+    b.set_function(
+        tick,
+        Function {
+            structure,
+            ..Function::default()
+        },
+    );
+    let begin = NameRef(b.name("Begin"));
+    let idle = b.state_with_code(class, "Idle", vec![]);
+    let mut state = b.structure("Idle", 0, 0);
+    state.field.next = ob(tick);
+    state.script.exprs = vec![
+        Expr::Stop,
+        Expr::Nothing,
+        Expr::Nothing,
+        Expr::LabelTable(vec![
+            Label {
+                name: begin,
+                offset: 0,
+            },
+            Label {
+                name: NameRef(0),
+                offset: 0,
+            },
+        ]),
+    ];
+    let data = [
+        vec![0],
+        b.saved(State {
+            structure: state,
+            label_table_offset: 3,
+            ..State::default()
+        }),
+    ]
+    .concat();
+    b.set_data(idle, data);
+    b.set_class(class, 0, idle, Vec::new());
+    b.write(system, "Script.u");
 }
 
 struct Run {
@@ -647,7 +727,7 @@ fn the_classes_tab() {
     run.press(KeyCode::Char('2'));
     assert_eq!(run.app.tab, Tab::Classes);
     let screen = run.screen();
-    assert!(screen.contains("Classes (4)"), "{}", screen);
+    assert!(screen.contains("Classes (5)"), "{}", screen);
     assert!(screen.contains("▾ Object  Core"));
     run.find("Light");
     let screen = run.screen();
@@ -1349,4 +1429,161 @@ fn an_object_whose_class_is_nowhere() {
     assert!(screen.contains("(stored, not read)"), "{}", screen);
     let size = screen.lines().find(|l| l.contains("Size")).unwrap();
     assert!(size.contains('3') && size.contains("own"), "{}", size);
+}
+
+#[test]
+fn a_functions_code() {
+    let mut run = Run::new();
+    run.press(KeyCode::Down)
+        .press(KeyCode::Down)
+        .press(KeyCode::Down)
+        .press(KeyCode::Enter)
+        .find("Tick");
+    let screen = run.screen();
+    assert!(screen.contains("Function'Script.S.Tick'"), "{}", screen);
+    assert!(screen.contains("5 statements"), "{}", screen);
+    // Folded, a statement shows its operands on its line; natives by name.
+    assert!(
+        screen.contains("Let (LocalVariable L, Native 150 Script.S"),
+        "{}",
+        screen
+    );
+    assert!(screen.contains("0013  L1:"), "{}", screen);
+    // In colour: labels and where jumps go, control flow, calls,
+    // variables, constants, and the rest dimmed.
+    let all = |colour: Color, n: usize| vec![colour; n];
+    assert_eq!(run.colours("L1:"), all(Color::Yellow, 3));
+    assert_eq!(run.colours("JumpIfNot"), all(Color::Magenta, 9));
+    assert_eq!(run.colours("Native"), all(Color::Blue, 6));
+    assert_eq!(run.colours("LocalVariable"), all(Color::Cyan, 13));
+    assert_eq!(run.colours("False"), all(Color::Green, 5));
+    assert_eq!(run.colours("EndOfScript"), all(Color::DarkGray, 11));
+    assert_eq!(run.colours("000A"), all(Color::DarkGray, 4));
+    // Open, its operands, by their roles.
+    run.press(KeyCode::Tab).press(KeyCode::Right);
+    let screen = run.screen();
+    assert!(screen.contains("▾ 0000"), "{}", screen);
+    assert!(screen.contains("0001  variable"), "{}", screen);
+    assert!(screen.contains("0006  value"), "{}", screen);
+    assert_eq!(run.colours("value"), vec![Color::DarkGray; 5]);
+    assert_eq!(
+        run.colours("Script.S.Less_IntInt"),
+        vec![Color::LightBlue; 20]
+    );
+    assert!(
+        screen.contains("Native 150 Script.S.Less_IntInt [<]"),
+        "{}",
+        screen
+    );
+    // A local: Enter goes to it.
+    run.press(KeyCode::Down);
+    assert!(run.shows("Enter: go to Script.S.Tick.L"));
+    // A jump: Enter goes to where it jumps.
+    run.find("JumpIfNot");
+    assert!(run.shows("Enter: jump to 0013"));
+    run.press(KeyCode::Enter).press(KeyCode::Right);
+    assert!(run.shows("0016  condition"), "{}", run.screen());
+    // What it declares, with where its source is.
+    run.press(KeyCode::Char(']'));
+    let screen = run.screen();
+    assert!(screen.contains("FunctionFlags"), "{}", screen);
+    assert!(screen.contains("Line"), "{}", screen);
+    // The local, followed from the code.
+    run.press(KeyCode::Char('['))
+        .press(KeyCode::Home)
+        .press(KeyCode::Down)
+        .press(KeyCode::Enter);
+    assert!(
+        run.shows("IntProperty'Script.S.Tick.L'"),
+        "{}",
+        run.screen()
+    );
+}
+
+#[test]
+fn a_states_code() {
+    let mut run = Run::new();
+    run.press(KeyCode::Down)
+        .press(KeyCode::Down)
+        .press(KeyCode::Down)
+        .press(KeyCode::Enter)
+        .find("Idle");
+    let screen = run.screen();
+    assert!(screen.contains("State'Script.S.Idle'"), "{}", screen);
+    assert!(screen.contains("0000  Begin:"), "{}", screen);
+    assert!(screen.contains("LabelTable Begin"), "{}", screen);
+}
+
+#[test]
+fn maximizing_the_details() {
+    let mut run = Run::new();
+    run.press(KeyCode::Down)
+        .press(KeyCode::Down)
+        .press(KeyCode::Enter)
+        .find("Lamp");
+    // Not from the tree.
+    run.press(KeyCode::Char('z'));
+    assert!(run.shows("only the details can be maximized"));
+    assert!(!run.app.maximized);
+    // From the details: they fill the screen, without the other panes.
+    run.press(KeyCode::Tab);
+    assert!(run.shows("z maximize"));
+    run.press(KeyCode::Char('z'));
+    let screen = run.screen();
+    assert!(run.app.maximized);
+    assert!(screen.contains("Light'Engine.Lamp'"), "{}", screen);
+    assert!(!screen.contains("Packages ─"), "{}", screen);
+    assert!(!screen.contains("Engine (23 objects)"), "{}", screen);
+    assert!(screen.contains("z restore"), "{}", screen);
+    let top = screen.lines().nth(1).unwrap();
+    assert!(top.starts_with("┏ Light'Engine.Lamp'"), "{}", top);
+    // Keys still work in them.
+    run.press(KeyCode::Char('t'));
+    assert!(run.shows("Begin Object Class=Light Name=Lamp"));
+    run.press(KeyCode::Char('t'));
+    // Following a reference, and going back: still maximized, showing
+    // what it refers to.
+    run.find("Skin").press(KeyCode::Enter);
+    let screen = run.screen();
+    assert!(run.app.maximized);
+    assert!(
+        screen
+            .lines()
+            .nth(1)
+            .unwrap()
+            .starts_with("┏ Material'Engine.Walls.Brick'"),
+        "{}",
+        screen
+    );
+    run.press(KeyCode::Backspace);
+    let screen = run.screen();
+    assert!(run.app.maximized);
+    assert!(
+        screen
+            .lines()
+            .nth(1)
+            .unwrap()
+            .starts_with("┏ Light'Engine.Lamp'"),
+        "{}",
+        screen
+    );
+    // z again restores them.
+    run.press(KeyCode::Char('z'));
+    assert!(!run.app.maximized);
+    assert!(run.shows("Engine (23 objects)"));
+    // Once the details lose the focus, they're restored, and stay so when
+    // they have it again.
+    run.press(KeyCode::Char('z')).press(KeyCode::Tab);
+    assert!(!run.app.maximized);
+    assert!(run.shows("Engine (23 objects)"));
+    run.press(KeyCode::BackTab);
+    assert!(run.shows("Engine (23 objects)"));
+    // And in the Classes tab.
+    run.press(KeyCode::Char('2'))
+        .find("Light")
+        .press(KeyCode::Tab)
+        .press(KeyCode::Char('z'));
+    let screen = run.screen();
+    assert!(!screen.contains("Classes (5)"), "{}", screen);
+    assert!(screen.contains("Class'Engine.Light'"), "{}", screen);
 }

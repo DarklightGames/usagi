@@ -51,8 +51,9 @@ A lint that needs the classes of the whole project (see
 [PROJECT_ANALYSIS.md](PROJECT_ANALYSIS.md)) is **opt-in**: only a selector
 that names it, by its code or its name, selects it. `ALL`, a code prefix and a
 category don't. They're marked "needs the project" in the list below. C022
-(`undeclared-name`) is the exception: it's selected by default, since UCC
-fails on what it reports. A few
+to C025 are the exception: they're selected by default, since UCC fails on
+what they report; and so is S025, since what it reports compiles to an object
+nobody chose. A few
 lints that need no project are opt-in too, being too noisy to run by default
 (S022); they're marked "opt-in".
 
@@ -131,6 +132,11 @@ string and name literals, so `"http://..."` isn't a comment. The exception is
 R020's fix, which removes a whole function, comments in it included, and
 leaves any comment above it.
 
+Where there's no one fix but several to choose from, a problem has them as
+`ProgramError::choices` instead: an editor offers each as a quick fix, for a
+person to pick, and `usagi lint --fix` applies none of them. S025 has one
+choice for each object an ambiguous reference may mean.
+
 A fix is either *safe* (it never changes what the code does) or *unsafe*.
 `usagi lint --fix` applies safe fixes, and `usagi lint --diff` shows what they
 would change without writing anything (see [CLI.md](CLI.md)). Unsafe fixes are
@@ -195,6 +201,8 @@ applied only with `--unsafe-fixes` as well, and an editor may offer them.
 | S022 | `unchecked-spawn` | Warning |  | A variable assigned the result of `Spawn` or `DynamicLoadObject` (or a cast of one), then used (`A.X`, `A.F()`) on a path with no `None` check: they return `None` when they fail. An assignment, or a call it's given to, forgets it; a class variable is also forgotten at any call. Reported once per result. Opt-in, as most spawned actors don't collide and practically never fail, but needs no project. |
 | S023 | `default-as-out-argument` | Warning |  | A `default.X` (or `Obj.default.X`, or an element or member of it, such as `default.Slots[1]` or `default.Obj.X`) passed as an argument that the called function declares `out`: if the function assigns it, that changes the class's default rather than an object's value, which is rarely meant. A function that can't be found, or an argument that isn't `out`, isn't reported. Needs the project, and is opt-in. |
 | S024 | `implicit-narrowing` | Warning |  | A value converted without a cast to a type that may not hold it, as UCC does silently: `int` to `byte`, and `float` to `int` or `byte` (`TRUNCATE` in `GetConversion`). An explicit cast (`byte(I)`) states that it's meant, and isn't reported, nor is a constant that fits (UCC types every integer literal as `int`, so `B = 5` is a conversion: a whole number in the type's range isn't reported). Checks assignments, `return`s and arguments, by C025's rules. Arithmetic counts: `B = B + 1` adds two `int`s, as there's no `byte + int`. A compound assignment narrows its right-hand side to the overload UCC picks: `B += I` is `byte += byte`, so `I` is narrowed, but `B += 1` isn't reported, nor is `B++`. Needs the project, and is opt-in. |
+| S025 | `ambiguous-object-reference` | Warning |  | An object reference, in code or in `defaultproperties` (`SoundGroup'Vehicle_Weapons.75mm_L_fire01'`), that more than one object in the game's compiled packages matches. UCC looks an object up by its name among the objects it has loaded (`StaticFindObject` with `ANY_PACKAGE`, `Core/Src/UnObj.cpp`): any object of that name and class (or a subclass) anywhere inside the path's package or group matches, at the path itself or in a group inside it at any depth (`Vehicle_Weapons.PanzerIV_F2.75mm_L_fire01` and `Vehicle_Weapons.StugIIIG.75mm_L_fire01`). Of several, it takes the one it loaded last, so which one depends on what the build loaded before, and can change with an unrelated edit. Write the full path of the one meant: in an editor, there's a quick fix for each object whose full path would find it alone (not the one at the path as written, which the others still match). Only checked when the game's packages can be read; a reference to the class's own package isn't checked, as its objects are being made. `usagi build --compiler=usagi` warns about the same references, and fails on them with `--strict` (or `strict = true`). Needs the project, but is selected by default. |
+| S026 | `misread-exponent` | Warning | Sometimes | A number in code whose exponent UCC doesn't read (`GetToken`, `Editor/Src/UnScrCom.cpp`; see [PERMISSIVE_PARSING.md](PERMISSIVE_PARSING.md#lexical)): with a sign, the exponent is a number of its own after an operator (`1.401298E-45f` is `1.401298 - 45`, which is -43.598702, and `X * 1.5E+3` is `(X * 1.5) + 3`), and on a number without a `.` it's ignored (`1E5` is the int 1). usagi's compiler compiles it as UCC does. The fix, which is unsafe since it changes the value, writes the number meant so that UCC reads it: a positive exponent without its sign, after a `.` (`3.40282347E+38f` is written `3.40282347E38f`, and `1E5` is written `1.0E5`), and a number with a negative exponent in full, with no exponent (`1.401298E-45f` is written `0.000000000000000000000000000000000000000000001401298`). There's none if that's longer than UCC reads a number (63 characters) or isn't a number (`1E+999`). `usagi build --compiler=usagi` warns about the same numbers, and fails on them with `--strict` (or `strict = true`). Not reported in `defaultproperties`, which read exponents. |
 
 ### Performance
 

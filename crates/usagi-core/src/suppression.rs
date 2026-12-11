@@ -238,6 +238,7 @@ fn problem(lint: Lint, message: String, range: Range<usize>, fix: Option<Fix>) -
         severity: lint.severity(),
         lint: Some(lint),
         fix,
+        choices: Vec::new(),
     }
 }
 

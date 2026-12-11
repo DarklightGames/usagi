@@ -134,7 +134,13 @@ impl ClassesTab {
         }
     }
 
-    pub fn draw(&mut self, frame: &mut Frame, area: Rect) {
+    /// Draws the tab in `area`; only the details, in all of it, if
+    /// `maximized`.
+    pub fn draw(&mut self, frame: &mut Frame, area: Rect, maximized: bool) {
+        if maximized {
+            details_pane(frame, area, &mut self.details, None, true);
+            return;
+        }
         let [tree, details] =
             Layout::horizontal([Constraint::Percentage(40), Constraint::Percentage(60)])
                 .areas(area);

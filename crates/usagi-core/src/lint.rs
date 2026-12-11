@@ -140,14 +140,15 @@ macro_rules! lints {
                         | Lint::UnusedFunction
                         | Lint::UnusedVariable
                         | Lint::VariableSetButNeverRead
+                        | Lint::AmbiguousObjectReference
                 )
             }
 
             /// Whether the lint is opt-in: only a selector that names it, by
             /// its code or its name, selects it. `ALL`, a prefix of its code
             /// and its category don't. Every lint that needs the project is,
-            /// but C022 to C025 (what UCC fails on), and so are lints
-            /// too noisy to run by default.
+            /// but C022 to C025 (what UCC fails on) and S025, and so are
+            /// lints too noisy to run by default.
             pub fn is_opt_in(self) -> bool {
                 (self.needs_project()
                     && !matches!(
@@ -156,6 +157,7 @@ macro_rules! lints {
                             | Lint::MissingArgument
                             | Lint::TooManyArguments
                             | Lint::TypeMismatch
+                            | Lint::AmbiguousObjectReference
                     ))
                     || matches!(self, Lint::UncheckedSpawn)
             }
@@ -270,6 +272,10 @@ lints! {
         "A `default.X` passed as an `out` argument, which may change the class's default. Opt-in."),
     ImplicitNarrowing = ("S024", "implicit-narrowing", Suspicious, Warning, Never,
         "A value converted to a narrower type without a cast (`int` to `byte`, `float` to `int` or `byte`), which may lose part of it. Opt-in."),
+    AmbiguousObjectReference = ("S025", "ambiguous-object-reference", Suspicious, Warning, Never,
+        "An object reference that more than one object in the game's packages matches (`Package.Name`, with the object in several groups): UCC takes whichever it loaded last."),
+    MisreadExponent = ("S026", "misread-exponent", Suspicious, Warning, Sometimes,
+        "A number whose exponent UCC doesn't read: a sign ends the number (`1.5E+3` is `1.5 + 3`), and without a `.` it's an int (`1E5` is 1)."),
     // Performance
     ActorIteratorInPerFrameFunction = ("P001", "actor-iterator-in-per-frame-function", Performance, Warning, Never,
         "`foreach AllActors`/`DynamicActors` in a function called every frame, such as `Tick`."),

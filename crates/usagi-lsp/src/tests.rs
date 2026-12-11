@@ -1851,3 +1851,63 @@ fn completes_members_and_names_in_code() {
     assert_eq!(constant, None);
     client.shutdown();
 }
+
+#[test]
+fn an_ambiguous_reference_offers_each_object() {
+    // `MyTex.utx` has `Brick` in `Walls` and in `Old`.
+    let game = crate::library::tests::game();
+    let mine = game.path().join("Mine").join("Classes");
+    std::fs::create_dir_all(&mine).unwrap();
+    let text = "class Foo extends Object;\nvar Texture T;\ndefaultproperties\n{\n    T=Texture'MyTex.Brick'\n}\n";
+    std::fs::write(mine.join("Foo.uc"), text).unwrap();
+    let foo = uri(&mine.join("Foo.uc"));
+    let mut client = Client::start(None);
+    client.open(&foo, text);
+    // The file's own problems, then the project lints'.
+    client.diagnostics();
+    let published = client.diagnostics();
+    let s025: Vec<_> = (published.diagnostics.iter())
+        .filter(|d| code(d) == Some("S025"))
+        .collect();
+    assert_eq!(s025.len(), 1, "{:?}", published.diagnostics);
+    assert_eq!(s025[0].range, range((4, 14), (4, 25)));
+
+    let actions = client.code_actions(&foo, range((4, 16), (4, 16)), None);
+    let fixes: Vec<_> = (actions.iter())
+        .filter_map(|action| match action {
+            CodeActionOrCommand::CodeAction(action) => Some(action),
+            CodeActionOrCommand::Command(_) => None,
+        })
+        .filter(|action| action.kind == Some(CodeActionKind::QUICKFIX))
+        .map(|action| {
+            let edits = &action.edit.as_ref().unwrap().changes.as_ref().unwrap()[&foo];
+            (
+                action.title.as_str(),
+                edits[0].new_text.as_str(),
+                action.is_preferred,
+            )
+        })
+        .collect();
+    assert_eq!(
+        fixes,
+        [
+            (
+                "Use `Texture'MyTex.Walls.Brick'`",
+                "MyTex.Walls.Brick",
+                Some(false)
+            ),
+            (
+                "Use `Texture'MyTex.Old.Brick'`",
+                "MyTex.Old.Brick",
+                Some(false)
+            ),
+        ]
+    );
+    // Neither is a safe fix, so fixing everything leaves it.
+    assert!(
+        client
+            .code_actions(&foo, range((4, 16), (4, 16)), Some(super::server::FIX_ALL))
+            .is_empty()
+    );
+    client.shutdown();
+}

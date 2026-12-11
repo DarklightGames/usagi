@@ -595,6 +595,9 @@ pub struct SymbolTable {
     /// The names of types, classes and the like written in declarations
     /// and literals.
     written: Vec<WrittenName>,
+    /// The objects written by their paths, in code and in
+    /// `defaultproperties`.
+    object_references: Vec<ObjectReference>,
     /// The functions `defaultproperties` assigns (to delegates) that the
     /// class doesn't declare, which a parent class may.
     unresolved_default_functions: Vec<UnresolvedName>,
@@ -702,6 +705,18 @@ pub enum NameRole {
     ClassPath,
 }
 
+/// An object written by its path, `Class'Package.Group.Name'`, in code or
+/// in `defaultproperties`.
+#[derive(Debug, Clone)]
+pub struct ObjectReference {
+    /// The class, as written: `SoundGroup`.
+    pub class: String,
+    /// The path, as written: `Package.Group.Name`.
+    pub path: String,
+    /// The span of the path, between the quotes.
+    pub span: AstSpan,
+}
+
 /// A name written in a declaration or a literal, with where.
 #[derive(Debug, Clone)]
 pub struct WrittenName {
@@ -789,6 +804,7 @@ impl SymbolTable {
             object_defaults: Vec::new(),
             default_members: Vec::new(),
             written: Vec::new(),
+            object_references: Vec::new(),
             unresolved_default_functions: Vec::new(),
             stubs: std::collections::HashSet::new(),
             struct_parents: HashMap::new(),
@@ -947,6 +963,7 @@ impl SymbolTable {
         self.default_arguments = Vec::new();
         self.unassigned_reads = Vec::new();
         self.written = Vec::new();
+        self.object_references = Vec::new();
         self.unresolved_default_functions = Vec::new();
         self.default_members = Vec::new();
         self.trimmed = true;
@@ -1020,6 +1037,13 @@ impl SymbolTable {
     pub fn written_names(&self) -> &[WrittenName] {
         self.untrimmed("written names");
         &self.written
+    }
+
+    /// The objects written by their paths (`Texture'Pkg.Name'`, but not
+    /// `class'...'`), in code and in `defaultproperties`, in order.
+    pub fn object_references(&self) -> &[ObjectReference] {
+        self.untrimmed("object references");
+        &self.object_references
     }
 
     /// The functions `defaultproperties` assigns to delegates that the class
@@ -1977,17 +2001,24 @@ impl Resolver<'_> {
                     span: type_span,
                     role: NameRole::ObjectClass,
                 });
+                // After the quote.
+                let start = type_span.end + 1;
+                let span = AstSpan {
+                    start,
+                    end: start + reference.path.len(),
+                    line: None,
+                };
                 if reference.type_.eq_ignore_ascii_case("class") {
-                    // After the quote.
-                    let start = type_span.end + 1;
                     self.table.written.push(WrittenName {
                         name: Identifier::new(&reference.path),
-                        span: AstSpan {
-                            start,
-                            end: start + reference.path.len(),
-                            line: None,
-                        },
+                        span,
                         role: NameRole::ClassPath,
+                    });
+                } else {
+                    self.table.object_references.push(ObjectReference {
+                        class: reference.type_.clone(),
+                        path: reference.path.clone(),
+                        span,
                     });
                 }
             }
@@ -2443,19 +2474,26 @@ impl Resolver<'_> {
             span: type_.span,
             role: NameRole::ObjectClass,
         });
+        // The reference is quoted, and ends the literal.
+        let path = reference.trim_matches(['\'', '"']);
+        let closed = reference.ends_with(['\'', '"']) && reference.len() > 1;
+        let end = literal.span.end - usize::from(closed);
+        let span = AstSpan {
+            start: end - path.len(),
+            end,
+            line: None,
+        };
         if type_.eq_ignore_ascii_case("class") {
-            // The reference is quoted, and ends the literal.
-            let path = reference.trim_matches(['\'', '"']);
-            let closed = reference.ends_with(['\'', '"']) && reference.len() > 1;
-            let end = literal.span.end - usize::from(closed);
             self.table.written.push(WrittenName {
                 name: Identifier::new(path),
-                span: AstSpan {
-                    start: end - path.len(),
-                    end,
-                    line: None,
-                },
+                span,
                 role: NameRole::ClassPath,
+            });
+        } else {
+            self.table.object_references.push(ObjectReference {
+                class: type_.data.to_string(),
+                path: path.to_string(),
+                span,
             });
         }
     }

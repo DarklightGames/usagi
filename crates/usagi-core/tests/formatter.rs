@@ -977,3 +977,18 @@ fn expressions_are_laid_out_as_the_given_precedences_group_them() {
         "class A extends Object;\n\nfunction F()\n{\n    Total = FirstOperandName\n        + SecondOperandName\n        + ThirdOperandName\n        * FourthOperandName\n        * FifthOperandName;\n}\n"
     );
 }
+
+#[test]
+fn an_exponents_sign_stays_against_its_number() {
+    // UCC reads `1.5E+3` as `1.5E + 3` (see S026); it's printed as written.
+    assert_code(
+        "X=1.5E+3; Y = A*1E-5; Z = MaxE+1; W = 2.5e3+1;",
+        "X = 1.5E+3;\nY = A * 1E-5;\nZ = MaxE + 1;\nW = 2.5e3 + 1;",
+    );
+    // A chain that's broken doesn't break there.
+    assert_code_width(
+        30,
+        "return Aaaaaaaaaa + 3.40282347E+38f + Bbbbbbbbbbb;",
+        "return Aaaaaaaaaa\n    + 3.40282347E+38f\n    + Bbbbbbbbbbb;",
+    );
+}

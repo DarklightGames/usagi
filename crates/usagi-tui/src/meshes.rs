@@ -26,7 +26,7 @@ use crate::polys::{direction, position};
 use crate::ui::{DIM, SELECTED};
 
 /// A tab of a [`Tabbed`] view.
-enum Tab {
+pub(crate) enum Tab {
     List(FoldList),
     /// The object's properties, as any object's.
     Properties(Box<Details>),
@@ -36,9 +36,9 @@ enum Tab {
 /// properties.
 pub struct Tabbed {
     pub title: String,
-    about: String,
-    tabs: Vec<(&'static str, Tab)>,
-    tab: usize,
+    pub(crate) about: String,
+    pub(crate) tabs: Vec<(&'static str, Tab)>,
+    pub(crate) tab: usize,
     /// What kind of object it shows (its class), for remembering its tab.
     pub kind: String,
 }

@@ -62,11 +62,12 @@ fn float_literal_scientific_positive() {
 
 #[test]
 fn float_literal_scientific_no_decimal() {
+    // Without a `.`, UCC reads an int: `123e4` is 123.
     parses_to!(
         parser: UnrealScriptParser,
         input: "123e4",
-        rule: Rule::float_literal,
-        tokens: [ float_literal(0, 5) ]
+        rule: Rule::numeric_literal,
+        tokens: [ numeric_literal(0, 5, [ integer_literal(0, 5, [ integer_literal_decimal(0, 5) ]) ]) ]
     )
 }
 
@@ -94,8 +95,20 @@ fn float_literal_decimal_trailing_specifier() {
 fn float_literal_scientific_trailing_specifier() {
     parses_to!(
         parser: UnrealScriptParser,
+        input: "123.456e4f",
+        rule: Rule::float_literal,
+        tokens: [ float_literal(0, 10) ]
+    )
+}
+
+/// UCC ends a number at the exponent's sign: `123.456e+4f` is `123.456e`,
+/// then `+` and `4f`.
+#[test]
+fn float_literal_ends_at_an_exponents_sign() {
+    parses_to!(
+        parser: UnrealScriptParser,
         input: "123.456e+4f",
         rule: Rule::float_literal,
-        tokens: [ float_literal(0, 11) ]
+        tokens: [ float_literal(0, 8) ]
     )
 }

@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
 use crate::class::PropertyKind;
+use crate::disasm::NativeFunction;
 use crate::native::{NativeStruct, native_class};
 use crate::{ObjectRef, Package, Result};
 
@@ -364,6 +365,8 @@ pub struct Packages {
     classes: RwLock<HashMap<String, ClassIndex>>,
     /// Each package's [`ExportIndex`], with the package it's of.
     indexes: RwLock<HashMap<String, IndexOf>>,
+    /// The native functions each package's classes declare.
+    natives: RwLock<HashMap<String, Arc<Vec<(u16, NativeFunction)>>>>,
     /// Whether [`get`](Packages::get) notes the packages it's asked for,
     /// and those it has: by lowercase name, each once, first asked first.
     recording: std::sync::atomic::AtomicBool,
@@ -432,6 +435,7 @@ impl Packages {
         self.functions.remove(&name);
         self.resolved.remove(&name);
         self.indexes.write().expect("lock").remove(&name);
+        self.natives.write().expect("lock").remove(&name);
         {
             let mut classes = self.classes.write().expect("lock");
             if let Some(index) = classes.remove(&name) {
@@ -471,6 +475,80 @@ impl Packages {
             .expect("lock")
             .insert(key, (package, Arc::clone(&index)));
         Some(index)
+    }
+
+    /// The functions with a native number that the code in `package` can
+    /// call, by their number: those its classes and the classes of the
+    /// packages it imports, and theirs in turn, declare. A call stores only
+    /// the number, which the engine looks up in the natives of every
+    /// package loaded, so the function's package isn't among the call's
+    /// imports; but the code could only be compiled with it loaded.
+    /// Functions in states aren't looked at. A package that can't be found
+    /// is left out. `package` should be one of these packages (see
+    /// [`add`](Packages::add)).
+    pub fn natives(&self, package: &Arc<Package>) -> HashMap<u16, Vec<NativeFunction>> {
+        let mut table: HashMap<u16, Vec<NativeFunction>> = HashMap::new();
+        let mut seen = std::collections::HashSet::from([package.name.to_lowercase()]);
+        let mut queue = vec![Arc::clone(package)];
+        while let Some(next) = queue.pop() {
+            for (index, function) in self.own_natives(&next).iter() {
+                let functions = table.entry(*index).or_default();
+                if !functions.contains(function) {
+                    functions.push(function.clone());
+                }
+            }
+            for import in next.imports() {
+                let name = next.name(import.object_name);
+                if import.outer == ObjectRef::Null
+                    && seen.insert(name.to_lowercase())
+                    && let Some(imported) = self.get(name)
+                {
+                    queue.push(imported);
+                }
+            }
+        }
+        for functions in table.values_mut() {
+            functions.sort_by(|a, b| a.path.cmp(&b.path));
+        }
+        table
+    }
+
+    /// The functions with a native number that `package`'s classes
+    /// declare, worked out the first time they're asked for and kept until
+    /// the package is replaced.
+    fn own_natives(&self, package: &Arc<Package>) -> Arc<Vec<(u16, NativeFunction)>> {
+        let key = package.name.to_lowercase();
+        if let Some(natives) = self.natives.read().expect("lock").get(&key) {
+            return Arc::clone(natives);
+        }
+        let mut natives = Vec::new();
+        for (export, entry) in package.exports().iter().enumerate() {
+            if entry.class != ObjectRef::Null || entry.outer != ObjectRef::Null {
+                continue;
+            }
+            let scope = Scope {
+                package: Arc::clone(package),
+                export,
+            };
+            for function in self.own_functions(&scope).unwrap_or_default() {
+                if function.native != 0 {
+                    let path = function
+                        .scope
+                        .package
+                        .full_path(ObjectRef::Export(function.scope.export))
+                        .expect("an export");
+                    let symbol = (function.friendly_name != function.name)
+                        .then(|| function.friendly_name.clone());
+                    natives.push((function.native, NativeFunction { path, symbol }));
+                }
+            }
+        }
+        let natives = Arc::new(natives);
+        self.natives
+            .write()
+            .expect("lock")
+            .insert(key, Arc::clone(&natives));
+        natives
     }
 
     /// The names (lower case) of the packages read or added so far, in the
@@ -712,6 +790,76 @@ impl Packages {
         self.class_scope(path)
             .map(StructRef::Script)
             .or_else(|| native_class(path).map(StructRef::Native))
+    }
+
+    /// The objects a reference to `path` (`Package.Name`, or with groups,
+    /// `Package.Group.Name`) of class `class` (`SoundGroup`) can stand for,
+    /// as the engine looks it up among the objects it has loaded
+    /// (`UObject::StaticFindObject` with `ANY_PACKAGE`, in
+    /// `Core/Src/UnObj.cpp`, which UCC calls for object constants in code
+    /// and in `defaultproperties`): every export of the package named as
+    /// the path ends, anywhere inside what comes before it (at `path`
+    /// itself, or in a group inside it, at any depth), whose class is
+    /// `class` or extends it. Their full paths, in the package's order. The
+    /// engine's object hash goes by name alone, and it takes whichever of
+    /// them it loaded last, so when there are several, which one it finds
+    /// depends on what was loaded before. Empty if the package can't be
+    /// found.
+    pub fn objects_named(&self, class: &str, path: &str) -> Vec<String> {
+        let Some((outer, name)) = path.rsplit_once('.') else {
+            return Vec::new();
+        };
+        let package_name = outer.split('.').next().unwrap_or(outer);
+        let (Some(package), Some(index)) =
+            (self.get(package_name), self.export_index(package_name))
+        else {
+            return Vec::new();
+        };
+        let inside = format!("{}.", outer.to_lowercase());
+        let mut found = Vec::new();
+        for &i in index
+            .by_name
+            .get(&name.to_lowercase())
+            .into_iter()
+            .flatten()
+        {
+            let full = package
+                .full_path(ObjectRef::Export(i))
+                .expect("an export has a path");
+            if full.to_lowercase().starts_with(&inside) && self.is_a(&package, i, class) {
+                found.push(full);
+            }
+        }
+        found
+    }
+
+    /// Whether an export's class is `class` (a name, in any case) or extends
+    /// it. A class that can't be found extends nothing.
+    fn is_a(&self, package: &Arc<Package>, export: usize, class: &str) -> bool {
+        let mut path = match package.exports()[export].class {
+            ObjectRef::Null => "Core.Class".to_string(),
+            of => package.full_path(of).expect("a class has a path"),
+        };
+        loop {
+            let last = path.rsplit('.').next().unwrap_or(&path);
+            if last.eq_ignore_ascii_case(class) {
+                return true;
+            }
+            let next = match self.class_scope(&path) {
+                Some(scope) => match self.superclass(&scope) {
+                    Some(Some(parent)) => parent
+                        .package
+                        .full_path(ObjectRef::Export(parent.export))
+                        .expect("a class has a path"),
+                    _ => return false,
+                },
+                None => match native_class(&path).and_then(|c| c.superclass) {
+                    Some(parent) => parent.to_string(),
+                    None => return false,
+                },
+            };
+            path = next;
+        }
     }
 
     /// The class at `path` (`Engine.Actor`, in any case) that its package

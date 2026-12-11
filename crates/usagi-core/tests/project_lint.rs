@@ -2941,3 +2941,126 @@ fn operators_are_the_overload_ucc_picks() {
         found(&[(9, "-Bt")])
     );
 }
+
+#[test]
+fn object_references_that_several_objects_match() {
+    let pawn = "class Pawn extends Actor;\n\
+        function F()\n\
+        {\n\
+        \x20   Play(Sound'Snd.Fire');\n\
+        \x20   Play(Sound'Snd.Tank1.Fire');\n\
+        \x20   Play(Sound'MyPkg.Fire');\n\
+        \x20   Spawn(class'Snd.Fire');\n\
+        }\n\
+        defaultproperties\n\
+        {\n\
+        \x20   Sounds(0)=SoundGroup'Snd.Fire'\n\
+        \x20   Pair=(S=Sound'Snd.Fire')\n\
+        \x20   List=(Sound'Snd.Fire',Sound'Snd.Other')\n\
+        \x20   Begin Object Class=Thing Name=T\n\
+        \x20       S=Sound'Snd.Fire'\n\
+        \x20   End Object\n\
+        }\n";
+    let files = vec![(
+        Origin {
+            root: 0,
+            package: Some("MyPkg".to_string()),
+            path: PathBuf::from("Pawn.uc"),
+        },
+        parse_program(pawn).unwrap().symbols,
+    )];
+    let p = Project::build(files);
+    let class = p.classes().next().unwrap();
+    let library = usagi_runtime::NoLibrary;
+    // `Fire` is in two groups of `Snd`, and in `MyPkg`, the class's own.
+    let objects = |_class: &str, path: &str| -> Vec<String> {
+        match path.to_lowercase().as_str() {
+            "snd.fire" | "mypkg.fire" => vec!["Snd.Tank1.Fire".into(), "Snd.Tank2.Fire".into()],
+            "snd.tank1.fire" => vec!["Snd.Tank1.Fire".into()],
+            _ => Vec::new(),
+        }
+    };
+    let found = |context: &project_lint::Context| -> Vec<(usize, String)> {
+        project_lint::lint_in(context, class, pawn)
+            .into_iter()
+            .filter(|e| e.lint == Some(Lint::AmbiguousObjectReference))
+            .map(|e| {
+                (
+                    e.span.line.unwrap(),
+                    pawn[e.span.start..e.span.end].to_string(),
+                )
+            })
+            .collect()
+    };
+    // Without the game's packages, nothing can be told.
+    assert!(found(&project_lint::Context::new(&p, &library)).is_empty());
+    let context = project_lint::Context::new(&p, &library).with_objects(&objects);
+    let fire = || "Snd.Fire".to_string();
+    assert_eq!(
+        found(&context),
+        [
+            (4, fire()),
+            (11, fire()),
+            (12, fire()),
+            (13, fire()),
+            (15, fire())
+        ]
+    );
+    let error = project_lint::lint_in(&context, class, pawn).remove(0);
+    assert_eq!(
+        error.message,
+        "`Sound'Snd.Fire'` matches 2 objects (Snd.Tank1.Fire, Snd.Tank2.Fire), and UCC \
+         takes whichever it loaded last: write the full path of the one meant"
+    );
+    assert!(!Lint::AmbiguousObjectReference.is_opt_in());
+}
+
+#[test]
+fn an_ambiguous_reference_offers_each_object_its_full_path_finds_alone() {
+    let pawn = "class Pawn extends Object;\n\
+        defaultproperties\n\
+        {\n\
+        \x20   S=Sound'Snd.Bang'\n\
+        }\n";
+    let p = project(&[pawn]);
+    let class = p.classes().next().unwrap();
+    let library = usagi_runtime::NoLibrary;
+    // `Snd.Bang` itself, which the others still match; `Snd.A.Bang`, found
+    // alone; and `Snd.B.Bang`, which `Snd.B.C.Bang` matches too.
+    let objects = |_class: &str, path: &str| -> Vec<String> {
+        let all = |paths: &[&str]| paths.iter().map(|p| p.to_string()).collect();
+        match path {
+            "Snd.Bang" => all(&["Snd.Bang", "Snd.A.Bang", "Snd.B.Bang", "Snd.B.C.Bang"]),
+            "Snd.A.Bang" | "Snd.B.C.Bang" => all(&[path]),
+            "Snd.B.Bang" => all(&["Snd.B.Bang", "Snd.B.C.Bang"]),
+            _ => Vec::new(),
+        }
+    };
+    let context = project_lint::Context::new(&p, &library).with_objects(&objects);
+    let error = project_lint::lint_in(&context, class, pawn).remove(0);
+    assert_eq!(error.lint, Some(Lint::AmbiguousObjectReference));
+    assert!(error.fix.is_none());
+    let choices: Vec<_> = (error.choices.iter())
+        .map(|fix| {
+            assert_eq!(fix.applicability, Applicability::Unsafe);
+            let (fixed, _) = usagi_core::fix::apply(pawn, [fix]);
+            (
+                fix.title.as_str(),
+                fixed.lines().nth(3).unwrap().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        choices,
+        [
+            (
+                "Use `Sound'Snd.A.Bang'`",
+                "    S=Sound'Snd.A.Bang'".to_string()
+            ),
+            (
+                "Use `Sound'Snd.B.C.Bang'`",
+                "    S=Sound'Snd.B.C.Bang'".to_string()
+            ),
+        ]
+    );
+}

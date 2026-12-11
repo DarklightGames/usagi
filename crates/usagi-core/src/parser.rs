@@ -317,9 +317,13 @@ impl UnrealScriptParser {
     }
 
     fn float_literal(input: Node) -> Result<AstNode<NumericLiteral>> {
-        let value = malformed_float_prefix(input.as_str())
-            .to_lowercase()
-            .trim_end_matches("f")
+        // A number without a `.` is an int (`1e5` is 1), read by
+        // `integer_literal`.
+        let text = malformed_float_prefix(input.as_str()).to_lowercase();
+        let value = text
+            .trim_end_matches('f')
+            // An exponent its sign cut off (`1.5e`).
+            .trim_end_matches('e')
             .parse::<f32>()
             // Out of range floats parse as infinity, not an error.
             .expect("the grammar only matches valid floats");
@@ -372,7 +376,7 @@ impl UnrealScriptParser {
             integer_literal_decimal(s) => decimal = Some(s)
         );
         let value = match decimal {
-            Some(digits) => decimal_value(sign < 0, &digits).0,
+            Some(digits) => decimal_value(sign < 0, leading_digits(&digits)).0,
             None => sign * integer,
         };
         Ok(AstNode {
@@ -1307,6 +1311,10 @@ pub struct ProgramError {
     pub lint: Option<Lint>,
     /// A suggested fix, if the lint has one for this problem.
     pub fix: Option<crate::fix::Fix>,
+    /// Fixes to choose one of, when there's no one fix: an editor offers
+    /// each, for a person to pick (S025's, one for each object a reference
+    /// may mean). `usagi lint --fix` applies none of them.
+    pub choices: Vec<crate::fix::Fix>,
 }
 
 pub struct ProgramResult {
@@ -1328,6 +1336,15 @@ fn malformed_float_prefix(text: &str) -> &str {
         Some((i, _)) => &text[..i],
         None => text,
     }
+}
+
+/// The digits a number starts with, which `appAtoi` reads: not the hex
+/// letters after them (`38f`, `1E`).
+fn leading_digits(text: &str) -> &str {
+    let end = text
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(text.len());
+    &text[..end]
 }
 
 /// The value of a decimal integer literal, and whether it was too large for
@@ -1356,7 +1373,9 @@ fn overflowing_decimal(literal: &pest::iterators::Pair<Rule>) -> Option<(i32, bo
     for part in literal.clone().into_inner() {
         match part.as_rule() {
             Rule::numeric_sign => negative = part.as_str() == "-",
-            Rule::integer_literal_decimal => return Some(decimal_value(negative, part.as_str())),
+            Rule::integer_literal_decimal => {
+                return Some(decimal_value(negative, leading_digits(part.as_str())));
+            }
             _ => {}
         }
     }
@@ -1383,6 +1402,7 @@ fn recovered_problems(root: &Node, program: &Program) -> Vec<ProgramError> {
                 severity: ProgramErrorSeverity::Warning,
                 lint: None,
                 fix: None,
+                choices: Vec::new(),
             });
         } else if let Some((value, true)) = overflowing_decimal(&pair) {
             problems.push(ProgramError {
@@ -1397,6 +1417,7 @@ fn recovered_problems(root: &Node, program: &Program) -> Vec<ProgramError> {
                 severity: ProgramErrorSeverity::Warning,
                 lint: None,
                 fix: None,
+                choices: Vec::new(),
             });
         }
     }
@@ -1413,6 +1434,7 @@ fn recovered_problems(root: &Node, program: &Program) -> Vec<ProgramError> {
                     severity: ProgramErrorSeverity::Warning,
                     lint: None,
                     fix: None,
+                    choices: Vec::new(),
                 });
             }
             if !d.closed {
@@ -1423,6 +1445,7 @@ fn recovered_problems(root: &Node, program: &Program) -> Vec<ProgramError> {
                     severity: ProgramErrorSeverity::Warning,
                     lint: None,
                     fix: None,
+                    choices: Vec::new(),
                 });
             }
         }
@@ -1541,6 +1564,7 @@ pub fn parse_bytes_with_precedences(
             severity: ProgramErrorSeverity::Warning,
             lint: None,
             fix: None,
+            choices: Vec::new(),
         })
         .collect();
     let strict = options.mode == ParseMode::Strict;
@@ -1597,6 +1621,7 @@ pub fn check_file_name(result: &mut ProgramResult, contents: &str, file_stem: &s
         severity: Lint::ClassNameMismatch.severity(),
         lint: Some(Lint::ClassNameMismatch),
         fix: None,
+        choices: Vec::new(),
     };
     if result.suppressions.suppress(&error, line) {
         // A selector that was unused may be used now.

@@ -7,8 +7,8 @@ use std::process::Command;
 use std::sync::Arc;
 
 use serde_json::{Value as Json, json};
-use usagi_pkg::diff::{Change, ExportDiff, PackageDiff, Side};
-use usagi_pkg::{Error, ObjectFlags, ObjectPattern, Package, Packages};
+use usagi_pkg::diff::{Change, CodeLine, ExportDiff, Options, PackageDiff, Side};
+use usagi_pkg::{Error, ObjectFlags, ObjectPattern, Package, Packages, SearchPath};
 
 use super::obj::{is_class, not_found};
 use super::{
@@ -33,8 +33,17 @@ pub fn diff(
     // A package's references to its own objects include its name: named
     // the same, the two compare equal.
     old_package.name = new_package.name.clone();
-    let old = Input::new(old, &old_path, old_package);
-    let new = Input::new(new, &new_path, new_package);
+    // Each is read with the game it's in; one that isn't in a game (a
+    // package built elsewhere) with the other's.
+    let mut old_paths = super::game::search_paths(&old_path);
+    let mut new_paths = super::game::search_paths(&new_path);
+    if old_paths.is_empty() {
+        old_paths = new_paths.clone();
+    } else if new_paths.is_empty() {
+        new_paths = old_paths.clone();
+    }
+    let old = Input::new(old, old_paths, old_package);
+    let new = Input::new(new, new_paths, new_package);
     let filtered = !args.objects.is_empty() || !args.class.is_empty();
     let (old_exports, new_exports) = if filtered {
         let (a, b) = select(args, &old.package, &new.package, &new.label)?;
@@ -42,7 +51,7 @@ pub fn diff(
     } else {
         (None, None)
     };
-    let diff = usagi_pkg::diff::diff(
+    let diff = usagi_pkg::diff::diff_with(
         &Side {
             packages: &old.packages,
             package: &old.package,
@@ -52,6 +61,10 @@ pub fn diff(
             packages: &new.packages,
             package: &new.package,
             exports: new_exports.as_deref(),
+        },
+        Options {
+            positions: args.positions,
+            match_case: args.match_case,
         },
     );
     let view = View {
@@ -265,12 +278,11 @@ struct Input {
 }
 
 impl Input {
-    /// `package`, read from `path` (or its place in the working tree), and
-    /// the packages of the game that's in.
-    fn new(label: String, path: &Path, package: Package) -> Input {
+    /// `package`, and the packages found by `paths`, its game's.
+    fn new(label: String, paths: Vec<SearchPath>, package: Package) -> Input {
         // The package itself first, so that the classes it declares are
         // found in it rather than in the game's copy.
-        let packages = Packages::new(super::game::search_paths(path));
+        let packages = Packages::new(paths);
         let package = packages.add(package);
         Input {
             label,
@@ -487,6 +499,14 @@ enum Item {
         sign: Sign,
         name: String,
         value: String,
+    },
+    /// A hunk of the lines of a class's, state's, function's or struct's
+    /// code that differ: its header (`@@ -1,4 +1,5 @@`), and each line
+    /// with its sign (`None` for a line around a change).
+    Code {
+        object: String,
+        header: String,
+        lines: Vec<(Option<Sign>, String)>,
     },
     /// Why an export's properties couldn't all be read, in the old package
     /// or the new.
@@ -725,12 +745,7 @@ impl View<'_> {
             .iter()
             .filter(|p| self.all || !p.is_volatile());
         for property in shown {
-            let (sign, value) = match (&property.old, &property.new) {
-                (None, Some(new)) => (Sign::Added, new.clone()),
-                (Some(old), None) => (Sign::Removed, old.clone()),
-                (Some(old), Some(new)) => (Sign::Changed, format!("{} -> {}", old, new)),
-                (None, None) => unreachable!("a property is in one of them"),
-            };
+            let (sign, value) = sign_and_value(&property.old, &property.new);
             let value = if property.is_volatile() {
                 format!("{} (volatile)", value)
             } else {
@@ -742,6 +757,50 @@ impl View<'_> {
                 name: property.name.clone(),
                 value,
             });
+        }
+        for field in &export.declaration {
+            let (sign, value) = sign_and_value(&field.old, &field.new);
+            items.push(Item::Property {
+                object: reference.clone(),
+                sign,
+                name: field.name.clone(),
+                value,
+            });
+        }
+        if let Some(Change { old, new }) = &export.code {
+            // Compared by what's stored; shown with notes, such as natives'
+            // names.
+            let keys = |lines: &[CodeLine]| -> Vec<String> {
+                lines.iter().map(|l| l.key.clone()).collect()
+            };
+            let (old_keys, new_keys) = (keys(old), keys(new));
+            let old_keys: Vec<&str> = old_keys.iter().map(String::as_str).collect();
+            let new_keys: Vec<&str> = new_keys.iter().map(String::as_str).collect();
+            let diff = similar::TextDiff::from_slices(&old_keys, &new_keys);
+            for hunk in diff.unified_diff().context_radius(3).iter_hunks() {
+                let lines = hunk
+                    .iter_changes()
+                    .map(|change| match change.tag() {
+                        similar::ChangeTag::Delete => {
+                            let i = change.old_index().expect("a deleted line is old");
+                            (Some(Sign::Removed), old[i].text.clone())
+                        }
+                        similar::ChangeTag::Insert => {
+                            let i = change.new_index().expect("an inserted line is new");
+                            (Some(Sign::Added), new[i].text.clone())
+                        }
+                        similar::ChangeTag::Equal => {
+                            let i = change.new_index().expect("an equal line is new");
+                            (None, new[i].text.clone())
+                        }
+                    })
+                    .collect();
+                items.push(Item::Code {
+                    object: reference.clone(),
+                    header: hunk.header().to_string(),
+                    lines,
+                });
+            }
         }
         if let Some(Change { old, new }) = export.native {
             let change = if old == new {
@@ -828,6 +887,15 @@ impl View<'_> {
                     value,
                     ..
                 } => writeln!(out, "      {} {}={}", sign(*s), name, value)?,
+                Item::Code { header, lines, .. } => {
+                    writeln!(out, "      {}", style.paint(CYAN, header.trim_end()))?;
+                    for (s, line) in lines {
+                        match s {
+                            Some(s) => writeln!(out, "      {}{}", sign(*s), line)?,
+                            None => writeln!(out, "       {}", line)?,
+                        }
+                    }
+                }
                 Item::Error { side, message, .. } => writeln!(
                     out,
                     "      {} {}",
@@ -872,6 +940,13 @@ impl View<'_> {
                     name,
                     value,
                 } => writeln!(out, "{} {} {}={}", sign.text(), object, name, value)?,
+                Item::Code { object, lines, .. } => {
+                    for (sign, line) in lines {
+                        if let Some(sign) = sign {
+                            writeln!(out, "{} {} Code: {}", sign.text(), object, line)?;
+                        }
+                    }
+                }
                 Item::Error {
                     object,
                     side,
@@ -1013,6 +1088,17 @@ impl View<'_> {
                 native["changed"] = json!(true);
                 native
             })),
+            "declaration": export
+                .declaration
+                .iter()
+                .map(|p| json!({ "name": p.name, "old": p.old, "new": p.new }))
+                .collect::<Vec<_>>(),
+            "code": change(export.code.as_ref().map(|c| {
+                let text = |lines: &[CodeLine]| -> Vec<String> {
+                    lines.iter().map(|l| l.text.clone()).collect()
+                };
+                json!({ "old": text(&c.old), "new": text(&c.new) })
+            })),
             "old_error": error_json(&export.old_error),
             "new_error": error_json(&export.new_error),
         });
@@ -1025,6 +1111,16 @@ impl View<'_> {
             );
         }
         object
+    }
+}
+
+/// A property's or field's sign and value: `new`, `old`, or `old -> new`.
+fn sign_and_value(old: &Option<String>, new: &Option<String>) -> (Sign, String) {
+    match (old, new) {
+        (None, Some(new)) => (Sign::Added, new.clone()),
+        (Some(old), None) => (Sign::Removed, old.clone()),
+        (Some(old), Some(new)) => (Sign::Changed, format!("{} -> {}", old, new)),
+        (None, None) => unreachable!("a property is in one of them"),
     }
 }
 

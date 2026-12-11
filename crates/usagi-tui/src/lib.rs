@@ -6,6 +6,7 @@
 
 mod app;
 mod classes;
+mod code;
 mod data;
 mod details;
 mod fold;

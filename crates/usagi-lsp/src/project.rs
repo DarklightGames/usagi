@@ -212,9 +212,9 @@ struct Indexed {
 pub struct Projects {
     /// By the source roots.
     indexed: HashMap<Vec<PathBuf>, Indexed>,
-    /// The classes the compiled packages of each game declare, by its
-    /// folder, in lowercase; `None` if the game can't be found.
-    compiled: HashMap<PathBuf, Option<HashSet<String>>>,
+    /// Each game's compiled packages, and the classes they declare, in
+    /// lowercase, by its folder; `None` if the game can't be found.
+    compiled: HashMap<PathBuf, Option<(usagi_pkg::Packages, HashSet<String>)>>,
     /// The project of full tables a rename's check built, for the rename
     /// that follows it.
     renaming: Option<Renaming>,
@@ -568,12 +568,18 @@ impl Projects {
         let is_compiled = |name: &str| {
             compiled
                 .as_ref()
-                .is_some_and(|names| names.contains(&name.to_lowercase()))
+                .is_some_and(|(_, names)| names.contains(&name.to_lowercase()))
+        };
+        let objects = |class: &str, path: &str| {
+            compiled
+                .as_ref()
+                .map(|(packages, _)| packages.objects_named(class, path))
+                .unwrap_or_default()
         };
         let library = usagi_runtime::NoLibrary;
         let mut context = Context::new(project, &library);
         if compiled.is_some() {
-            context = context.with_compiled(&is_compiled);
+            context = context.with_compiled(&is_compiled).with_objects(&objects);
         }
         let enabled = |lint| request.lints.contains(&lint);
         Some(project_lint::lint_selected(
@@ -590,12 +596,13 @@ fn read(path: &Path) -> Option<String> {
     Some(usagi_core::source::decode(&std::fs::read(path).ok()?))
 }
 
-/// The names of the classes the compiled packages of the game at `dir`
-/// declare, if it's a game.
-fn compiled_classes(dir: &Path) -> Option<HashSet<String>> {
+/// The compiled packages of the game at `dir`, and the names of the
+/// classes they declare, if it's a game.
+fn compiled_classes(dir: &Path) -> Option<(usagi_pkg::Packages, HashSet<String>)> {
     let game = usagi_runtime::Game::find(dir)?;
     let packages = usagi_pkg::Packages::new(game.paths);
-    Some(usagi_runtime::class_names(&packages))
+    let names = usagi_runtime::class_names(&packages);
+    Some((packages, names))
 }
 
 impl Indexed {

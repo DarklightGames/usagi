@@ -101,6 +101,7 @@ fn error(message: String, span: Range<usize>) -> ProgramError {
         severity: ProgramErrorSeverity::Error,
         lint: None,
         fix: None,
+        choices: Vec::new(),
     }
 }
 

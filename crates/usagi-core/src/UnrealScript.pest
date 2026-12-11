@@ -18,13 +18,21 @@ identifier = @{ qualified_identifier | unqualified_identifier }
 
 // literals
 hex_digits = { ASCII_HEX_DIGIT+ }
-integer_literal_decimal = @{ digit+ }
+// UCC reads a number while it has digits, `.`, `X` and `A` to `F` (in any
+// case), and its value from what `appAtoi` or `appAtof` read of it: `38f` is
+// 38, and `1E` is 1.
+hex_letter = _{ 'a'..'f' | 'A'..'F' }
+integer_literal_decimal = @{ digit ~ (digit | hex_letter)* }
 integer_literal_hexadecimal = { ^"0x" ~ hex_digits }
 numeric_sign = { "-" | "+" }
 integer_literal = { numeric_sign? ~ (integer_literal_hexadecimal | integer_literal_decimal) }
 
-float_literal_decimal = @{ (digit+ ~ "." ~ digit*) | ("." ~ digit+) }
-float_literal_scientific = @{ digit+ ~ ("." ~ digit*)? ~ ^"e" ~ ("+" | "-")? ~ digit+ }
+// An exponent with a sign isn't part of the number to UCC: `+` and `-` end
+// it, so `1.5E+3` is `1.5E` (1.5) plus 3 (see PERMISSIVE_PARSING.md). A
+// number with an exponent but no `.` (`1E5`) is an int, read by `appAtoi`:
+// 1.
+float_literal_decimal = @{ ((digit+ ~ "." ~ digit*) | ("." ~ digit+)) ~ ^"e"? }
+float_literal_scientific = @{ ((digit+ ~ "." ~ digit*) | ("." ~ digit+)) ~ ^"e" ~ digit+ }
 
 // has to have *either* the decimal or the E in order to be a float literal!
 // A number with more than one decimal point (e.g. `0.0.5`), which UE2's

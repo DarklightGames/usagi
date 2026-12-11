@@ -28,6 +28,10 @@ pub struct Make<'a> {
     pub user_ini: Option<&'a Ini>,
     /// Leave out what can't be resolved, instead of failing.
     pub lenient: bool,
+    /// Fail on what UCC would compile but may compile differently from one
+    /// build to another: an object reference that several objects match
+    /// (S025). Otherwise it's a warning.
+    pub strict: bool,
     /// Dumps of UCC's global tables (see `Builder::with_global_tables`).
     pub global_order: Vec<String>,
     pub global_names: Vec<String>,
@@ -60,8 +64,31 @@ pub struct Make<'a> {
 }
 
 /// A package's source files, each read and parsed: what it warns about, the
-/// packages its `#exec OBJ LOAD` lines load, and the source.
-type Parsed = Vec<(Vec<String>, Vec<String>, Result<Source, String>)>;
+/// packages its `#exec OBJ LOAD` lines load, the objects it refers to by
+/// their paths, what it does that UCC reads otherwise than it looks (S026,
+/// a warning, or an error in strict mode), and the source.
+type Parsed = Vec<(
+    Vec<String>,
+    Vec<String>,
+    Vec<ObjectReference>,
+    Vec<Misread>,
+    Result<Source, String>,
+)>;
+
+/// A number whose exponent UCC doesn't read (S026): where, `file:line`, and
+/// what the lint says of it.
+struct Misread {
+    at: String,
+    message: String,
+}
+
+/// An object a source file refers to by its path (`SoundGroup'Pkg.Name'`),
+/// with where: `file:line`.
+struct ObjectReference {
+    at: String,
+    class: String,
+    path: String,
+}
 
 #[derive(Default)]
 struct Ahead {
@@ -84,6 +111,7 @@ impl<'a> Make<'a> {
             system_ini,
             user_ini,
             lenient: false,
+            strict: false,
             global_order: Vec::new(),
             global_names: Vec::new(),
             global_objects: Vec::new(),
@@ -229,11 +257,19 @@ impl<'a> Make<'a> {
             .unwrap_or(self.edit_packages.len());
         let parsed = self.parsed(classes);
         let mut sources = Vec::new();
+        let mut references = Vec::new();
         let mut obj_loaded = self.obj_loaded.lock().expect("lock");
-        for (warnings, loads, source) in parsed {
+        for (warnings, loads, objects, misread, source) in parsed {
             for warning in warnings {
                 warn(warning);
             }
+            for Misread { at, message } in misread {
+                if self.strict {
+                    return Err(format!("{at}: error: {message}"));
+                }
+                warn(format!("{at}: warning: {message}"));
+            }
+            references.extend(objects);
             for package in loads {
                 if !obj_loaded.iter().any(|p| p.eq_ignore_ascii_case(&package)) {
                     obj_loaded.push(package);
@@ -250,6 +286,7 @@ impl<'a> Make<'a> {
             .collect();
         // Compiled packages go first on the search path, so later ones see them.
         let packages = self.packages(out);
+        check_references(name, &references, &packages, self.strict, warn)?;
         let file = out.join(format!("{name}.u"));
         let cached = self.cache.as_ref();
         let key = cached
@@ -524,6 +561,35 @@ impl<'a> Make<'a> {
     }
 }
 
+/// Warns about the object references that several objects match, as S025
+/// does, or in strict mode fails on the first. References to the package
+/// being made, `name`, aren't checked: its objects are being made.
+fn check_references(
+    name: &str,
+    references: &[ObjectReference],
+    packages: &usagi_pkg::Packages,
+    strict: bool,
+    warn: &mut dyn FnMut(String),
+) -> Result<(), String> {
+    for reference in references {
+        let package = reference.path.split('.').next().unwrap_or_default();
+        if package.eq_ignore_ascii_case(name) {
+            continue;
+        }
+        let found = packages.objects_named(&reference.class, &reference.path);
+        if found.len() < 2 {
+            continue;
+        }
+        let message =
+            usagi_core::project_lint::ambiguity(&reference.class, &reference.path, &found);
+        if strict {
+            return Err(format!("{}: error: {message}", reference.at));
+        }
+        warn(format!("{}: warning: {message}", reference.at));
+    }
+    Ok(())
+}
+
 /// Reads and parses each source file in `classes`, all at once, in the
 /// order UCC imports them.
 fn parse_folder(classes: &Path) -> Parsed {
@@ -536,22 +602,43 @@ fn parse_folder(classes: &Path) -> Parsed {
         .map(|file| {
             let mut warnings = Vec::new();
             let mut loads = Vec::new();
+            let mut references = Vec::new();
+            let mut misread = Vec::new();
             let source = (|| {
                 let bytes = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
                 let text = decode(&bytes);
                 check_execs(file, &text, &mut |w| warnings.push(w), &mut |p| {
                     loads.push(p)
                 })?;
-                let program = usagi_core::parse_program_with_precedences(
+                let parsed = usagi_core::parse_program_with_precedences(
                     &text,
                     &Default::default(),
                     &precedences,
                 )
-                .map_err(|e| format!("{}: {e:?}", file.display()))?
-                .program;
-                Ok(Source { text, program })
+                .map_err(|e| format!("{}: {e:?}", file.display()))?;
+                let lines = usagi_core::LineIndex::new(&text);
+                let at = |start| format!("{}:{}", file.display(), lines.line(start));
+                for error in &parsed.errors {
+                    if error.lint == Some(usagi_core::Lint::MisreadExponent) {
+                        misread.push(Misread {
+                            at: at(error.span.start),
+                            message: error.message.clone(),
+                        });
+                    }
+                }
+                for reference in parsed.symbols.object_references() {
+                    references.push(ObjectReference {
+                        at: at(reference.span.start),
+                        class: reference.class.clone(),
+                        path: reference.path.clone(),
+                    });
+                }
+                Ok(Source {
+                    text,
+                    program: parsed.program,
+                })
             })();
-            (warnings, loads, source)
+            (warnings, loads, references, misread, source)
         })
         .collect()
 }
@@ -639,6 +726,101 @@ fn check_execs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn references_that_several_objects_match() {
+        // `Snd.u`, with a sound `Fire` in two groups, and `Other` in one.
+        let mut editor = usagi_pkg::PackageEditor::create("Snd", 0x9E2A_83C1, 128, 0).unwrap();
+        let audio = editor
+            .import("Core", "Package", usagi_pkg::ObjectRef::Null, "Audio")
+            .unwrap();
+        let sound = editor.import("Core", "Class", audio, "Sound").unwrap();
+        let flags = usagi_pkg::ObjectFlags(0x0007_0004);
+        for group in ["Tank1", "Tank2"] {
+            let group = editor.group(group).unwrap();
+            editor.add_empty(sound, group, "Fire", flags);
+        }
+        let group = editor.group("Tank1").unwrap();
+        editor.add_empty(sound, group, "Other", flags);
+        let packages = usagi_pkg::Packages::new(Vec::new());
+        let snd = editor.snapshot(&packages).unwrap();
+        packages.add(snd);
+
+        let reference = |at: &str, path: &str| ObjectReference {
+            at: at.to_string(),
+            class: "Sound".to_string(),
+            path: path.to_string(),
+        };
+        let references = [
+            reference("A.uc:3", "Snd.Fire"),
+            reference("A.uc:4", "Snd.Other"),
+            reference("A.uc:5", "Snd.Tank1.Fire"),
+            // The package being made isn't checked.
+            reference("A.uc:6", "MyPkg.Fire"),
+            reference("A.uc:7", "Snd.Fire"),
+        ];
+        let mut warnings = Vec::new();
+        let check = |strict, warnings: &mut Vec<String>| {
+            check_references("MyPkg", &references, &packages, strict, &mut |w| {
+                warnings.push(w)
+            })
+        };
+        check(false, &mut warnings).unwrap();
+        let message = "`Sound'Snd.Fire'` matches 2 objects (Snd.Tank1.Fire, Snd.Tank2.Fire), \
+            and UCC takes whichever it loaded last: write the full path of the one meant";
+        assert_eq!(
+            warnings,
+            [
+                format!("A.uc:3: warning: {message}"),
+                format!("A.uc:7: warning: {message}")
+            ]
+        );
+        // Strict: an error, at the first.
+        let mut none = Vec::new();
+        assert_eq!(
+            check(true, &mut none).unwrap_err(),
+            format!("A.uc:3: error: {message}")
+        );
+        assert!(none.is_empty());
+    }
+
+    #[test]
+    fn object_references_are_found_in_the_sources() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("A.uc"),
+            "class A extends Object;\n\ndefaultproperties\n{\n    S=Sound'Snd.Fire'\n}\n",
+        )
+        .unwrap();
+        let parsed = parse_folder(dir.path());
+        let (_, _, references, _, source) = &parsed[0];
+        assert!(source.is_ok());
+        let reference = &references[0];
+        assert_eq!(
+            (reference.class.as_str(), reference.path.as_str()),
+            ("Sound", "Snd.Fire")
+        );
+        assert!(reference.at.ends_with("A.uc:5"), "{}", reference.at);
+    }
+
+    #[test]
+    fn misread_exponents_are_found_in_the_sources() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("A.uc"),
+            "class A extends Object;\n\nfunction float F()\n{\n    return 1.5E+3;\n}\n",
+        )
+        .unwrap();
+        let parsed = parse_folder(dir.path());
+        let (_, _, _, misread, source) = &parsed[0];
+        assert!(source.is_ok());
+        assert_eq!(misread.len(), 1);
+        assert!(misread[0].at.ends_with("A.uc:5"), "{}", misread[0].at);
+        assert_eq!(
+            misread[0].message,
+            "UCC reads `1.5E+3` as `1.5 + 3`, not 1.5e3"
+        );
+    }
 
     #[test]
     fn obj_load_lines_name_their_package() {

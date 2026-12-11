@@ -351,6 +351,26 @@ A build does the following:
     mod folder or the game directory. A package that failed to compile isn't
     recorded, so it's rebuilt next time.
 
+#### Ambiguous object references
+
+With `--compiler=usagi`, before compiling a package, a build checks each
+object its sources refer to by path (`SoundGroup'Vehicle_Weapons.75mm_L_fire01'`,
+in code or in `defaultproperties`), as lint S025 (`ambiguous-object-reference`)
+does: when more than one object in the packages loaded matches it (the
+object in several groups, as UCC finds an object by its name anywhere inside
+the path's package), UCC takes whichever it loaded last, and which that is can
+change from one build to another. Each is a warning,
+`<file>:<line>: warning: ... matches 2 objects (...)`, or, with strict rules
+(`--strict`, or `strict = true`), an error that stops the build. References to
+the package being compiled aren't checked.
+
+In the same way, a number whose exponent UCC doesn't read (lint S026,
+`misread-exponent`: `1.401298E-45f` is `1.401298 - 45`) is compiled as UCC
+compiles it, with a warning, or with strict rules, an error.
+
+UCC's builds aren't checked; run
+`usagi lint`, which reports S025 and S026 by default, for them.
+
 #### Reusing compiled packages
 
 With `--compiler=usagi`, a build keeps each package it compiles in
@@ -439,6 +459,7 @@ removed (step 3), even if it matches `locked`. Nothing is locked by default.
 | `--ignore-dependencies` | Don't rebuild the packages after one that changed. |
 | `--no-cache` | With `--compiler=usagi`, compile every out-of-date package, rather than using one compiled before again (see [Reusing compiled packages](#reusing-compiled-packages)). |
 | `--check` | Parse the sources before compiling, and stop if a file doesn't parse. |
+| `--strict` / `--no-strict` | Apply strict rules, or don't (overrides `strict`): with `--check`, a file that permissive parsing would recover from doesn't parse; with `--compiler=usagi`, an object reference that several objects match, or a number whose exponent UCC doesn't read (S026), is an error (see [Ambiguous object references](#ambiguous-object-references)). |
 | `-v`, `--verbose` | Show all of UCC's output. |
 | `--progress WHEN` | When to show live progress bars: `auto` (the default: when standard output is a terminal), `always` or `never`. Overrides `build.progress`. |
 
@@ -913,6 +934,8 @@ as its tag allows, which for some arrays is a guess.
 | `--class CLASS,...` | Only objects of these classes: by name (`Texture`) or with their package (`Engine.Texture`), in any case. Subclasses don't match. Can be given more than once. |
 | `--property NAME,...` | Only these properties, in any case. In the text format, the objects are shown as a table. Can be given more than once. |
 | `--raw` | Show where each property is in the object's data, its type, its size and its value's bytes. Text format only. |
+| `--code` | Show classes', states' and functions' bytecode, disassembled, instead of their properties. See [Code](#code). |
+| `--positions` | With `--code`, also show where the source of each object and statement is: its line and text position, and the lines of `assert`s and debug info. |
 | `--format text\|t3d\|concise\|json\|toml` | How to print the properties. Default: `text`. |
 
 `text` prints each object as T3D, as UnrealEd exports objects, after a
@@ -1052,6 +1075,111 @@ out of range), the properties before the problem are shown, then the
 problem: as a comment in T3D, a line in `--raw`, `error` in JSON, and `?` in a
 table for a property that wasn't found. Each such problem is also reported on
 standard error, and the command exits with code 1.
+
+#### Code
+
+`--code` disassembles the bytecode of classes, states and functions: the
+code UCC compiled them to, read as the engine reads it (see
+[PACKAGE_FORMAT.md](PACKAGE_FORMAT.md#bytecode)). It's for checking what a
+compiler wrote, not for reading the script: the source is in the class's
+`ScriptText`.
+
+```sh
+usagi pkg obj System/Engine.u Engine.Pawn.TakeDamage --code
+usagi pkg obj System/Engine.u Engine.Pawn --code          # the class, its states and its functions
+usagi pkg obj System/Engine.u --code --class Function     # every function
+```
+
+An object asked for shows its own code and that of the states and functions
+in it, in the order of the export table; with no objects, every class,
+state and function in the package is shown. `--class` keeps only objects of
+those classes (`Class`, `State`, `Function`). A pattern with wildcards
+leaves out the objects it matches that have no code; an object without
+wildcards that has none is an error (exit code 2): `Enum'MyPkg.C.E' has no
+code: only classes, states and functions have`. `--code` works with the
+`text` and `json` formats only, and not with `--raw` or `--property` (exit
+code 2).
+
+`text` prints each object's reference as a comment, then a line for each
+statement: its offset in the code (as the engine lays it out in memory,
+where jumps point), its label, and the statement, with its operands in
+parentheses:
+
+```text
+// Function'MyPkg.C.F'
+0000      Let (LocalVariable L, Native 150 Base.Object.Less_IntInt [<] (IntZero, IntOne))
+000A      JumpIfNot L1 (BoolVariable (LocalVariable L))
+0013  L1: Assert (False)
+0017      Return (IntConst 1)
+001D      EndOfScript
+```
+
+- Each token is named as the engine names it, without `EX_`, with what it
+  stores: `IntConst 1`, `StringConst "..."` (with `\"`, `\\` and `\xNN` or
+  `\u{XXXX}` escapes), `NameConst 'Foo'`, floats exactly, `PrimitiveCast
+  IntToFloat`, `Context skip 5 size 4`, `Switch 4`, and so on.
+- An object is named by its name if it's inside the object shown (its
+  locals and parameters), and otherwise by its path (`Engine.Actor.Health`),
+  or `None`. This is the one place `pkg obj` doesn't write references as
+  `Class'...'`, to keep lines short.
+- A native call (`Native 150`) is followed by the function it calls, found
+  among the functions declared native in the package and in the packages it
+  imports (as the engine would have registered them), and an operator by
+  its symbol: `Base.Object.Less_IntInt [<]`. Where there's none, there's
+  nothing; where there's more than one, they're separated by `|`.
+- Where a jump goes (`Jump`, `JumpIfNot`, `Case`, `Iterator`, and a state's
+  label table) is a label: a state's label (`Begin`), or else `L1`, `L2`, ...
+  in order, or `@XXXX` (an offset) where it isn't the start of a statement.
+- The engine reads some tokens' operands differently from how they're
+  stored, and the listing follows the engine: a `BoolVariable`'s variable,
+  and a delegate call's arguments, follow it as the next tokens.
+- With `--positions`, the comment adds the object's line and text position
+  (`(line 10, text pos 100)`), an `Assert` its line (`Assert line 7`), and
+  `DebugInfo` (in packages compiled with `-debug`) its line and position.
+  Otherwise they're left out, so that code that's the same but for where
+  it is in the source reads the same.
+
+With colour, each kind of token has its own: control flow (`Jump`,
+`JumpIfNot`, `Switch`, `Case`, `Return`, `Stop`, `Assert`, iterators,
+`GotoLabel`, `Skip`) magenta; calls (`Native`, `VirtualFunction`,
+`FinalFunction`, `GlobalFunction`, `DelegateFunction`, `New`) blue, with a
+native's function bright blue and an operator's symbol bold; variables and
+assignments (`LocalVariable`, `InstanceVariable`, `Context`, `Let`, ...)
+cyan; constants green; and what does nothing (`Nothing`, `EndOfScript`,
+`LabelTable`, `DebugInfo`) dimmed. Labels are bold yellow, and where a jump
+goes yellow, so a jump matches its label. Offsets, brackets and commas are
+dimmed; what's stored with a token (a variable's name, a number) and
+anything else (casts) keep the terminal's colour. A blank line separates
+objects.
+
+`json` prints an array with an object for each, with `reference`, `code`,
+and with `--positions`, `line` and `text_pos`. `code` is its statements as
+trees: each token is `{offset, op}`, with `note` (a native's function),
+`label`, `role` (what it is to its parent: `variable`, `value`, `condition`,
+`arg 1`, ...), `object` (the path of the object it refers to) or `jump` (the
+offset it jumps to), and `children` (its operands), where it has them:
+
+```json
+[
+  {
+    "reference": "Function'MyPkg.C.F'",
+    "code": [
+      {
+        "offset": 0,
+        "op": "Let",
+        "children": [
+          { "offset": 1, "op": "LocalVariable L", "role": "variable", "object": "MyPkg.C.F.L" },
+          { "offset": 6, "op": "Native 150", "note": "Base.Object.Less_IntInt [<]", "role": "value", "children": [...] }
+        ]
+      },
+      ...
+    ]
+  }
+]
+```
+
+An object whose code can't be read is reported on standard error, the
+others are shown, and the command exits with code 1.
 
 ### `usagi pkg defaults <PATH> [CLASSES]...`
 
@@ -1448,7 +1576,10 @@ package isn't in a revision.
 
 Properties are read by their declarations, found as for `pkg obj`, by the
 game the file is in. For `REV:PATH`, that's the game the file is in in the
-working tree, as it is now, not as it was in that revision.
+working tree, as it is now, not as it was in that revision. A file that isn't
+in a game (a package a compiler wrote somewhere else, to compare with the
+game's) is read with the other file's game, so that both are read by the
+same declarations.
 
 | Flag | Meaning |
 |---|---|
@@ -1459,6 +1590,8 @@ working tree, as it is now, not as it was in that revision.
 | `--offline` | Never download a package that isn't stored locally, such as an object in Git LFS that isn't in the local cache: fail instead. The default. |
 | `--online` | Let git download what the packages in revisions need, such as objects in Git LFS. The last of `--offline` and `--online` given counts. |
 | `--humanize` | Show sizes in units (`2.6 MB`). Text format only. |
+| `--positions` | Also compare where classes', states' and functions' source is: their lines and text positions, and the lines in their code. |
+| `--match-case` | Compare names, object paths and labels in the case they're spelled in. By default they match in any case. |
 | `--format text\|concise\|json` | How to print the differences. Default: `text`. |
 
 With `--object` or `--class`, only the objects are compared: the summary,
@@ -1466,6 +1599,14 @@ dependencies and imports are left out. An object without wildcards that's in
 neither package is an error (exit code 2), as in `pkg obj`.
 
 What's compared:
+
+Names are compared in any case, as the engine compares them (`FName`s
+ignore case): in property values, object references, what script objects
+declare and their code. Two packages can spell a name differently with
+nothing else changed, as a package keeps the spelling its compiler saw
+first. Strings in double quotes, and property comments, keep their case.
+`--match-case` compares names as they're spelled.
+
 
 - **The summary**: the tag, the version and licensee version, the package
   flags, the size (once decompressed), and the size of the `.uz2` file. With
@@ -1480,10 +1621,10 @@ What's compared:
   change. An object whose class changed is one removed and one added. For an
   object in both:
   - its data's size, its object flags, and the struct it extends (a class's
-    superclass). When its properties and native data are the same, a change
-    in its size is only how its object references and names are stored (an
-    index takes more bytes once it's 64 or more), and is shown only with
-    `--all`, except for a class, whose own data isn't compared;
+    superclass). When its properties and native data are the same (and
+    for a class, what it declares and its code), a change in its size is
+    only how its object references and names are stored (an index takes
+    more bytes once it's 64 or more), and is shown only with `--all`;
   - its properties (a class's default properties), as T3D, by name: added,
     removed or changed. A reference to an object is its path, so it's the same
     even when the object's index changed. A property whose saved value the
@@ -1508,11 +1649,26 @@ What's compared:
   - with `--all`, its index, where its data is, a size that changed only in
     how references are stored, and its volatile properties.
 
-  Classes are compared by their size, flags, superclass and default
-  properties, not their functions, states or bytecode. The other parts of a
-  class's script (functions, states, structs, property declarations, enums,
-  constants and its source text: objects of those classes in `Core`) are only
-  shown when they're added or removed.
+  A class, and the other parts of a class's script (functions, states,
+  structs, property declarations, enums, constants and its source text:
+  objects of those classes in `Core`), are compared by what they declare and
+  by their code, not by their bytes:
+  - what they declare, as named values: a class's flags, GUID,
+    dependencies, package imports, `within`, config name and hidden
+    categories; a state's probe and ignore masks, label table and flags; a
+    function's flags, native number, operator precedence and parameters'
+    size and count; a struct's flags and the names of its fields; an
+    enum's names; a constant's value; a property's type, array size,
+    flags, category, replication offset and comment; and a text buffer's
+    lines and CRC. A class's dependencies' CRCs, and with every struct
+    (class, state, function) its line and text position, are compared only
+    with `--positions`;
+  - their code, disassembled as `pkg obj --code` shows it, as a diff of the
+    lines. Natives are compared by their numbers, not the functions found
+    for them, so that a package compared outside its game is the same.
+    Without `--positions`, the lines in the code (`Assert`, `DebugInfo`)
+    aren't compared either, so that a change to the source that leaves the
+    code as it was (a comment added) isn't a change.
 
 `text` prints the files' names, then a section for each kind of difference,
 with `+` for what was added, `-` for what was removed and `~` for what
@@ -1541,6 +1697,23 @@ Exports
       Native data  2 -> 3 bytes (+1)
 ```
 
+What an object declares is shown as its properties are (`~
+FunctionFlags=0x00000001 -> 0x00000000`), and its code as a unified diff, as
+`git diff` shows one, with three lines around each change, in cyan with
+colour:
+
+```text
+  ~ Function'MyPkg.C.F'
+      ~ FunctionFlags=0x00000001 -> 0x00000000
+      @@ -1,5 +1,5 @@
+       Let (LocalVariable L, Native 150 Base.Object.Less_IntInt [<] (IntZero, IntOne))
+       JumpIfNot L1 (BoolVariable (LocalVariable L))
+       L1: Assert (False)
+      -Return (IntConst 2)
+      +Return (IntConst 1)
+       EndOfScript
+```
+
 Objects are sorted by path, then class, ignoring case. An object added or
 removed shows the size of its data. Native data that changed but is the same
 size is `Native data  32786 bytes (changed)`. With `--humanize`, sizes are in
@@ -1563,6 +1736,9 @@ object can be listed for its `Index` and `Offset` alone, and the summary adds
 + Combiner'MyMod.UI.Bar' USize=256
 ~ Combiner'MyMod.UI.Bar' Native data: 2 -> 3 bytes (+1)
 ```
+
+Code is a line for each line added or removed: `- Function'MyPkg.C.F' Code:
+Return (IntConst 2)`.
 
 `json` prints an object:
 
@@ -1593,6 +1769,8 @@ object can be listed for its `Index` and `Offset` alone, and the summary adds
         { "name": "USize", "old": null, "new": "256", "volatile": null }
       ],
       "native": { "old": 2, "new": 3, "delta": 1, "changed": true },
+      "declaration": [],
+      "code": null,
       "old_error": null,
       "new_error": null
     },
@@ -1615,7 +1793,10 @@ object can be listed for its `Index` and `Offset` alone, and the summary adds
   `{old, new}` or `null`. Property values are T3D text, and `null` where the
   property isn't stored. A property's `volatile` is why it's volatile, or
   `null`; volatile properties are only listed with `--all`. `native` is
-  `null` if the native data didn't change.
+  `null` if the native data didn't change. `declaration` is what a script
+  object declares that changed, `[{name, old, new}]`, with `null` for what
+  one doesn't declare. `code` is `{old, new}`, each the lines of its code,
+  if it changed, or `null`.
   With `--all`, an export also has `offset`, and `encoded_size`: its sizes
   when only how its references are stored changed (and then `size` is
   `null`), or `null`.
@@ -1681,7 +1862,8 @@ Every setting is optional.
 include = ["*/Classes"]
 # Skip files matching these globs.
 exclude = ["Engine", "UnrealGame/**/Old*.uc"]
-# Treat recovered problems as errors.
+# Treat recovered problems as errors; and with usagi's compiler, object
+# references that several objects match.
 strict = false
 # How many files to parse at once. Default: half the logical CPUs.
 jobs = 6

@@ -24,6 +24,14 @@ use crate::ast::{FunctionTypeType, PodType, VarModifier};
 use crate::project::{ClassId, Declaration, Lookup, Parent, Project};
 use crate::symbols::{Namespace, ScopeKind, SymbolKind, TypeRef};
 
+/// A class property's type: it holds a `Core.Class`.
+fn class_type() -> Type {
+    Type::Object {
+        class: Some("Core.Class".to_string()),
+        meta_class: None,
+    }
+}
+
 /// The library of classes a project's source extends but doesn't have: a
 /// game's packages, whose classes are named by their paths (`Engine.Actor`).
 pub type Library<'p> = dyn ClassLibrary<Class = String> + Sync + 'p;
@@ -255,7 +263,10 @@ impl<'p> SourceClasses<'p> {
                 PodType::Bool => Type::Bool,
             },
             TypeRef::Array(inner) => Type::Array(Box::new(self.resolve(class, inner))),
-            TypeRef::Class(_) => Type::OBJECT,
+            // `class<...>`, and `class`: a class property, which holds a
+            // `Core.Class`.
+            TypeRef::Class(_) => class_type(),
+            TypeRef::Named(name) if name.eq_ignore_ascii_case("class") => class_type(),
             TypeRef::Named(name) if name.eq_ignore_ascii_case("pointer") => Type::Pointer,
             TypeRef::Named(name) => match self.project.resolve_type(class, name.as_str()) {
                 Lookup::Found(found) => self.declared_type(found),

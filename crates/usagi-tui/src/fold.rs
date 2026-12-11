@@ -26,6 +26,14 @@ pub struct Row {
     pub open: bool,
     /// The object it refers to, by path, if it's one; Enter goes to it.
     pub target: Option<String>,
+    /// The row it jumps to, by its [`anchor`](Row::anchor), if it's one;
+    /// Enter selects it.
+    pub jump: Option<String>,
+    /// What identifies it as a place to jump to.
+    pub anchor: Option<String>,
+    /// Its name and value in colour, if they're coloured: the same text
+    /// as `name` and `value`.
+    pub styled: Option<(Vec<Span<'static>>, Vec<Span<'static>>)>,
 }
 
 impl Row {
@@ -47,6 +55,25 @@ impl Row {
     /// A row that refers to the object at `path`, if it's one.
     pub fn refers(mut self, path: Option<String>) -> Row {
         self.target = path;
+        self
+    }
+
+    /// A row that jumps to the row whose anchor is `anchor`.
+    pub fn jumps(mut self, anchor: impl Into<String>) -> Row {
+        self.jump = Some(anchor.into());
+        self
+    }
+
+    /// A row whose name and value are these spans, coloured: their text
+    /// is its name and value.
+    pub fn styled(mut self, name: Vec<Span<'static>>, value: Vec<Span<'static>>) -> Row {
+        self.styled = Some((name, value));
+        self
+    }
+
+    /// A row that can be jumped to by `anchor`.
+    pub fn anchored(mut self, anchor: impl Into<String>) -> Row {
+        self.anchor = Some(anchor.into());
         self
     }
 }
@@ -139,9 +166,18 @@ impl FoldList {
                     self.state.select(parent);
                 }
             }
-            KeyCode::Enter => match row.target {
-                Some(path) => return Action::Open(path),
-                None => self.set_open(!row.open),
+            KeyCode::Enter => match (row.target, &row.jump) {
+                (Some(path), _) => return Action::Open(path),
+                (None, Some(jump)) => {
+                    let found = self
+                        .rows
+                        .iter()
+                        .position(|r| r.anchor.as_ref() == Some(jump));
+                    if found.is_some() {
+                        self.state.select(found);
+                    }
+                }
+                (None, None) => self.set_open(!row.open),
             },
             _ => {}
         }
@@ -172,10 +208,21 @@ impl FoldList {
                 (Some(_), false) => "▸ ",
                 (Some(_), true) => "▾ ",
             };
-            TableRow::new([
-                Cell::from(format!("{}{}{}", "  ".repeat(row.depth), marker, row.name)),
-                Cell::from(row.value.as_str()),
-            ])
+            let indent = format!("{}{}", "  ".repeat(row.depth), marker);
+            match &row.styled {
+                Some((name, value)) => TableRow::new([
+                    Cell::from(Line::from(
+                        std::iter::once(Span::raw(indent))
+                            .chain(name.iter().cloned())
+                            .collect::<Vec<_>>(),
+                    )),
+                    Cell::from(Line::from(value.clone())),
+                ]),
+                None => TableRow::new([
+                    Cell::from(format!("{}{}", indent, row.name)),
+                    Cell::from(row.value.as_str()),
+                ]),
+            }
         });
         let mut window =
             TableState::default().with_selected(self.state.selected().map(|s| s - offset));
@@ -188,9 +235,23 @@ impl FoldList {
             list,
             &mut window,
         );
-        // A reference: say what Enter goes to.
-        if let Some(row) = self.selected().filter(|r| r.target.is_some()) {
-            let text = format!("Enter: go to {}", row.value);
+        // A reference or a jump: say what Enter goes to.
+        let text = match self.selected() {
+            // Its value, if it names the object; otherwise its path.
+            Some(Row {
+                target: Some(path),
+                value,
+                ..
+            }) if value.contains(path.as_str()) => Some(format!("Enter: go to {}", value)),
+            Some(Row {
+                target: Some(path), ..
+            }) => Some(format!("Enter: go to {}", path)),
+            Some(Row {
+                jump: Some(jump), ..
+            }) => Some(format!("Enter: jump to {}", jump)),
+            _ => None,
+        };
+        if let Some(text) = text {
             frame.render_widget(Paragraph::new(Line::from(Span::styled(text, DIM))), footer);
         }
     }

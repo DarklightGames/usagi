@@ -223,7 +223,9 @@ runs against, so it should say which packages it checked.
    - parsing after a pause;
    - syntax errors, recovered problems, and the lints selected for the file,
      as `usagi lint` reports them for that file;
-   - quick fixes from lints' `Fix`es, and `source.fixAll.usagi` for every
+   - quick fixes from lints' `Fix`es, one for each of a problem's
+     `choices` too (none of them preferred: S025's, one for each object an
+     ambiguous reference may mean), and `source.fixAll.usagi` for every
      safe fix;
    - document formatting;
    - the VS Code extension.

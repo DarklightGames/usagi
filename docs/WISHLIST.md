@@ -105,9 +105,6 @@ across the hierarchy. Things to settle first:
 
 ### `pkg diff`
 
-* Compare classes by what's in them: functions, states and variables added
-  or removed, signatures and flags changed, and bytecode changed (or a
-  disassembled diff of it).
 * Read more native data rather than comparing its bytes, so that it isn't a
   change when only the rest of the package moved or its names were
   reordered: static meshes, skeletal meshes and animations.
@@ -215,6 +212,10 @@ across the hierarchy. Things to settle first:
   half-built packages from `System/` (the next build removes them now).
 * Work when run from inside a mod folder, by finding the game directory above it.
 * Run UCC on Windows at a lower priority too.
+* Build packages with debug info (UCC's `-debug`), with usagi's compiler
+  too: the `EX_DebugInfo` tokens UCC writes around statements and calls
+  (`bEmitDebugInfo`, `Editor/Src/UnScrCom.cpp`), so that `pkg diff` can
+  check a debug build against UCC's. `pkg obj --code` already reads them.
 
 ## Extended Language Specification (UnrealScriptPlus?)
 
