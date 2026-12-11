@@ -16,6 +16,7 @@ mod compile;
 mod declare;
 mod defaults;
 mod env;
+mod exec;
 mod import;
 mod link;
 pub mod make;

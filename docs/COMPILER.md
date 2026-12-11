@@ -117,6 +117,35 @@ the dependencies' `ScriptTextCRC`, and when `EX_DebugInfo` is written.
 Where it doesn't, the compiler can differ, but the closer it is, the easier
 it is to test.
 
+### 7. `#exec` commands
+
+A class's `#exec`, `#AlwaysExec` and `#ForceExec` lines are commands to
+UCC's editor, which it runs as it parses the class when it makes the
+package from scratch, as `ucc make` does (`FScriptCompiler::CompileDirective`,
+`Editor/Src/UnScrCom.cpp:3730`). Most import an asset into the package being
+compiled. `src/exec.rs` reads them as UCC does:
+
+- A line is a directive the lexer finds, so one in a comment or a string
+  isn't taken. Its command runs to a `//` or `/*` comment (`GetRawToken`).
+- The command is the one `UEditorEngine::SafeExec` (`Editor/Src/UnEdSrv.cpp:387`)
+  would run, with its aliases: `OBJ LOAD` is `LOAD`; `AUDIO IMPORT` is the
+  `NEW SOUND` line it builds (the file written back unquoted, `GROUP=`
+  appended to the package); `FONT IMPORT` is `NEW FONTFACTORY`; `OBJ IMPORT
+  TYPE=` is `NEW STANDALONE`; `DECAANIM` and `DECAMESH` are `ANIM` and `MESH`
+  (`NODECA` is 1).
+- Arguments are found as `Parse` finds them (`Core/Src/UnMisc.cpp`): a key
+  in any case, anywhere in the line but only at the start of a word
+  (`FILE=` isn't found in `ANIVFILE=`); a quoted value runs to the closing
+  quote, with `\\` and `\"` escaped, any other to a space, tab or comma.
+  `NEW` takes the object's name from the file's when it has no `NAME=`.
+
+A command that `SafeExec` runs nothing for (`STATICMESH SETPROJECTION`, or
+`OBJ LOAD` with no `FILE=`) is ignored with a warning, as UCC ignores it.
+`OBJ LOAD FILE=` is ignored with a warning too, as packages are found
+without it, but the package it loads is noted: a bare name in code finds
+objects in it. Any other command is an error naming it (`TEXTURE IMPORT`,
+`NEW SOUND`): the package would be missing what it makes.
+
 ### Trying the compiler: `usagi-compile`
 
 `cargo run -p usagi-compiler --bin usagi-compile -- <mod dir> --out <dir>
@@ -124,9 +153,8 @@ it is to test.
 instead of UCC, in `EditPackages` order, those with a `Classes` folder in the
 game's folder and no compiled `.u` on the game's paths yet (`--package`
 forces one). It writes only to `--out` (never the game's `System` folder),
-and packages it wrote there are what later ones see. `OBJ LOAD FILE`
-directives are ignored with a warning (packages are found without them);
-any other `#exec` is an error. `--global-order`, `--global-names` and
+and packages it wrote there are what later ones see. `#exec` lines are
+read as [above](#7-exec-commands). `--global-order`, `--global-names` and
 `--global-objects` take dumps of UCC's tables (see above); without them the
 tables' order differs from UCC's, though the exports' content is the same.
 `--cache DIR` keeps compiled packages in `DIR` and uses them again (see

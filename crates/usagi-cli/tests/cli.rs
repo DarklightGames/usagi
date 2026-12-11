@@ -6353,6 +6353,47 @@ fn build_with_usagis_compiler_keeps_a_cache() {
     assert_eq!(fs::read_to_string(cache.join(".gitignore")).unwrap(), "*\n");
 }
 
+/// usagi's compiler reads `#exec` lines as UCC does: it ignores those UCC
+/// runs nothing for, with a warning, and fails on one that imports what it
+/// can't yet.
+#[cfg(unix)]
+#[test]
+fn build_with_usagis_compiler_reads_execs() {
+    let dir = game();
+    let root = dir.path();
+    fs::write(
+        root.join("Mod/System/Mod.ini"),
+        "[Editor.EditorEngine]\nEditPackages=Core\nEditPackages=A\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("A/Classes/A.uc"),
+        "class A extends Object;\n\
+         #exec STATICMESH SETPROJECTION MESH=M AREAID=1\n\
+         #exec TEXTURE IMPORT FILE=Textures\\T.pcx\n",
+    )
+    .unwrap();
+    let (code, out) = build(root, &["--compiler", "usagi", "--no-cache"]);
+    assert_eq!(code, 1, "{out}");
+    let at = Path::new("A").join("Classes").join("A.uc");
+    assert!(
+        out.contains(&format!(
+            "{}:2: warning: ignoring `#exec STATICMESH SETPROJECTION MESH=M AREAID=1`: \
+             UCC runs nothing for it",
+            at.display()
+        )),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!(
+            "{}:3: error: `#exec TEXTURE IMPORT FILE=Textures\\T.pcx` isn't supported yet \
+             (`TEXTURE IMPORT`)",
+            at.display()
+        )),
+        "{out}"
+    );
+}
+
 #[test]
 fn build_compiler_must_be_ucc_or_usagi() {
     let dir = tempfile::tempdir().unwrap();

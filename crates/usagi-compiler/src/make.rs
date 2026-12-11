@@ -596,6 +596,12 @@ fn parse_folder(classes: &Path) -> Parsed {
     let mut files = Vec::new();
     source_files(classes, &mut files);
     let precedences = usagi_core::Precedences::stock();
+    // The package is the folder the `Classes` folder is in.
+    let package = classes
+        .parent()
+        .and_then(Path::file_name)
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     use rayon::prelude::*;
     files
         .par_iter()
@@ -607,7 +613,7 @@ fn parse_folder(classes: &Path) -> Parsed {
             let source = (|| {
                 let bytes = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
                 let text = decode(&bytes);
-                check_execs(file, &text, &mut |w| warnings.push(w), &mut |p| {
+                check_execs(file, &text, &package, &mut |w| warnings.push(w), &mut |p| {
                     loads.push(p)
                 })?;
                 let parsed = usagi_core::parse_program_with_precedences(
@@ -643,24 +649,12 @@ fn parse_folder(classes: &Path) -> Parsed {
         .collect()
 }
 
-/// The package an `#exec OBJ LOAD` line loads: its `PACKAGE=`, or else the
-/// name of its `FILE=` (`FILE=..\Textures\Foo.utx` loads `Foo`), as
-/// `UEditorEngine::Exec` reads them (`Editor/Src/UnEdSrv.cpp`).
-fn obj_load_package(line: &str) -> Option<String> {
-    let value = |key: &str| {
-        let upper = line.to_ascii_uppercase();
-        let at = upper.find(key)? + key.len();
-        let rest = &line[at..];
-        let value = match rest.strip_prefix('"') {
-            Some(quoted) => quoted.split('"').next().unwrap_or_default(),
-            None => rest.split_whitespace().next().unwrap_or_default(),
-        };
-        Some(value.to_string()).filter(|v| !v.is_empty())
-    };
-    if let Some(package) = value("PACKAGE=") {
-        return Some(package);
+/// The package an `OBJ LOAD` loads: its `PACKAGE=`, or else the name of
+/// its file (`FILE=..\Textures\Foo.utx` loads `Foo`).
+fn loaded_package(file: &str, package: Option<&str>) -> Option<String> {
+    if let Some(package) = package.filter(|p| !p.is_empty()) {
+        return Some(package.to_string());
     }
-    let file = value("FILE=")?;
     let name = file.rsplit(['\\', '/']).next().unwrap_or_default();
     let stem = name.split('.').next().unwrap_or_default();
     Some(stem.to_string()).filter(|s| !s.is_empty())
@@ -687,37 +681,43 @@ fn source_files(dir: &Path, out: &mut Vec<PathBuf>) {
     out.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_uppercase()));
 }
 
-/// Warns about `#exec OBJ LOAD FILE=...`, which isn't needed here to find
-/// packages, and gives `load` the package it loads; fails on any other
-/// `#exec`.
+/// Reads the `#exec` lines of `text`, a source file of package `package`,
+/// as UCC does (see `exec`): warns about those it ignores, and those that
+/// run nothing in UCC, and gives `load` the package each `OBJ LOAD` loads;
+/// fails on any other.
 fn check_execs(
     path: &Path,
     text: &str,
+    package: &str,
     warn: &mut dyn FnMut(String),
     load: &mut dyn FnMut(String),
 ) -> Result<(), String> {
-    for (number, line) in text.lines().enumerate() {
-        let line = line.trim_start();
-        let Some(exec) = line.get(..5).filter(|s| s.eq_ignore_ascii_case("#exec")) else {
-            continue;
-        };
-        let command = line[exec.len()..].trim().to_ascii_uppercase();
-        let line = line.trim_end();
-        if command.starts_with("OBJ LOAD FILE=") {
-            if let Some(package) = obj_load_package(line) {
-                load(package);
+    use crate::exec::Command;
+    for line in crate::exec::exec_lines(text) {
+        let at = format!("{}:{}", path.display(), line.line);
+        let text = &line.text;
+        match crate::exec::command(&line.command, package) {
+            Command::Load { file, package } => {
+                if let Some(package) = loaded_package(&file, package.as_deref()) {
+                    load(package);
+                }
+                warn(format!(
+                    "{at}: warning: ignoring `{text}`: packages are found without it"
+                ));
             }
-            warn(format!(
-                "{}:{}: warning: ignoring `{line}`: packages are found without it",
-                path.display(),
-                number + 1
-            ));
-        } else {
-            return Err(format!(
-                "{}:{}: error: `{line}` isn't supported (only `#exec OBJ LOAD FILE=` is, and it's ignored)",
-                path.display(),
-                number + 1
-            ));
+            Command::Nothing(why) => {
+                warn(format!("{at}: warning: ignoring `{text}`: {why}"));
+            }
+            Command::New { class, .. } => {
+                return Err(format!(
+                    "{at}: error: `{text}` isn't supported yet (`NEW {class}`)"
+                ));
+            }
+            Command::Other(words) => {
+                return Err(format!(
+                    "{at}: error: `{text}` isn't supported yet (`{words}`)"
+                ));
+            }
         }
     }
     Ok(())
@@ -823,46 +823,53 @@ mod tests {
     }
 
     #[test]
-    fn obj_load_lines_name_their_package() {
-        for (line, package) in [
-            ("#exec OBJ LOAD FILE=UT2003Fonts.utx", Some("UT2003Fonts")),
-            (
-                "#exec obj load file=\"UT2003Fonts.utx\"",
-                Some("UT2003Fonts"),
-            ),
-            (
-                r"#exec OBJ LOAD FIlE=..\KFMod254\Textures\2K4Menus.utx",
-                Some("2K4Menus"),
-            ),
-            ("#exec OBJ LOAD FILE=../Sounds/A.uax PACKAGE=B", Some("B")),
-            ("#exec OBJ LOAD FILE=\"\"", None),
-            ("#exec OBJ LOAD FILE=", None),
-            ("#exec OBJ LOAD FILE=.utx", None),
+    fn obj_loads_name_their_package() {
+        for (file, package, loaded) in [
+            ("UT2003Fonts.utx", None, Some("UT2003Fonts")),
+            (r"..\KFMod254\Textures\2K4Menus.utx", None, Some("2K4Menus")),
+            ("../Sounds/A.uax", Some("B"), Some("B")),
+            ("A.uax", Some(""), Some("A")),
+            ("", None, None),
+            (".utx", None, None),
         ] {
-            assert_eq!(obj_load_package(line).as_deref(), package, "{line}");
+            assert_eq!(loaded_package(file, package).as_deref(), loaded, "{file}");
         }
     }
 
     #[test]
     fn execs_give_the_packages_they_load() {
-        let text = "class A extends Object;\n#exec OBJ LOAD FILE=Fonts.utx\n  #EXEC obj load file=\"Anims.ukx\"\n";
+        let text = "class A extends Object;\n#exec OBJ LOAD FILE=Fonts.utx\n  #EXEC obj load file=\"Anims.ukx\"\n\
+            #exec STATICMESH SETPROJECTION MESH=A AREAID=1\n";
         let (mut warnings, mut loads) = (Vec::new(), Vec::new());
         check_execs(
             Path::new("A.uc"),
             text,
+            "P",
             &mut |w| warnings.push(w),
             &mut |p| loads.push(p),
         )
         .unwrap();
         assert_eq!(loads, ["Fonts", "Anims"]);
-        assert_eq!(warnings.len(), 2);
-        let error = check_execs(
-            Path::new("A.uc"),
-            "#exec TEXTURE IMPORT FILE=A.pcx\n",
-            &mut |_| {},
-            &mut |_| panic!("loads nothing"),
-        )
-        .unwrap_err();
-        assert!(error.contains("isn't supported"), "{error}");
+        assert_eq!(warnings.len(), 3);
+        assert_eq!(
+            warnings[2],
+            "A.uc:4: warning: ignoring `#exec STATICMESH SETPROJECTION MESH=A AREAID=1`: \
+             UCC runs nothing for it"
+        );
+        for (line, error) in [
+            (
+                "#exec TEXTURE IMPORT FILE=A.pcx\n",
+                "A.uc:1: error: `#exec TEXTURE IMPORT FILE=A.pcx` isn't supported yet (`TEXTURE IMPORT`)",
+            ),
+            (
+                "#exec AUDIO IMPORT FILE=A.wav\n",
+                "A.uc:1: error: `#exec AUDIO IMPORT FILE=A.wav` isn't supported yet (`NEW SOUND`)",
+            ),
+        ] {
+            let got = check_execs(Path::new("A.uc"), line, "P", &mut |_| {}, &mut |_| {
+                panic!("loads nothing")
+            });
+            assert_eq!(got.unwrap_err(), error);
+        }
     }
 }
