@@ -6369,6 +6369,7 @@ fn build_with_usagis_compiler_reads_execs() {
     fs::write(
         root.join("A/Classes/A.uc"),
         "class A extends Object;\n\
+         #exec OBJ LOAD FILE=..\\Textures\\T.utx PACKAGE=A\n\
          #exec STATICMESH SETPROJECTION MESH=M AREAID=1\n\
          #exec TEXTURE IMPORT FILE=Textures\\T.pcx\n",
     )
@@ -6378,7 +6379,7 @@ fn build_with_usagis_compiler_reads_execs() {
     let at = Path::new("A").join("Classes").join("A.uc");
     assert!(
         out.contains(&format!(
-            "{}:2: warning: ignoring `#exec STATICMESH SETPROJECTION MESH=M AREAID=1`: \
+            "{}:3: warning: ignoring `#exec STATICMESH SETPROJECTION MESH=M AREAID=1`: \
              UCC runs nothing for it",
             at.display()
         )),
@@ -6386,12 +6387,14 @@ fn build_with_usagis_compiler_reads_execs() {
     );
     assert!(
         out.contains(&format!(
-            "{}:3: error: `#exec TEXTURE IMPORT FILE=Textures\\T.pcx` isn't supported yet \
+            "{}:4: error: `#exec TEXTURE IMPORT FILE=Textures\\T.pcx` isn't supported yet \
              (`TEXTURE IMPORT`)",
             at.display()
         )),
         "{out}"
     );
+    // A file loaded into the package itself is merged into it, not ignored.
+    assert!(!out.contains("OBJ LOAD"), "{out}");
 }
 
 #[test]

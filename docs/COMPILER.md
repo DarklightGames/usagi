@@ -159,9 +159,22 @@ part of its path in any case, as Windows finds it.
 - A command that `SafeExec` runs nothing for (`STATICMESH SETPROJECTION`,
   `MESHMAP NEW`, or `OBJ LOAD` with no `FILE=`) is ignored with a warning,
   as UCC ignores it.
-- `OBJ LOAD FILE=` is ignored with a warning too, as packages are found
-  without it, but the package it loads is noted: a bare name in code finds
-  objects in it.
+- `OBJ LOAD FILE=... PACKAGE=<this package>` puts every object of the file
+  in this package, as `LoadPackage` loads a file into a package of another
+  name (`UnEdSrv.cpp:501`; see `PackageEditor::merge` in
+  [PACKAGE_FORMAT.md](PACKAGE_FORMAT.md#changing-a-package)): each keeps
+  its path (`Group.Name`) and its data, and a group that's here already is
+  used. The file is found as `appFindPackageFile` finds it
+  (`Core/Src/UnMisc.cpp:1868`): as named, from the package's folder, and
+  else by its name among the game's packages. Killing Floor's KFTurbo
+  merges its textures and meshes this way. A package of one class that
+  merges `KFTurboHUD.utx` has all 1,183 of its objects, each the same as in
+  the file (`pkg diff` shows only the class's own objects added). Loading
+  into a group (`PACKAGE=<this package>.Group`) is an error, as not yet
+  supported.
+- Any other `OBJ LOAD FILE=` is ignored with a warning, as packages are
+  found without it, but the package it loads is noted: a bare name in code
+  finds objects in it.
 - Any other command is an error naming it (`TEXTURE IMPORT`,
   `NEW TrueTypeFontFactory`): the package would be missing what it makes.
   So is an object made in another package (`PACKAGE=Other`), which UCC
@@ -251,7 +264,7 @@ A compiled package is kept under a key, a digest of everything it was made
 from that's known before compiling it: the compiler's file (its size and
 time), the package's name and where it's written, the game's paths, the
 `.ini` files, the packages that are visible and loaded, its sources,
-with their names, and the files its `#exec` lines import. Along with it, its entry says what else it was made from:
+with their names, and the files its `#exec` lines import or load into it. Along with it, its entry says what else it was made from:
 each package it asked `Packages` for, in order (`Packages::record_requests`,
 `Request`), and what each one was then:
 - a package of the build (one in the session, or an `EditPackages` package
@@ -328,7 +341,7 @@ UCC is a bug until shown otherwise.
 - It sits behind a flag of `usagi build`, next to the UCC path, until it
   matches UCC.
 - The language is what `usagi-core` parses: a straight port, with none of
-  the extensions below for now. Most `#exec` imports (all but sounds) and
+  the extensions below for now. Most `#exec` imports (all but sounds and packages loaded into it) and
   debug info (`EX_DebugInfo`) can wait.
 - Comparison packages built by UCC stay local to the machine.
 
@@ -694,6 +707,6 @@ What whole-package parity needs, from reading `UObject::SavePackage`
 
 Not yet: the tables' order without dumps of UCC's global tables (deriving
 the native classes and names, and the order packages were loaded in),
-`#exec` imports other than sounds, `EX_DebugInfo` and line numbers
+`#exec` imports other than sounds and packages, `EX_DebugInfo` and line numbers
 (`usagi build --debug`), making `--compiler=usagi` the default, and the
 extended syntax.

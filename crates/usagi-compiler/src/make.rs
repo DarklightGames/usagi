@@ -664,16 +664,22 @@ fn package_folder(classes: &Path) -> PathBuf {
     classes.parent().unwrap_or(classes).to_path_buf()
 }
 
-/// The files the `#exec` lines of package `package`'s sources import, as
-/// they name them, in order.
+/// The files the `#exec` lines of package `package`'s sources import or
+/// load into it, as they name them, in order.
 fn imported_files(sources: &[Source], package: &str) -> Vec<String> {
     use crate::exec::Command;
     let mut files = Vec::new();
     for source in sources {
         for line in crate::exec::exec_lines(&source.text) {
-            if let Command::New { file, .. } = crate::exec::command(&line.command, package)
-                && !file.is_empty()
-            {
+            let file = match crate::exec::command(&line.command, package) {
+                Command::New { file, .. } => file,
+                Command::Load {
+                    file,
+                    package: Some(into),
+                } if crate::exec::is_this_package(&into, package) => file,
+                _ => continue,
+            };
+            if !file.is_empty() {
                 files.push(file);
             }
         }
@@ -683,7 +689,7 @@ fn imported_files(sources: &[Source], package: &str) -> Vec<String> {
 
 /// The package an `OBJ LOAD` loads: its `PACKAGE=`, or else the name of
 /// its file (`FILE=..\Textures\Foo.utx` loads `Foo`).
-fn loaded_package(file: &str, package: Option<&str>) -> Option<String> {
+pub(crate) fn loaded_package(file: &str, package: Option<&str>) -> Option<String> {
     if let Some(package) = package.filter(|p| !p.is_empty()) {
         return Some(package.to_string());
     }
@@ -729,6 +735,16 @@ fn check_execs(
         let at = format!("{}:{}", path.display(), line.line);
         let text = &line.text;
         match crate::exec::command(&line.command, package) {
+            // Merged into this package when the class is built; the file's
+            // package, if it isn't found by its path, is found by its name.
+            Command::Load {
+                file,
+                package: Some(into),
+            } if crate::exec::is_this_package(&into, package) => {
+                if let Some(package) = loaded_package(&file, None) {
+                    load(package);
+                }
+            }
             Command::Load { file, package } => {
                 if let Some(package) = loaded_package(&file, package.as_deref()) {
                     load(package);
@@ -931,5 +947,29 @@ mod tests {
             package_folder(&Path::new("Game").join("P").join("Classes")),
             Path::new("Game").join("P")
         );
+    }
+
+    #[test]
+    fn files_loaded_into_this_package_are_merged() {
+        let text = "class A extends Object;\n#exec OBJ LOAD FILE=..\\Textures\\T.utx PACKAGE=p\n\
+            #exec OBJ LOAD FILE=U.utx PACKAGE=Other\n";
+        let (mut warnings, mut loads) = (Vec::new(), Vec::new());
+        check_execs(
+            Path::new("A.uc"),
+            text,
+            "P",
+            &mut |w| warnings.push(w),
+            &mut |p| loads.push(p),
+        )
+        .unwrap();
+        // The file's package is found by its name if not by its path; only
+        // the load into another package is ignored.
+        assert_eq!(loads, ["T", "Other"]);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        let source = Source {
+            text: text.to_string(),
+            program: usagi_core::parse_program(text).unwrap().program,
+        };
+        assert_eq!(imported_files(&[source], "P"), [r"..\Textures\T.utx"]);
     }
 }

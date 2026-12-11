@@ -7,7 +7,7 @@ use usagi_pkg::archive::{LazyArray, NameRef, Saver, Serialize};
 use usagi_pkg::{ObjectFlags, ObjectRef};
 
 use super::{Builder, OBJECT_FLAGS, Source};
-use crate::exec::{Command, command, exec_lines, file_extension, resolve};
+use crate::exec::{Command, command, exec_lines, file_extension, is_this_package, resolve};
 use crate::{Result, bail};
 
 /// The licensee version from which a sound's native data has a
@@ -15,12 +15,19 @@ use crate::{Result, bail};
 const SOUND_LIKELIHOOD_LICENSEE_VERSION: u16 = 2;
 
 impl<'a> Builder<'a> {
-    /// Runs the `#exec` lines of `source`'s class, in order. `OBJ LOAD`, and
-    /// the lines UCC runs nothing for, make nothing here (`Make` deals with
-    /// them).
+    /// Runs the `#exec` lines of `source`'s class, in order. An `OBJ LOAD`
+    /// into another package, and the lines UCC runs nothing for, make
+    /// nothing here (`Make` deals with them).
     pub(super) fn run_execs(&mut self, source: &'a Source) -> Result<()> {
         for line in exec_lines(&source.text) {
             match command(&line.command, &self.name) {
+                Command::Load {
+                    file,
+                    package: Some(package),
+                } if is_this_package(&package, &self.name) => {
+                    self.merge_file(&package, &file)
+                        .map_err(|e| crate::CompileError(format!("`{}`: {e}", line.text)))?;
+                }
                 Command::Load { .. } | Command::Nothing(_) => {}
                 Command::New {
                     class,
@@ -124,6 +131,52 @@ impl<'a> Builder<'a> {
         self.synced = false;
         let path = self.editor_path(object);
         self.paths.insert(path.to_lowercase(), object);
+        Ok(())
+    }
+
+    /// `OBJ LOAD FILE=file PACKAGE=package`, `package` being this one: every
+    /// object of the file becomes one of this package, as `LoadPackage`
+    /// loads a file into a package of another name
+    /// (`Editor/Src/UnEdSrv.cpp:501`). The file is found as
+    /// `appFindPackageFile` finds it (`Core/Src/UnMisc.cpp:1868`): as named,
+    /// from the package's folder, and else by its name in the packages'
+    /// folders.
+    fn merge_file(&mut self, package: &str, file: &str) -> Result<()> {
+        if package.contains('.') {
+            bail!("loading a file into a group isn't supported yet");
+        }
+        let Some(name) = crate::make::loaded_package(file, None) else {
+            bail!("there's no file to load");
+        };
+        let found = self
+            .folder
+            .as_deref()
+            .and_then(|folder| resolve(folder, file));
+        let source = match found {
+            Some(path) => {
+                let mut source = usagi_pkg::Package::open(&path)
+                    .map_err(|e| crate::CompileError(format!("{}: {e}", path.display())))?;
+                source.name = name;
+                Arc::new(source)
+            }
+            None => match self.packages.get(&name) {
+                Some(source) => source,
+                None => bail!("there's no package `{name}` to load"),
+            },
+        };
+        let before = self.editor.exports().len();
+        let hooks = Arc::clone(&self.hooks);
+        self.editor
+            .merge(source, &self.packages, move || {
+                hooks.lock().expect("the hooks").clone()
+            })
+            .map_err(|e| crate::CompileError(e.to_string()))?;
+        for i in before..self.editor.exports().len() {
+            self.made.push(self.context.clone());
+            let path = self.editor_path(ObjectRef::Export(i));
+            self.paths.insert(path.to_lowercase(), ObjectRef::Export(i));
+        }
+        self.synced = false;
         Ok(())
     }
 
@@ -333,6 +386,90 @@ mod tests {
         )
         .unwrap();
         assert!(package.exports().is_empty());
+    }
+
+    /// Package `Moo`, with a sound `Grp.Klaxon` and a group `Snd`.
+    fn moo(licensee: u16) -> Package {
+        let mut moo = PackageEditor::create("Moo", 0x9E2A_83C1, 128, licensee).unwrap();
+        let engine = moo
+            .import("Core", "Package", ObjectRef::Null, "Engine")
+            .unwrap();
+        let sound = moo.import("Core", "Class", engine, "Sound").unwrap();
+        let group = moo.group("Grp").unwrap();
+        moo.add_empty(sound, group, "Klaxon", ObjectFlags(0x000F_0004));
+        moo.group("Snd").unwrap();
+        let mut moo =
+            Package::from_bytes(&moo.to_bytes(&Packages::new(Vec::new())).unwrap()).unwrap();
+        moo.name = "Moo".into();
+        moo
+    }
+
+    fn paths(package: &Package) -> Vec<String> {
+        (0..package.exports().len())
+            .map(|i| package.path(ObjectRef::Export(i)).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn obj_load_into_this_package_merges_the_file() {
+        let packages = game(0);
+        let (_dir, folder) = folder();
+        let textures = folder.parent().unwrap().join("Textures");
+        std::fs::create_dir_all(&textures).unwrap();
+        let bytes = PackageEditor::new(Arc::new(moo(0)))
+            .to_bytes(&packages)
+            .unwrap();
+        std::fs::write(textures.join("moo.UTX"), bytes).unwrap();
+        // By its path, from the package's folder; a group made already is
+        // used.
+        let mut builder = Builder::new(Arc::clone(&packages), "Mod", Vec::new())
+            .unwrap()
+            .with_folder(folder);
+        let first = Box::leak(Box::new(source(
+            "class A extends Object;\n#exec AUDIO IMPORT FILE=Sounds\\Cow\\walk.wav GROUP=Snd\n\
+             #exec obj load file=\"..\\Textures\\Moo.utx\" package=mod\n",
+        )));
+        builder.run_execs(first).unwrap();
+        assert!(builder.paths.contains_key("mod.grp.klaxon"));
+        let bytes = builder.editor.to_bytes(&packages).unwrap();
+        let package = Package::from_bytes(&bytes).unwrap();
+        assert_eq!(paths(&package), ["Snd", "Snd.walk", "Grp", "Grp.Klaxon"]);
+        // By its name, among the packages.
+        packages.add(moo(0));
+        let run = |text: &str| {
+            let mut builder = Builder::new(Arc::clone(&packages), "Mod", Vec::new()).unwrap();
+            let source = Box::leak(Box::new(source(text)));
+            builder
+                .run_execs(source)
+                .map(|()| builder.editor.exports().len())
+        };
+        assert_eq!(
+            run("class A extends Object;\n#exec OBJ LOAD FILE=Moo.uax PACKAGE=Mod\n").unwrap(),
+            3
+        );
+        for (line, error) in [
+            (
+                "#exec OBJ LOAD FILE=Moo.uax PACKAGE=Mod.Grp",
+                "into a group isn't supported yet",
+            ),
+            (
+                "#exec OBJ LOAD FILE=.uax PACKAGE=Mod",
+                "there's no file to load",
+            ),
+            (
+                "#exec OBJ LOAD FILE=Cow.uax PACKAGE=Mod",
+                "there's no package `Cow` to load",
+            ),
+            (
+                "#exec OBJ LOAD FILE=Moo.uax PACKAGE=Mod\n#exec OBJ LOAD FILE=Moo.uax PACKAGE=Mod",
+                "Grp.Klaxon is in Mod already",
+            ),
+        ] {
+            let got = run(&format!("class A extends Object;\n{line}\n"))
+                .unwrap_err()
+                .0;
+            assert!(got.contains(error), "{line}: {got}");
+        }
     }
 
     #[test]

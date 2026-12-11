@@ -353,6 +353,13 @@ pub fn resolve(folder: &Path, file: &str) -> Option<PathBuf> {
     at.is_file().then_some(at)
 }
 
+/// Whether `package` (`PACKAGE=` of an `OBJ LOAD`: `Pkg`, or `Pkg.Group`)
+/// is in package `name`.
+pub(crate) fn is_this_package(package: &str, name: &str) -> bool {
+    let first = package.split('.').next().unwrap_or_default();
+    first.eq_ignore_ascii_case(name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
