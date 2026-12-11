@@ -440,26 +440,28 @@ fn dds_refuses_what_it_cant_hold() {
 }
 
 #[test]
-fn a_thumbnail_is_the_largest_mipmap_that_fits() {
-    let mut big = image(TextureFormat::L8, 4, 4, &[7; 16]);
+fn a_thumbnail_is_the_largest_mipmap_short_enough() {
+    let mut big = image(TextureFormat::L8, 8, 4, &[7; 32]);
     big.levels.push(Level {
-        width: 2,
+        width: 4,
         height: 2,
-        data: vec![1, 2, 3, 4],
+        data: vec![1; 8],
     });
+    // However wide it is.
     assert_eq!(big.thumbnail(4), big.level(0));
     assert_eq!(big.thumbnail(3), big.level(1));
 }
 
 #[test]
 fn a_thumbnail_scales_down_what_no_mipmap_fits() {
-    // RGBA8, 4×2 into 2: each pixel the average of the 2×2 it covers.
+    // RGBA8, 4×2 to a height of 1: each pixel the average of the 2×2 it
+    // covers.
     let pixels: Vec<u8> = (0..8u8).flat_map(|i| [i * 10, 0, 100, 255]).collect();
     // Stored as blue, green, red, alpha.
     let stored: Vec<u8> = (pixels.chunks(4))
         .flat_map(|p| [p[2], p[1], p[0], p[3]])
         .collect();
-    let thumbnail = image(TextureFormat::Rgba8, 4, 2, &stored).thumbnail(2);
+    let thumbnail = image(TextureFormat::Rgba8, 4, 2, &stored).thumbnail(1);
     assert_eq!(thumbnail.format, TextureFormat::Rgba8);
     assert_eq!(
         (thumbnail.levels[0].width, thumbnail.levels[0].height),
@@ -470,14 +472,14 @@ fn a_thumbnail_scales_down_what_no_mipmap_fits() {
         thumbnail.pixels(),
         Pixels::Rgba(vec![25, 0, 100, 255, 45, 0, 100, 255])
     );
-    // 3×1 into 2: halved, the last column alone.
-    let thumbnail = image(TextureFormat::L8, 3, 1, &[10, 20, 90]).thumbnail(2);
+    // 3×2 to a height of 1: halved, the last column alone.
+    let thumbnail = image(TextureFormat::L8, 3, 2, &[10, 20, 90, 10, 20, 90]).thumbnail(1);
     assert_eq!(
         thumbnail.pixels(),
         Pixels::Rgba(vec![15, 15, 15, 255, 90, 90, 90, 255])
     );
     // 16-bit greyscale, by its high byte.
-    let thumbnail = image(TextureFormat::G16, 2, 1, &[0xFF, 0x12, 0xFF, 0x34]).thumbnail(1);
+    let thumbnail = image(TextureFormat::G16, 1, 2, &[0xFF, 0x12, 0xFF, 0x34]).thumbnail(1);
     assert_eq!(
         thumbnail.pixels(),
         Pixels::Rgba(vec![0x23, 0x23, 0x23, 255])

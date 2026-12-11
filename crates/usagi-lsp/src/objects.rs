@@ -10,8 +10,14 @@ use usagi_pkg::ObjectRef;
 
 use crate::library::Library;
 
-/// The largest a texture's picture is, in pixels, across and down.
-pub const PICTURE_SIZE: usize = 256;
+/// The tallest a texture's picture is, in pixels, so that the hover needn't
+/// scroll.
+pub const PICTURE_HEIGHT: usize = 128;
+
+/// The longest Markdown VS Code renders: it cuts the rest
+/// (`preprocessMarkdownString`, `src/vs/base/browser/markdownRenderer.ts`),
+/// which would leave the picture's link as text.
+const MARKDOWN_LIMIT: usize = 100_000;
 
 /// The objects listed when a reference stands for several.
 const LISTED: usize = 10;
@@ -59,8 +65,8 @@ pub fn hover(library: &mut Library, dir: &Path, class: &str, path: &str) -> Opti
     }
 }
 
-/// A texture's format and size, and its picture, no larger than
-/// [`PICTURE_SIZE`] either way.
+/// A texture's format and size, and its picture, no taller than
+/// [`PICTURE_HEIGHT`], if the Markdown it makes isn't too long to render.
 fn picture(image: &Image, path: &str) -> String {
     let level = &image.levels[0];
     let mipmaps = image.levels.len();
@@ -74,7 +80,7 @@ fn picture(image: &Image, path: &str) -> String {
     );
     let mut png = Vec::new();
     PngWriter
-        .write(&image.thumbnail(PICTURE_SIZE), &mut png)
+        .write(&image.thumbnail(PICTURE_HEIGHT), &mut png)
         .expect("PNG holds any image");
     // The alt text is the object's name, without what Markdown would take
     // as the end of it.
@@ -83,10 +89,12 @@ fn picture(image: &Image, path: &str) -> String {
         .next()
         .unwrap_or(path)
         .replace([']', '['], "");
-    format!(
-        "{about}\n\n![{alt}](data:image/png;base64,{})",
-        base64(&png)
-    )
+    let picture = format!("![{alt}](data:image/png;base64,{})", base64(&png));
+    // What comes before it is a line or two.
+    if picture.len() + about.len() + path.len() + 64 > MARKDOWN_LIMIT {
+        return format!("{about}\n\n*Its picture is too large to show.*");
+    }
+    format!("{about}\n\n{picture}")
 }
 
 /// `bytes` in base 64, as a `data:` URI takes them (RFC 4648, padded).

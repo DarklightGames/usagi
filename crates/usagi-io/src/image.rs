@@ -192,15 +192,13 @@ impl Image {
         Image::from_texture(&texture, format, palette.as_ref(), masked)
     }
 
-    /// Of its mipmaps, the largest that fits in `size`×`size`; if none does,
-    /// its largest scaled down to fit, keeping its shape, as `RGBA8` (each
-    /// pixel the average of those it covers): an image to show, not to
-    /// save.
-    pub fn thumbnail(&self, size: usize) -> Image {
-        let size = size.max(1);
-        if let Some(level) =
-            (self.levels.iter()).position(|level| level.width <= size && level.height <= size)
-        {
+    /// Of its mipmaps, the largest no taller than `height`; if none is,
+    /// its largest scaled down by a whole factor until it is, keeping its
+    /// shape, as `RGBA8` (each pixel the average of those it covers): an
+    /// image to show, not to save.
+    pub fn thumbnail(&self, height: usize) -> Image {
+        let max_height = height.max(1);
+        if let Some(level) = (self.levels.iter()).position(|level| level.height <= max_height) {
             return self.level(level);
         }
         let rgba: Vec<u8> = match self.pixels() {
@@ -214,7 +212,7 @@ impl Image {
                 .collect(),
         };
         let (width, height) = self.size();
-        let scale = width.max(height).div_ceil(size);
+        let scale = height.div_ceil(max_height);
         let (w, h) = (width.div_ceil(scale), height.div_ceil(scale));
         let mut data = Vec::with_capacity(w * h * 4);
         for y in 0..h {

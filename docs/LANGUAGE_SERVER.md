@@ -342,12 +342,17 @@ the packages, reporting a reference that no object matches, or several do.
      listed, as S025 reports them; none gives no hover. A texture (of class
      `Engine.Texture` itself) also shows its format, size and mipmaps, and
      its picture: `usagi_io::Image::from_texture_object`, then
-     `Image::thumbnail`, the largest mipmap no bigger than 256×256 (or the
-     largest scaled down to it), as a PNG in base 64 in a `data:` URI in
-     the Markdown, which editors show where they wouldn't show a file the
-     server wrote. One that can't be drawn says why. On Darkest Hour, a
-     1024×1024 DXT1 texture's hover takes about 0.1 s (release build), and
-     its Markdown is about 70 KB.
+     `Image::thumbnail`, the largest mipmap no taller than 128 pixels, so
+     that the hover needn't scroll (or the largest scaled down by a whole
+     factor until it is, keeping its shape), as a PNG in base 64 in a
+     `data:` URI in the Markdown, which editors show where they wouldn't
+     show a file the server wrote. VS Code cuts Markdown past 100,000
+     characters (`preprocessMarkdownString`,
+     `src/vs/base/browser/markdownRenderer.ts`), which would leave the
+     picture's link as text, so a picture that would take more (a very wide
+     texture) isn't sent, and the hover says so. One that can't be drawn
+     says why. On Darkest Hour, a 1024×1024 DXT1 texture's hover takes
+     about 0.1 s (release build), and its Markdown is about 20 KB.
    - **Not yet:** objects a mod's source is about to add (see
      [Limits](#limits)), and go-to-definition on a reference.
 4. **Stale trees, chunked reparsing and navigation.** This covers:
