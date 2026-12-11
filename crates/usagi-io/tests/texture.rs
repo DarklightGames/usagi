@@ -1320,3 +1320,64 @@ fn textures_before_their_mipmaps_were_stored_so_arent_read() {
         )))
     );
 }
+
+#[test]
+fn a_texture_s_preview_is_its_picture_no_taller_than_asked() {
+    let world = world();
+    let mut editor = world.editor();
+    let image = rgba(4, 4, |i| [i as u8 * 16, 100, 200, 255]);
+    let options = TextureOptions::default();
+    import_texture(
+        &mut editor,
+        &world.classes,
+        "T",
+        image.clone(),
+        true,
+        options.clone(),
+    )
+    .unwrap();
+    import_texture(&mut editor, &world.classes, "One", image, false, options).unwrap();
+    // A texture with no mipmaps.
+    add_object(
+        &mut editor,
+        "Texture",
+        "Empty",
+        0x0007_0004,
+        &[],
+        native(mips(1, 1, Vec::new())),
+    );
+    let package = world.written(&editor);
+    let packages = world.classes.packages();
+    let find = |name: &str| {
+        (0..package.exports().len())
+            .find(|&i| package.object_name(ObjectRef::Export(i)) == Some(name))
+            .unwrap()
+    };
+    let preview = usagi_io::preview(packages, &package, find("T"), 2)
+        .unwrap()
+        .unwrap();
+    assert_eq!(preview.about, "TEXF_RGBA8, 4×4, 3 mipmaps");
+    assert_eq!(
+        (preview.image.levels.len(), preview.image.levels[0].height),
+        (1, 2)
+    );
+    let one = usagi_io::preview(packages, &package, find("One"), 8)
+        .unwrap()
+        .unwrap();
+    assert_eq!(one.about, "TEXF_RGBA8, 4×4, 1 mipmap");
+    assert!(matches!(
+        usagi_io::preview(packages, &package, find("Empty"), 2),
+        Some(Err(Unusable::Unsupported(_)))
+    ));
+    // A group has none, and neither has a class, whose class is `Class`.
+    assert_eq!(
+        usagi_io::preview(packages, &package, find("Walls"), 2),
+        None
+    );
+    let engine = packages.get("Engine").unwrap();
+    let class = (0..engine.exports().len())
+        .find(|&i| engine.object_name(ObjectRef::Export(i)) == Some("Texture"))
+        .unwrap();
+    assert!(usagi_io::preview::previewer(&engine, class).is_none());
+    assert_eq!(usagi_io::preview::PREVIEWERS[0].class, "Engine.Texture");
+}

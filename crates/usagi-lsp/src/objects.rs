@@ -1,17 +1,18 @@
 //! Hovering over an object's path (`Texture'Pkg.Walls.Brick'`): the
-//! object it stands for, from the game's packages, and a texture's
-//! picture, as a PNG in the Markdown (a `data:` URI, which editors show
-//! where they'd show no file of the server's).
+//! object it stands for, from the game's packages, and its preview, if its
+//! class has one (`usagi_io::preview`: a texture's picture), as a PNG in
+//! the Markdown (a `data:` URI, which editors show where they'd show no
+//! file of the server's).
 
 use std::path::Path;
 
-use usagi_io::{Image, PngWriter, Writer};
+use usagi_io::{Image, PngWriter, Preview, Writer};
 use usagi_pkg::ObjectRef;
 
 use crate::library::Library;
 
-/// The tallest a texture's picture is, in pixels, so that the hover needn't
-/// scroll.
+/// The tallest a preview's picture is, in pixels, so that the hover
+/// needn't scroll.
 pub const PICTURE_HEIGHT: usize = 128;
 
 /// The longest Markdown VS Code renders: it cuts the rest
@@ -23,8 +24,8 @@ const MARKDOWN_LIMIT: usize = 100_000;
 const LISTED: usize = 10;
 
 /// What a hover over a reference of class `class` to `path` shows, in the
-/// game the folder `dir` is in: the object it stands for, with a texture's
-/// picture, or the objects it may stand for. `None` if it stands for none,
+/// game the folder `dir` is in: the object it stands for, with its
+/// preview, or the objects it may stand for. `None` if it stands for none,
 /// or the game can't be found.
 pub fn hover(library: &mut Library, dir: &Path, class: &str, path: &str) -> Option<String> {
     let (found, packages) = library.objects(dir, class, path)?;
@@ -39,12 +40,11 @@ pub fn hover(library: &mut Library, dir: &Path, class: &str, path: &str) -> Opti
         [scope] => {
             let (class, path) = full(scope);
             let mut markdown = format!("{class} `{path}`");
-            if class.eq_ignore_ascii_case("Texture") {
-                markdown.push_str("\n\n");
-                match Image::from_texture_object(packages, &scope.package, scope.export) {
-                    Ok(image) => markdown.push_str(&picture(&image, &path)),
-                    Err(why) => markdown.push_str(&format!("*Can't be shown: {why}.*")),
-                }
+            let preview = usagi_io::preview(packages, &scope.package, scope.export, PICTURE_HEIGHT);
+            match preview {
+                None => {}
+                Some(Ok(preview)) => markdown.push_str(&format!("\n\n{}", shown(&preview, &path))),
+                Some(Err(why)) => markdown.push_str(&format!("\n\n*Can't be shown: {why}.*")),
             }
             Some(markdown)
         }
@@ -65,20 +65,9 @@ pub fn hover(library: &mut Library, dir: &Path, class: &str, path: &str) -> Opti
     }
 }
 
-/// A texture's format and size, and its picture, no taller than
-/// [`PICTURE_HEIGHT`], and smaller still if the Markdown would be too long
-/// to render.
-fn picture(image: &Image, path: &str) -> String {
-    let level = &image.levels[0];
-    let mipmaps = image.levels.len();
-    let about = format!(
-        "{}, {}×{}, {} mipmap{}",
-        image.format.name(),
-        level.width,
-        level.height,
-        mipmaps,
-        if mipmaps == 1 { "" } else { "s" }
-    );
+/// A preview: the line about it, and its picture, smaller still if the
+/// Markdown would be too long to render.
+fn shown(preview: &Preview, path: &str) -> String {
     // The alt text is the object's name, without what Markdown would take
     // as the end of it.
     let alt = path
@@ -87,12 +76,12 @@ fn picture(image: &Image, path: &str) -> String {
         .unwrap_or(path)
         .replace([']', '['], "");
     // What comes before the picture is a line or two.
-    let room = MARKDOWN_LIMIT.saturating_sub(about.len() + path.len() + alt.len() + 64);
-    let picture = format!(
-        "![{alt}](data:image/png;base64,{})",
-        base64_png(image, PICTURE_HEIGHT, room)
-    );
-    format!("{about}\n\n{picture}")
+    let room = MARKDOWN_LIMIT.saturating_sub(preview.about.len() + path.len() + alt.len() + 64);
+    let picture = base64_png(&preview.image, PICTURE_HEIGHT, room);
+    format!(
+        "{}\n\n![{alt}](data:image/png;base64,{picture})",
+        preview.about
+    )
 }
 
 /// `image`'s picture as a PNG in base 64, no taller than `height`, and

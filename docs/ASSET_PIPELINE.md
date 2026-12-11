@@ -194,6 +194,24 @@ textures, aren't supported.
 They're in a crate of their own, `usagi-io`, so that `usagi-pkg` stays a
 reader of the package format without image or audio dependencies.
 
+## Previews
+
+`usagi_io::preview` (`preview.rs`) is what an object looks like, for a tool
+to show: a `Preview`, a line about the object and its picture, an `Image`
+no taller than the height asked for. It's one system for every kind of
+object. Each class that has a preview is a row of `PREVIEWERS`: the class's
+path, and a function from the object (its package, export and the game's
+`Packages`) and the height to its preview. Only that class's objects, not a
+subclass's, whose native data isn't the class's alone.
+
+Built: `Engine.Texture`, its largest mipmap no taller than the height
+(`Image::thumbnail`), and its format, size and mipmaps. The language
+server's hover over an object's path shows it.
+
+To add a kind (static meshes, skeletal meshes, ...), add a row, with a
+function that makes its picture: a render of the mesh at that height,
+for example. Nothing that shows previews changes.
+
 ## CLI
 
 `usagi pkg export --native <FORMAT>` picks the writer, with a default for

@@ -339,12 +339,13 @@ the packages, reporting a reference that no object matches, or several do.
      is the source's), and the objects it stands for as UCC finds them
      (`Packages::objects_named`). One shows its class and full path
      (`Texture `DH_Weapon_tex.AlliedSmallArms.50CalMain``); several are
-     listed, as S025 reports them; none gives no hover. A texture (of class
-     `Engine.Texture` itself) also shows its format, size and mipmaps, and
-     its picture: `usagi_io::Image::from_texture_object`, then
-     `Image::thumbnail`, the largest mipmap no taller than 128 pixels, so
-     that the hover needn't scroll (or the largest scaled down by a whole
-     factor until it is, keeping its shape), as a PNG in base 64 in a
+     listed, as S025 reports them; none gives no hover. An object whose
+     class has a preview (`usagi_io::preview`, see
+     [ASSET_PIPELINE.md](ASSET_PIPELINE.md#previews); for now, textures)
+     also shows the preview's line (a texture's format, size and mipmaps)
+     and its picture, no taller than 128 pixels, so that the hover needn't
+     scroll (a texture's largest mipmap that short, or its largest scaled
+     down by a whole factor until it is, keeping its shape), as a PNG in base 64 in a
      `data:` URI in the Markdown, which editors show where they wouldn't
      show a file the server wrote. VS Code cuts Markdown past 100,000
      characters (`preprocessMarkdownString`,
