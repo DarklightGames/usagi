@@ -267,8 +267,9 @@ designs the server and marks what's built.
 | `edits.rs` | The edits made to a document since its last tree, to move the tree's spans to the text as it is now. |
 | `project.rs` | The lints that need the project, run on a document after each parse on a thread of their own, against an index of every class in the game's source, with the document's own table in its file's place; and inlay hints (arguments' names at calls) from the same index. |
 | `members.rs` | Completion of names in code: what the name being typed is of (after a dot, the expression before it), and the function's locals, found with the lexer; and the items, from the last tree and the project's source, on the lookups thread, with their details for `completionItem/resolve`. |
-| `completion.rs` | Where completion applies (the object reference the cursor is in, found with the lexer), and the thread that answers it. |
-| `library.rs` | The games' packages for completion: each game's `Packages`, made again when its packages change, the groups and objects under a path, and which classes extend which. |
+| `completion.rs` | Where completion applies (the object reference the cursor is in, found with the lexer), and the packages thread, which answers completions there and hovers over an object's path. |
+| `objects.rs` | Hover over an object's path: the objects it stands for, and its preview (`usagi_io::preview`), as a PNG in a `data:` URI. |
+| `library.rs` | The games' packages for completion and hover: each game's `Packages`, made again when its packages change, the groups and objects under a path, the objects a reference stands for, and which classes extend which. |
 | `signature.rs` | Signature help: the call the cursor is in, found with the lexer, and the function's declaration as the signature, with its parameters' ranges. |
 | `semantic.rs` | Highlighting: the lexer's tokens, with names coloured from the last tree's symbol table (`Names`). |
 | `tests.rs` | The server driven over an in-memory connection, as an editor drives it. |
@@ -341,9 +342,10 @@ coverage (`cargo llvm-cov --summary-only -p usagi-io`).
 |---|---|
 | `src/lib.rs` | The `Writer` and `Reader` traits, `Refused` and `Unusable`. |
 | `src/audio.rs` | `Audio`, from a `Sound`, and `WavWriter`. |
-| `src/image.rs` | `Image`, from a `Texture` (and its `Palette`), compressing it to DXT (`Image::compress`), `PngWriter`, `TgaWriter` and `DdsWriter`, and `TgaReader` and `DdsReader`. |
+| `src/image.rs` | `Image`, from a `Texture` (and its `Palette`), or from a texture object in a package (`Image::from_texture_object`), compressing it to DXT (`Image::compress`), scaled to show (`Image::thumbnail`), `PngWriter`, `TgaWriter` and `DdsWriter`, and `TgaReader` and `DdsReader`. |
 | `src/texture.rs` | Making a texture from an `Image` (`texture_from_image`, `Image::with_mipmaps`, `Image::mip_zero`) and adding it to a package (`import_texture`). |
 | `src/dxt.rs` | Decoding and encoding DXT1, DXT3 and DXT5 blocks. |
+| `src/preview.rs` | What an object looks like (`preview`, `Preview`): a line about it and its picture, by its class (`PREVIEWERS`, one row per class that has one; for now, `Engine.Texture`), for the language server's hover. |
 
 ## Formatting
 

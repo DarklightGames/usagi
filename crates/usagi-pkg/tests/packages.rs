@@ -1289,7 +1289,7 @@ fn objects_a_reference_can_stand_for() {
     b.write(dir.path(), "Snd.u");
 
     let packages = packages(dir.path());
-    let named = |class: &str, path: &str| packages.objects_named(class, path);
+    let named = |class: &str, path: &str| packages.objects_named(class, path).unwrap_or_default();
     assert_eq!(
         named("SoundGroup", "Snd.Fire"),
         ["Snd.Tank1.Fire", "Snd.Tank2.Fire"]
@@ -1304,7 +1304,11 @@ fn objects_a_reference_can_stand_for() {
     assert_eq!(named("Primitive", "Snd.Fire"), ["Snd.Mesh.Fire"]);
     // A class itself is a `Class`.
     assert_eq!(named("Class", "Audio.Sound"), ["Audio.Sound"]);
-    assert!(named("Sound", "Snd.Nothing").is_empty());
-    assert!(named("Sound", "Nowhere.Fire").is_empty());
-    assert!(named("Sound", "Snd").is_empty());
+    assert_eq!(
+        packages.objects_named("Sound", "Snd.Nothing"),
+        Some(Vec::new())
+    );
+    // No package to look in.
+    assert_eq!(packages.objects_named("Sound", "Nowhere.Fire"), None);
+    assert_eq!(packages.objects_named("Sound", "Snd"), None);
 }

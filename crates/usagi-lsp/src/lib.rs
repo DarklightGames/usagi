@@ -14,6 +14,7 @@ mod edits;
 mod library;
 mod members;
 mod navigation;
+mod objects;
 mod project;
 mod semantic;
 mod server;

@@ -156,11 +156,10 @@ build) is reopened on its next use.
 ### Related
 
 On `class'Pkg.Name'`, only the last segment is the class: hover and
-go-to-definition on `Pkg` give nothing. The same lookup gives hover and go-to-definition on an object literal (the
-export it names, its class and properties), and a lint could check every
-object literal against the packages (`usagi lint`), reporting a reference to
-an object that doesn't exist. That lint is only as good as the game install it
-runs against, so it should say which packages it checked.
+go-to-definition on `Pkg` give nothing. The same lookup gives hover on an
+object literal (built; see below); go-to-definition on one, to the export it
+names, isn't built. Lints C026 and S025 check every object literal against
+the packages, reporting a reference that no object matches, or several do.
 
 ## How this shapes the server
 
@@ -334,8 +333,30 @@ runs against, so it should say which packages it checked.
        completion says it failed, and the library starts over.
    - **On Red Orchestra** (release build), a list takes 0 to 14 ms,
      including opening packages the first time.
+   - **Hover** over an object's path (built, in `objects.rs`): the
+     packages thread finds the reference the cursor is in with the lexer
+     (`completion::reference_at`; not a class's, `class'...'`, whose hover
+     is the source's), and the objects it stands for as UCC finds them
+     (`Packages::objects_named`). One shows its class and full path
+     (`Texture `DH_Weapon_tex.AlliedSmallArms.50CalMain``); several are
+     listed, as S025 reports them; none gives no hover. An object whose
+     class has a preview (`usagi_io::preview`, see
+     [ASSET_PIPELINE.md](ASSET_PIPELINE.md#previews); for now, textures)
+     also shows the preview's line (a texture's format, size and mipmaps)
+     and its picture, no taller than 128 pixels, so that the hover needn't
+     scroll (a texture's largest mipmap that short, or its largest scaled
+     down by a whole factor until it is, keeping its shape), as a PNG in base 64 in a
+     `data:` URI in the Markdown, which editors show where they wouldn't
+     show a file the server wrote. VS Code cuts Markdown past 100,000
+     characters (`preprocessMarkdownString`,
+     `src/vs/base/browser/markdownRenderer.ts`), which would leave the
+     picture's link as text, so a picture that would take more (a very wide
+     or noisy texture) is halved in height again until it doesn't, down to
+     a pixel tall: there's always a picture. One that can't be drawn
+     says why. On Darkest Hour, a 1024×1024 DXT1 texture's hover takes
+     about 0.1 s (release build), and its Markdown is about 20 KB.
    - **Not yet:** objects a mod's source is about to add (see
-     [Limits](#limits)), and hover and go-to-definition on a reference.
+     [Limits](#limits)), and go-to-definition on a reference.
 4. **Stale trees, chunked reparsing and navigation.** This covers:
    - moving the last good tree's spans with each edit, and showing its
      problems while the text doesn't parse (built). The server keeps each
@@ -473,11 +494,13 @@ runs against, so it should say which packages it checked.
      disk. When one is closed, its file is parsed again (or, never saved,
      it's dropped), so changes that weren't saved don't outlive it.
    - **Only the lints enabled** for the file run
-     (`project_lint::lint_selected`): C022 to C025 by default, the
-     others when the configuration selects them.
+     (`project_lint::lint_selected`): C022 to C026 and S025 by default,
+     the others when the configuration selects them.
    - **C022 checks calls** with the names of the classes in the game's
      compiled packages (`usagi_runtime::class_names`, read once per game,
-     from `Settings::game_dir`), as `usagi lint` does.
+     from `Settings::game_dir`), as `usagi lint` does; and **S025 and C026
+     check object references** against the same packages
+     (`Packages::objects_named`): several objects matching one, or none.
    - **Publishing.** A document's problems are published twice: its own
      after the parse, then with the project lints' once they've run. Until
      they have, the last run's stay, moved with the edits, so they don't

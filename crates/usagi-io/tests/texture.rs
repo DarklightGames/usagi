@@ -1084,3 +1084,300 @@ fn a_lod_set_is_a_value_of_the_games_enum() {
         );
     }
 }
+
+/// Adds an export of class `Engine.<class>` called `name` to `editor`,
+/// with `flags`, whose data is `tags` (each a name and the bytes after
+/// it), the `None` that ends them, and `native` saved after them.
+fn add_object(
+    editor: &mut PackageEditor,
+    class: &str,
+    name: &str,
+    flags: u32,
+    tags: &[(&str, Vec<u8>)],
+    native: Native,
+) -> ObjectRef {
+    let engine = editor
+        .import("Core", "Package", ObjectRef::Null, "Engine")
+        .unwrap();
+    let class = editor.import("Core", "Class", engine, class).unwrap();
+    let mut tagged = Vec::new();
+    for (tag, rest) in tags {
+        tagged.extend(common::index(editor.name(tag) as i32));
+        tagged.extend(rest);
+    }
+    tagged.extend(common::index(editor.name("None") as i32));
+    let (version, licensee) = (editor.summary.version(), editor.summary.licensee_version());
+    editor.add(
+        class,
+        ObjectRef::Null,
+        name,
+        usagi_pkg::ObjectFlags(flags),
+        move |offset| {
+            let mut data = tagged.clone();
+            if let Some(native) = &native {
+                let mut saver =
+                    usagi_pkg::archive::Saver::new(version, licensee).at(offset + data.len());
+                native(&mut saver);
+                data.extend(saver.into_bytes());
+            }
+            Ok(data)
+        },
+    )
+}
+
+/// A `Palette` tag referring to `object`.
+fn palette_tag(object: ObjectRef) -> (&'static str, Vec<u8>) {
+    let index = match object {
+        ObjectRef::Export(i) => i as i32 + 1,
+        ObjectRef::Import(i) => -(i as i32) - 1,
+        ObjectRef::Null => 0,
+    };
+    ("Palette", [vec![0x05], common::index(index)].concat())
+}
+
+/// A texture's mipmaps: one, `width`×`height`, of `pixels`.
+fn mips(width: i32, height: i32, pixels: Vec<u8>) -> Texture {
+    let mut texture = texture_from_image(&rgba(2, 2, |_| [0; 4])).unwrap().texture;
+    texture.mips.truncate(1);
+    let mip = &mut texture.mips[0];
+    (mip.u_size, mip.v_size) = (width, height);
+    mip.data.items = pixels;
+    texture
+}
+
+/// Native data, saved by a saver at its offset in the file.
+type Native = Option<Box<dyn Fn(&mut usagi_pkg::archive::Saver) + Send + Sync>>;
+
+fn native<T: usagi_pkg::archive::Serialize + Clone + Send + Sync + 'static>(value: T) -> Native {
+    Some(Box::new(move |saver| {
+        value.clone().serialize(saver).unwrap()
+    }))
+}
+
+#[test]
+fn a_texture_objects_image_is_read_with_its_format_mask_and_palette() {
+    let world = world();
+    let mut editor = world.editor();
+    let image = rgba(4, 4, |i| [i as u8 * 16, 100, 200, 255]);
+    let options = TextureOptions::default();
+    let rgba_texture = import_texture(
+        &mut editor,
+        &world.classes,
+        "Rgba",
+        image.clone(),
+        true,
+        options,
+    )
+    .unwrap();
+    let colors = vec![
+        Color {
+            r: 1,
+            g: 2,
+            b: 3,
+            a: 255,
+        },
+        Color {
+            r: 4,
+            g: 5,
+            b: 6,
+            a: 255,
+        },
+    ];
+    let palette = add_object(
+        &mut editor,
+        "Palette",
+        "Pal",
+        0x0007_0004,
+        &[],
+        native(usagi_pkg::Palette { colors }),
+    );
+    // `bMasked=True`: the value is the tag's array bit, and its size 0.
+    let masked = ("bMasked", vec![0x80 | 0x50 | 3, 0]);
+    let paletted = add_object(
+        &mut editor,
+        "Texture",
+        "Paletted",
+        0x0007_0004,
+        &[palette_tag(palette), masked],
+        native(mips(2, 1, vec![0, 1])),
+    );
+    let other = editor
+        .import("Core", "Package", ObjectRef::Null, "Other")
+        .unwrap();
+    let missing = editor
+        .import("Engine", "Palette", other, "Missing")
+        .unwrap();
+    let lost = add_object(
+        &mut editor,
+        "Texture",
+        "Lost",
+        0x0007_0004,
+        &[palette_tag(missing)],
+        native(mips(1, 1, vec![0])),
+    );
+    let wrong = add_object(
+        &mut editor,
+        "Texture",
+        "Wrong",
+        0x0007_0004,
+        &[palette_tag(rgba_texture)],
+        native(mips(1, 1, vec![0])),
+    );
+    // A palette cut short, and one whose tags are.
+    let short_palette = add_object(&mut editor, "Palette", "ShortPal", 0x0007_0004, &[], None);
+    let bad_tags = add_object(
+        &mut editor,
+        "Palette",
+        "BadTags",
+        0x0007_0004,
+        &[("Junk", vec![0x05])],
+        None,
+    );
+    let uses_short = add_object(
+        &mut editor,
+        "Texture",
+        "UsesShort",
+        0x0007_0004,
+        &[palette_tag(short_palette)],
+        native(mips(1, 1, vec![0])),
+    );
+    let uses_bad_tags = add_object(
+        &mut editor,
+        "Texture",
+        "UsesBadTags",
+        0x0007_0004,
+        &[palette_tag(bad_tags)],
+        native(mips(1, 1, vec![0])),
+    );
+    // Its mipmap is cut short; its tags are; its state frame is.
+    let short = add_object(&mut editor, "Texture", "Short", 0x0007_0004, &[], None);
+    let junk = add_object(
+        &mut editor,
+        "Texture",
+        "Junk",
+        0x0007_0004,
+        &[("Junk", vec![0x05])],
+        None,
+    );
+    let stack = add_object(&mut editor, "Texture", "Stack", 0x0207_0004, &[], None);
+    let package = world.written(&editor);
+    let packages = world.classes.packages();
+    let read = |object: ObjectRef| {
+        let ObjectRef::Export(export) = object else {
+            unreachable!()
+        };
+        Image::from_texture_object(packages, &package, export)
+    };
+
+    let read_rgba = read(rgba_texture).unwrap();
+    assert_eq!(read_rgba.format, TextureFormat::Rgba8);
+    assert_eq!(read_rgba.levels.len(), 3);
+    assert_eq!(read_rgba.levels[0], image.levels[0]);
+    // P8 by default, the palette's colours, the first transparent.
+    let read_paletted = read(paletted).unwrap();
+    assert_eq!(read_paletted.format, TextureFormat::P8);
+    assert_eq!(
+        read_paletted.pixels(),
+        usagi_io::Pixels::Rgba(vec![0, 0, 0, 0, 4, 5, 6, 255])
+    );
+
+    let unsupported = |object, why: &str| {
+        assert_eq!(read(object), Err(Unusable::Unsupported(why.to_string())));
+    };
+    let malformed = |object| match read(object) {
+        Err(Unusable::Malformed(why)) => why,
+        other => panic!("{:?}", other),
+    };
+    unsupported(palette, "it's a Palette, not a Texture");
+    unsupported(lost, "its palette, Palette'Other.Missing', can't be found");
+    assert_eq!(
+        malformed(wrong),
+        "its palette, Texture'MyPkg.Rgba', isn't a palette"
+    );
+    assert!(
+        malformed(uses_short).starts_with("its palette, Palette'MyPkg.ShortPal': "),
+        "{:?}",
+        read(uses_short)
+    );
+    assert!(malformed(uses_bad_tags).starts_with("its palette, Palette'MyPkg.BadTags': "));
+    for object in [short, junk, stack] {
+        malformed(object);
+    }
+}
+
+#[test]
+fn textures_before_their_mipmaps_were_stored_so_arent_read() {
+    let world = world();
+    let mut editor = PackageEditor::create("Old", 0x9E2A83C1, 83, 0).unwrap();
+    add_object(&mut editor, "Texture", "T", 0x0007_0004, &[], None);
+    let bytes = editor.to_bytes(world.classes.packages()).unwrap();
+    let package = Arc::new(Package::from_bytes(&bytes).unwrap());
+    assert_eq!(
+        Image::from_texture_object(world.classes.packages(), &package, 0),
+        Err(Unusable::Unsupported(format!(
+            "textures before version {} aren't read",
+            usagi_pkg::TEXTURE_MIPS_VERSION
+        )))
+    );
+}
+
+#[test]
+fn a_texture_s_preview_is_its_picture_no_taller_than_asked() {
+    let world = world();
+    let mut editor = world.editor();
+    let image = rgba(4, 4, |i| [i as u8 * 16, 100, 200, 255]);
+    let options = TextureOptions::default();
+    import_texture(
+        &mut editor,
+        &world.classes,
+        "T",
+        image.clone(),
+        true,
+        options.clone(),
+    )
+    .unwrap();
+    import_texture(&mut editor, &world.classes, "One", image, false, options).unwrap();
+    // A texture with no mipmaps.
+    add_object(
+        &mut editor,
+        "Texture",
+        "Empty",
+        0x0007_0004,
+        &[],
+        native(mips(1, 1, Vec::new())),
+    );
+    let package = world.written(&editor);
+    let packages = world.classes.packages();
+    let find = |name: &str| {
+        (0..package.exports().len())
+            .find(|&i| package.object_name(ObjectRef::Export(i)) == Some(name))
+            .unwrap()
+    };
+    let preview = usagi_io::preview(packages, &package, find("T"), 2)
+        .unwrap()
+        .unwrap();
+    assert_eq!(preview.about, "TEXF_RGBA8, 4×4, 3 mipmaps");
+    assert_eq!(
+        (preview.image.levels.len(), preview.image.levels[0].height),
+        (1, 2)
+    );
+    let one = usagi_io::preview(packages, &package, find("One"), 8)
+        .unwrap()
+        .unwrap();
+    assert_eq!(one.about, "TEXF_RGBA8, 4×4, 1 mipmap");
+    assert!(matches!(
+        usagi_io::preview(packages, &package, find("Empty"), 2),
+        Some(Err(Unusable::Unsupported(_)))
+    ));
+    // A group has none, and neither has a class, whose class is `Class`.
+    assert_eq!(
+        usagi_io::preview(packages, &package, find("Walls"), 2),
+        None
+    );
+    let engine = packages.get("Engine").unwrap();
+    let class = (0..engine.exports().len())
+        .find(|&i| engine.object_name(ObjectRef::Export(i)) == Some("Texture"))
+        .unwrap();
+    assert!(usagi_io::preview::previewer(&engine, class).is_none());
+    assert_eq!(usagi_io::preview::PREVIEWERS[0].class, "Engine.Texture");
+}

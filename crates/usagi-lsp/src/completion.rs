@@ -1,6 +1,7 @@
 //! Where completion applies: inside an object's path (`Texture'Pkg.Gr`),
 //! found with the lexer alone, so it works in a file the parser rejects
-//! (see `docs/LANGUAGE_SERVER.md`).
+//! (see `docs/LANGUAGE_SERVER.md`); and the packages thread, which answers
+//! completions there and hovers over an object's path.
 
 use std::ops::Range;
 use std::panic::{self, AssertUnwindSafe};
@@ -10,7 +11,8 @@ use crossbeam_channel::{Receiver, Sender};
 use lsp_server::{Message, RequestId, Response};
 use lsp_types::{
     CompletionItem, CompletionItemKind, CompletionItemLabelDetails, CompletionList,
-    CompletionTextEdit, Range as LspRange, TextEdit,
+    CompletionTextEdit, Hover, HoverContents, MarkupContent, MarkupKind, Range as LspRange,
+    TextEdit,
 };
 use usagi_core::lexer::{TokenKind, lex};
 
@@ -30,32 +32,66 @@ pub struct Context {
     pub replace: Range<usize>,
 }
 
-/// The object reference at `offset` in `text`, if the cursor is in one's
-/// path: after its opening quote, and before its closing quote, if it has
+/// An object reference, written `Class'Package.Group.Name'`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Reference {
+    /// The class before the quote, as written (`Texture`, `class`).
+    pub class: String,
+    /// The path, between the quotes.
+    pub path: String,
+    /// Where the path is.
+    pub span: Range<usize>,
+}
+
+/// The object reference whose path the cursor at `offset` in `text` is
+/// in: after its opening quote, and before its closing quote, if it has
+/// one, or at it.
+pub fn reference_at(text: &str, offset: usize) -> Option<Reference> {
+    let (class, token, end) = path_at(text, offset)?;
+    Some(Reference {
+        class,
+        path: text[token.start + 1..end].to_string(),
+        span: token.start + 1..end,
+    })
+}
+
+/// The class and path token of the object reference whose path `offset`
+/// is in, and where the path ends: before the closing quote, if there's
 /// one.
-pub fn context(text: &str, offset: usize) -> Option<Context> {
+fn path_at(text: &str, offset: usize) -> Option<(String, Range<usize>, usize)> {
     let tokens = lex(text);
+    let end = |t: &Range<usize>| {
+        let closed = t.len() > 1 && text[t.clone()].ends_with('\'');
+        if closed { t.end - 1 } else { t.end }
+    };
     let i = tokens.iter().position(|t| {
-        let closed = t.span.len() > 1 && text[t.span.clone()].ends_with('\'');
-        let end = if closed { t.span.end - 1 } else { t.span.end };
-        t.kind == TokenKind::ObjectPath && t.span.start < offset && offset <= end
+        t.kind == TokenKind::ObjectPath && t.span.start < offset && offset <= end(&t.span)
     })?;
-    let token = &tokens[i];
+    let token = tokens[i].span.clone();
     let class = tokens[..i]
         .iter()
         .rev()
         .find(|t| t.kind != TokenKind::Whitespace)
         .expect("an object's path follows its class");
-    let typed = &text[token.span.start + 1..offset];
+    let path_end = end(&token);
+    Some((text[class.span.clone()].to_string(), token, path_end))
+}
+
+/// The object reference at `offset` in `text`, if the cursor is in one's
+/// path: after its opening quote, and before its closing quote, if it has
+/// one.
+pub fn context(text: &str, offset: usize) -> Option<Context> {
+    let (class, token, _) = path_at(text, offset)?;
+    let typed = &text[token.start + 1..offset];
     let segment_start = typed
         .rfind('.')
-        .map_or(token.span.start + 1, |dot| token.span.start + 2 + dot);
-    let rest = &text[offset..token.span.end];
+        .map_or(token.start + 1, |dot| token.start + 2 + dot);
+    let rest = &text[offset..token.end];
     let segment_end = offset + rest.find(['.', '\'']).unwrap_or(rest.len());
     let mut path: Vec<String> = typed.split('.').map(str::to_string).collect();
     let partial = path.pop().expect("split gives one part at least");
     Some(Context {
-        class: text[class.span.clone()].to_string(),
+        class,
         path,
         partial,
         replace: segment_start..segment_end,
@@ -73,10 +109,27 @@ pub struct Job {
     pub replaced: String,
 }
 
+/// A hover over an object's path, for the packages thread to answer.
+pub struct HoverJob {
+    pub id: RequestId,
+    /// The folder of the document, to find its game from.
+    pub dir: Option<PathBuf>,
+    pub reference: Reference,
+    /// [`Reference::span`] in the document.
+    pub range: LspRange,
+}
+
+/// What the packages thread does.
+pub enum Work {
+    Complete(Job),
+    Hover(HoverJob),
+}
+
 /// Starts the thread that reads the games' packages and answers
-/// completions. It runs until `jobs` is closed.
+/// completions and hovers over objects' paths. It runs until `jobs` is
+/// closed.
 pub fn spawn(
-    jobs: Receiver<Job>,
+    jobs: Receiver<Work>,
     client: Sender<Message>,
     roots: Vec<PathBuf>,
 ) -> std::thread::JoinHandle<()> {
@@ -84,26 +137,58 @@ pub fn spawn(
         .name("usagi-lsp-packages".to_string())
         .spawn(move || {
             let mut library = Library::default();
-            while let Ok(job) = jobs.recv() {
-                let dir = job.dir.clone().or_else(|| roots.first().cloned());
-                let found = match dir {
-                    None => Err(
-                        "this document isn't in a folder, so its game can't be found".to_string(),
-                    ),
-                    Some(dir) => panic::catch_unwind(AssertUnwindSafe(|| {
-                        library.complete(&dir, &job.context)
-                    }))
-                    .unwrap_or_else(|_| {
-                        // Start over: what was read may be half-read.
-                        library = Library::default();
-                        Err("reading the game's packages failed".to_string())
-                    }),
+            let no_folder = || "this document isn't in a folder, so its game can't be found";
+            while let Ok(work) = jobs.recv() {
+                let dir = match &work {
+                    Work::Complete(job) => job.dir.clone(),
+                    Work::Hover(job) => job.dir.clone(),
                 };
-                let list = completion_list(&job, found);
-                let _ = client.send(Response::new_ok(job.id, list).into());
+                let dir = dir.or_else(|| roots.first().cloned());
+                let response = match work {
+                    Work::Complete(job) => {
+                        let found = match &dir {
+                            None => Err(no_folder().to_string()),
+                            Some(dir) => {
+                                guarded(&mut library, |library| library.complete(dir, &job.context))
+                            }
+                        };
+                        Response::new_ok(job.id.clone(), completion_list(&job, found))
+                    }
+                    Work::Hover(job) => {
+                        let found = match &dir {
+                            None => Ok(None),
+                            Some(dir) => guarded(&mut library, |library| {
+                                let (class, path) = (&job.reference.class, &job.reference.path);
+                                Ok(crate::objects::hover(library, dir, class, path))
+                            }),
+                        };
+                        let hover = found.ok().flatten().map(|markdown| Hover {
+                            contents: HoverContents::Markup(MarkupContent {
+                                kind: MarkupKind::Markdown,
+                                value: markdown,
+                            }),
+                            range: Some(job.range),
+                        });
+                        Response::new_ok(job.id, hover)
+                    }
+                };
+                let _ = client.send(response.into());
             }
         })
         .expect("the packages thread starts")
+}
+
+/// What `f` finds in `library`. Reading a package that's malformed in a
+/// way nothing checks may panic: then the library starts over, as what it
+/// read may be half-read.
+fn guarded<T>(
+    library: &mut Library,
+    f: impl FnOnce(&mut Library) -> Result<T, String>,
+) -> Result<T, String> {
+    panic::catch_unwind(AssertUnwindSafe(|| f(library))).unwrap_or_else(|_| {
+        *library = Library::default();
+        Err("reading the game's packages failed".to_string())
+    })
 }
 
 fn completion_list(job: &Job, found: Result<Found, String>) -> CompletionList {
@@ -212,6 +297,37 @@ mod tests {
         assert_eq!(
             at("X = Sound'A.B|\nY = 1;"),
             found("Sound", &["A"], "B", "B")
+        );
+    }
+
+    /// The reference at the `|` in `text`: its class, its path and the
+    /// text at its span.
+    fn reference(text: &str) -> Option<(String, String, String)> {
+        let offset = text.find('|').unwrap();
+        let text = text.replace('|', "");
+        reference_at(&text, offset).map(|r| (r.class, r.path, text[r.span].to_string()))
+    }
+
+    #[test]
+    fn the_whole_path_the_cursor_is_in() {
+        let brick = || {
+            Some((
+                "Texture".to_string(),
+                "Pkg.Walls.Brick".to_string(),
+                "Pkg.Walls.Brick".to_string(),
+            ))
+        };
+        // A hover's position is the character it's over: not the quote,
+        // but the path's first.
+        assert_eq!(reference("X = Textur|e'Pkg.Walls.Brick';"), None);
+        assert_eq!(reference("X = Texture|'Pkg.Walls.Brick';"), None);
+        assert_eq!(reference("X = Texture'|Pkg.Walls.Brick';"), brick());
+        assert_eq!(reference("X = Texture'Pkg.Walls.Brick|';"), brick());
+        assert_eq!(reference("X = Texture'Pkg.Walls.Brick'|;"), None);
+        // Unclosed, to the end of the line.
+        assert_eq!(
+            reference("X = Sound'A.|B\nY = 1;"),
+            Some(("Sound".to_string(), "A.B".to_string(), "A.B".to_string()))
         );
     }
 

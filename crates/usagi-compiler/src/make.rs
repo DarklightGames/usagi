@@ -576,7 +576,7 @@ fn check_references(
         if package.eq_ignore_ascii_case(name) {
             continue;
         }
-        let found = packages.objects_named(&reference.class, &reference.path);
+        let found = (packages.objects_named(&reference.class, &reference.path)).unwrap_or_default();
         if found.len() < 2 {
             continue;
         }

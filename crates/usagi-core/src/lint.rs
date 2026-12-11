@@ -141,13 +141,14 @@ macro_rules! lints {
                         | Lint::UnusedVariable
                         | Lint::VariableSetButNeverRead
                         | Lint::AmbiguousObjectReference
+                        | Lint::UnresolvedObjectReference
                 )
             }
 
             /// Whether the lint is opt-in: only a selector that names it, by
             /// its code or its name, selects it. `ALL`, a prefix of its code
             /// and its category don't. Every lint that needs the project is,
-            /// but C022 to C025 (what UCC fails on) and S025, and so are
+            /// but C022 to C026 (what UCC fails on) and S025, and so are
             /// lints too noisy to run by default.
             pub fn is_opt_in(self) -> bool {
                 (self.needs_project()
@@ -158,6 +159,7 @@ macro_rules! lints {
                             | Lint::TooManyArguments
                             | Lint::TypeMismatch
                             | Lint::AmbiguousObjectReference
+                            | Lint::UnresolvedObjectReference
                     ))
                     || matches!(self, Lint::UncheckedSpawn)
             }
@@ -222,6 +224,8 @@ lints! {
         "A call with more arguments than the function has parameters: UCC fails with `Bad ',' or missing ')'`."),
     TypeMismatch = ("C025", "type-mismatch", Correctness, Error, Never,
         "A value whose type doesn't fit where it's used, and can't be converted without a cast: an assignment, a `return`, an argument, an operator's operand, a condition (a `bool`) or an array index (an `int`). UCC fails with `Type mismatch`."),
+    UnresolvedObjectReference = ("C026", "unresolved-object-reference", Correctness, Error, Never,
+        "An object reference that no object in the game's packages matches, or whose package can't be found: UCC fails with `Can't find`, or in `defaultproperties`, leaves the property `None`."),
 
     // Suspicious
     EmptyBody = ("S001", "empty-body", Suspicious, Warning, Never,

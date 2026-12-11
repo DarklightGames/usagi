@@ -9,8 +9,8 @@ use super::*;
 use crate::common::builder::Builder;
 
 /// A game with `Core.u` (`Object`), `Engine.u` (`Material`, `Texture`
-/// extending it, `Sound`, and `Loop`, which extends itself) and `MyTex.utx`,
-/// with a group of textures.
+/// extending it, with its `Format`, `Sound`, and `Loop`, which extends
+/// itself) and `MyTex.utx`, with a group of textures.
 pub(crate) fn game() -> TempDir {
     let dir = tempfile::tempdir().unwrap();
     for folder in ["System", "Textures", "Classes"] {
@@ -30,7 +30,12 @@ pub(crate) fn game() -> TempDir {
     let mut engine = Builder::new();
     let object = engine.core_class("Object");
     let material = engine.class("Material", object, 0, Vec::new());
-    engine.class("Texture", material, 0, Vec::new());
+    let texture = engine.export(0, 0, "Texture");
+    let byte = usagi_pkg::PropertyKind::Byte {
+        enumeration: usagi_pkg::ObjectRef::Null,
+    };
+    let format = engine.property(texture, "Format", byte, 1, 0, 0);
+    engine.set_class(texture, material, format, Vec::new());
     engine.class("Sound", object, 0, Vec::new());
     let looped = engine.export(0, 0, "Loop");
     engine.set_class(looped, looped, 0, Vec::new());

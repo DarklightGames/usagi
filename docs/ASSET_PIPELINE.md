@@ -169,6 +169,18 @@ enum properties (`Format`, `LODSet`) are the game's own, read from the
 declarations of those properties (`ETextureFormat`, `ELODSet`) by the names
 the engine gives them (`TEXF_DXT1`), not from a table.
 
+`Image::from_texture_object` (`usagi-io`, `image.rs`) is a texture
+object's image, from its package: its `Format`, `bMasked` and `Palette`
+from its tagged properties (with the type's defaults where they aren't
+stored: `TEXF_P8`, not masked, no palette), its palette found through
+`Packages` and read, and its mipmaps. Only `Engine.Texture` itself, as a
+subclass's native data isn't a texture's alone. The language server's hover
+uses it; `pkg export` and the TUI have their own, older copies of the
+same steps. `Image::thumbnail` is an image to show at a height: its largest
+mipmap no taller, or its largest scaled down by a whole factor until it
+is, keeping its shape, as `RGBA8`, each pixel the average of those it
+covers.
+
 `Image::compress` makes DXT1, DXT3 and DXT5 images from `P8` and `RGBA8`
 ones, with box-filtered mipmaps down to 1×1, as `UTexture::Compress`
 asks NVIDIA's nvDXTlib for: DXT1 without alpha (`kDXT1`), allowing
@@ -181,6 +193,24 @@ textures, aren't supported.
 
 They're in a crate of their own, `usagi-io`, so that `usagi-pkg` stays a
 reader of the package format without image or audio dependencies.
+
+## Previews
+
+`usagi_io::preview` (`preview.rs`) is what an object looks like, for a tool
+to show: a `Preview`, a line about the object and its picture, an `Image`
+no taller than the height asked for. It's one system for every kind of
+object. Each class that has a preview is a row of `PREVIEWERS`: the class's
+path, and a function from the object (its package, export and the game's
+`Packages`) and the height to its preview. Only that class's objects, not a
+subclass's, whose native data isn't the class's alone.
+
+Built: `Engine.Texture`, its largest mipmap no taller than the height
+(`Image::thumbnail`), and its format, size and mipmaps. The language
+server's hover over an object's path shows it.
+
+To add a kind (static meshes, skeletal meshes, ...), add a row, with a
+function that makes its picture: a render of the mesh at that height,
+for example. Nothing that shows previews changes.
 
 ## CLI
 

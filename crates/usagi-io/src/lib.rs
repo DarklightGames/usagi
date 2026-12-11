@@ -19,10 +19,12 @@
 mod audio;
 mod dxt;
 mod image;
+pub mod preview;
 mod texture;
 
 pub use audio::{Audio, AudioFormat, WavWriter};
 pub use image::{DdsReader, DdsWriter, Image, Level, Pixels, PngWriter, TgaReader, TgaWriter};
+pub use preview::{Preview, preview};
 pub use texture::{
     ImportError, NewTexture, TEXTURE_FLAGS, TextureOptions, Transparency, import_texture,
     texture_from_image,

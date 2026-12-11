@@ -2973,12 +2973,11 @@ fn object_references_that_several_objects_match() {
     let class = p.classes().next().unwrap();
     let library = usagi_runtime::NoLibrary;
     // `Fire` is in two groups of `Snd`, and in `MyPkg`, the class's own.
-    let objects = |_class: &str, path: &str| -> Vec<String> {
-        match path.to_lowercase().as_str() {
+    let objects = |_class: &str, path: &str| -> Option<Vec<String>> {
+        Some(match path.to_lowercase().as_str() {
             "snd.fire" | "mypkg.fire" => vec!["Snd.Tank1.Fire".into(), "Snd.Tank2.Fire".into()],
-            "snd.tank1.fire" => vec!["Snd.Tank1.Fire".into()],
-            _ => Vec::new(),
-        }
+            _ => vec![path.to_string()],
+        })
     };
     let found = |context: &project_lint::Context| -> Vec<(usize, String)> {
         project_lint::lint_in(context, class, pawn)
@@ -3027,13 +3026,13 @@ fn an_ambiguous_reference_offers_each_object_its_full_path_finds_alone() {
     let library = usagi_runtime::NoLibrary;
     // `Snd.Bang` itself, which the others still match; `Snd.A.Bang`, found
     // alone; and `Snd.B.Bang`, which `Snd.B.C.Bang` matches too.
-    let objects = |_class: &str, path: &str| -> Vec<String> {
-        let all = |paths: &[&str]| paths.iter().map(|p| p.to_string()).collect();
+    let objects = |_class: &str, path: &str| -> Option<Vec<String>> {
+        let all = |paths: &[&str]| Some(paths.iter().map(|p| p.to_string()).collect());
         match path {
             "Snd.Bang" => all(&["Snd.Bang", "Snd.A.Bang", "Snd.B.Bang", "Snd.B.C.Bang"]),
             "Snd.A.Bang" | "Snd.B.C.Bang" => all(&[path]),
             "Snd.B.Bang" => all(&["Snd.B.Bang", "Snd.B.C.Bang"]),
-            _ => Vec::new(),
+            _ => None,
         }
     };
     let context = project_lint::Context::new(&p, &library).with_objects(&objects);
@@ -3063,4 +3062,92 @@ fn an_ambiguous_reference_offers_each_object_its_full_path_finds_alone() {
             ),
         ]
     );
+}
+
+#[test]
+fn object_references_that_no_object_matches() {
+    let pawn = "class Pawn extends Actor;\n\
+        function F()\n\
+        {\n\
+        \x20   Play(Sound'Snd.Fire');\n\
+        \x20   Play(Sound'Snd.Fier');\n\
+        \x20   Play(Sound'Nowhere.Fire');\n\
+        \x20   Play(Sound'Fire');\n\
+        \x20   Play(Sound'MyPkg.Gone');\n\
+        \x20   Play(Sound'OtherPkg.Gone');\n\
+        \x20   Spawn(class'Snd.Nothing');\n\
+        }\n\
+        defaultproperties\n\
+        {\n\
+        \x20   S=Sound'Snd.Groups.Fier'\n\
+        }\n";
+    let other = "class Other extends Actor;\n";
+    let origin = |package: &str, path: &str| Origin {
+        root: 0,
+        package: Some(package.to_string()),
+        path: PathBuf::from(path),
+    };
+    let p = Project::build(vec![
+        (
+            origin("MyPkg", "Pawn.uc"),
+            parse_program(pawn).unwrap().symbols,
+        ),
+        (
+            origin("OtherPkg", "Other.uc"),
+            parse_program(other).unwrap().symbols,
+        ),
+    ]);
+    let class = p.classes().next().unwrap();
+    let library = usagi_runtime::NoLibrary;
+    // `Snd` has `Fire`, and nothing else; no other package can be found.
+    let objects = |_class: &str, path: &str| -> Option<Vec<String>> {
+        let (package, _) = path.split_once('.')?;
+        (package == "Snd").then(|| match path {
+            "Snd.Fire" => vec![path.to_string()],
+            _ => Vec::new(),
+        })
+    };
+    let found = |context: &project_lint::Context| -> Vec<(usize, String, String)> {
+        project_lint::lint_in(context, class, pawn)
+            .into_iter()
+            .filter(|e| e.lint == Some(Lint::UnresolvedObjectReference))
+            .map(|e| {
+                assert_eq!(e.severity, usagi_core::ProgramErrorSeverity::Error);
+                (
+                    e.span.line.unwrap(),
+                    pawn[e.span.start..e.span.end].to_string(),
+                    e.message,
+                )
+            })
+            .collect()
+    };
+    // Without the game's packages, nothing can be told.
+    assert!(found(&project_lint::Context::new(&p, &library)).is_empty());
+    let context = project_lint::Context::new(&p, &library).with_objects(&objects);
+    // Not a path with no package, nor the class's own package or another
+    // the project has source for, nor a class.
+    assert_eq!(
+        found(&context),
+        [
+            (
+                5,
+                "Snd.Fier".to_string(),
+                "`Sound'Snd.Fier'` matches no object: `Snd` has no `Sound` of that name"
+                    .to_string()
+            ),
+            (
+                6,
+                "Nowhere.Fire".to_string(),
+                "`Sound'Nowhere.Fire'` matches no object: package `Nowhere` can't be found"
+                    .to_string()
+            ),
+            (
+                14,
+                "Snd.Groups.Fier".to_string(),
+                "`Sound'Snd.Groups.Fier'` matches no object: `Snd` has no `Sound` of that name"
+                    .to_string()
+            ),
+        ]
+    );
+    assert!(!Lint::UnresolvedObjectReference.is_opt_in());
 }
