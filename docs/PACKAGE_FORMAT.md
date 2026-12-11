@@ -1407,6 +1407,29 @@ export table (`SuperField`: a class's superclass, a function's overridden
 function), which `add` leaves as none; the struct's own data has it as well
 (`UField::SuperField`), written by its type.
 
+`PackageEditor::merge` puts every object of another package in this one, as
+the engine does when it loads a file into a package of another name
+(`LoadPackage( Pkg, ... )`, which `#exec OBJ LOAD FILE=... PACKAGE=...` runs,
+`Editor/Src/UnEdSrv.cpp:501`): each export becomes an export at the same path,
+and each import an import; a group that's here already is used. Every name of
+the other package is added. Each export's data is written again with the
+names and objects changed to this package's: its tagged properties are read
+by their declarations (`Packages::properties`) and written with
+`write_properties`, and its native data is read by its type and written
+through `SaveHooks`. A function given to `merge` gives hooks to apply after
+that, each time the package is written, for a package that's reordered later
+(the compiler's). What can't be moved this way is refused before anything is
+changed: a class, an object with a state frame, a property declaration, data
+no type reads, and a tag whose value is bytes that may hold names or objects
+(`Value::Raw`, `Value::Array`), as is a package of another version, an object
+at a path that's taken (by anything but a group), or an import of the package
+merged into. The native data is read once at the merge, so writing it can't
+fail. On the ten Killing Floor packages that KFTurbo merges into its own (its
+textures, materials, sounds, sound groups, static and skeletal meshes,
+animations, models and Karma data), every object of the result is the same as
+the one it came from, with each name and object compared by what it is
+rather than its index.
+
 `PackageEditor::save` writes the file, compressed if its extension is `.uz2`:
 to a file beside it first (`<path>.usagi-tmp`), then moved over `path`, so a
 failure leaves `path` as it was.
