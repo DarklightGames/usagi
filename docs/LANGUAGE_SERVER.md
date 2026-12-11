@@ -156,11 +156,10 @@ build) is reopened on its next use.
 ### Related
 
 On `class'Pkg.Name'`, only the last segment is the class: hover and
-go-to-definition on `Pkg` give nothing. The same lookup gives hover and go-to-definition on an object literal (the
-export it names, its class and properties), and a lint could check every
-object literal against the packages (`usagi lint`), reporting a reference to
-an object that doesn't exist. That lint is only as good as the game install it
-runs against, so it should say which packages it checked.
+go-to-definition on `Pkg` give nothing. The same lookup gives hover on an
+object literal (built; see below); go-to-definition on one, to the export it
+names, isn't built. Lints C026 and S025 check every object literal against
+the packages, reporting a reference that no object matches, or several do.
 
 ## How this shapes the server
 
@@ -334,8 +333,23 @@ runs against, so it should say which packages it checked.
        completion says it failed, and the library starts over.
    - **On Red Orchestra** (release build), a list takes 0 to 14 ms,
      including opening packages the first time.
+   - **Hover** over an object's path (built, in `objects.rs`): the
+     packages thread finds the reference the cursor is in with the lexer
+     (`completion::reference_at`; not a class's, `class'...'`, whose hover
+     is the source's), and the objects it stands for as UCC finds them
+     (`Packages::objects_named`). One shows its class and full path
+     (`Texture `DH_Weapon_tex.AlliedSmallArms.50CalMain``); several are
+     listed, as S025 reports them; none gives no hover. A texture (of class
+     `Engine.Texture` itself) also shows its format, size and mipmaps, and
+     its picture: `usagi_io::Image::from_texture_object`, then
+     `Image::thumbnail`, the largest mipmap no bigger than 256×256 (or the
+     largest scaled down to it), as a PNG in base 64 in a `data:` URI in
+     the Markdown, which editors show where they wouldn't show a file the
+     server wrote. One that can't be drawn says why. On Darkest Hour, a
+     1024×1024 DXT1 texture's hover takes about 0.1 s (release build), and
+     its Markdown is about 70 KB.
    - **Not yet:** objects a mod's source is about to add (see
-     [Limits](#limits)), and hover and go-to-definition on a reference.
+     [Limits](#limits)), and go-to-definition on a reference.
 4. **Stale trees, chunked reparsing and navigation.** This covers:
    - moving the last good tree's spans with each edit, and showing its
      problems while the text doesn't parse (built). The server keeps each

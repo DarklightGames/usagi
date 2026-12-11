@@ -1947,3 +1947,122 @@ fn a_reference_that_no_object_matches_is_an_error() {
     );
     client.shutdown();
 }
+
+/// The Markdown of a hover at `at` in `uri`, if there's one.
+fn hover_at(client: &mut Client, uri: &Uri, at: (u32, u32)) -> Option<String> {
+    use lsp_types::request::HoverRequest;
+    let params = lsp_types::HoverParams {
+        text_document_position_params: lsp_types::TextDocumentPositionParams::new(
+            TextDocumentIdentifier::new(uri.clone()),
+            Position::new(at.0, at.1),
+        ),
+        work_done_progress_params: Default::default(),
+    };
+    let hover = client.request(HoverRequest::METHOD, params).unwrap();
+    let hover: Option<lsp_types::Hover> = serde_json::from_value(hover).unwrap();
+    hover.map(|hover| match hover.contents {
+        lsp_types::HoverContents::Markup(markup) => markup.value,
+        other => panic!("{other:?}"),
+    })
+}
+
+#[test]
+fn hovering_over_an_objects_path_shows_it_and_a_textures_picture() {
+    // `MyTex.utx` has `Brick` in two groups, `Boom`, a sound, and `Sky`, a
+    // texture with no data; `Pics.utx` has `Wide`, 512×256, RGBA8.
+    let game = crate::library::tests::game();
+    let system = game.path().join("System");
+    let packages =
+        usagi_pkg::Packages::new(vec![usagi_pkg::SearchPath::from_pattern(&system, "*.u")]);
+    let mut editor = usagi_pkg::PackageEditor::create("Pics", 0x9E2A83C1, 128, 0).unwrap();
+    let engine = (editor.import("Core", "Package", usagi_pkg::ObjectRef::Null, "Engine")).unwrap();
+    let class = editor.import("Core", "Class", engine, "Texture").unwrap();
+    // `Format=5`, `TEXF_RGBA8`, then `None`.
+    let mut tags = crate::common::index(editor.name("Format") as i32);
+    tags.extend([0x50 | 1, 1, 5]);
+    tags.extend(crate::common::index(editor.name("None") as i32));
+    let pixels: Vec<u8> = (0..512 * 256).flat_map(|_| [0, 128, 255, 255]).collect();
+    let (width, height) = (512, 256);
+    editor.add(
+        class,
+        usagi_pkg::ObjectRef::Null,
+        "Wide",
+        usagi_pkg::ObjectFlags(0x0007_0004),
+        move |offset| {
+            let mut texture = usagi_pkg::Texture {
+                mips: vec![usagi_pkg::Mipmap {
+                    data: usagi_pkg::archive::LazyArray {
+                        seek_pos: None,
+                        items: pixels.clone(),
+                    },
+                    u_size: width,
+                    v_size: height,
+                    u_bits: 9,
+                    v_bits: 8,
+                }],
+            };
+            let mut saver = usagi_pkg::archive::Saver::new(128, 0).at(offset + tags.len());
+            usagi_pkg::archive::Serialize::serialize(&mut texture, &mut saver).unwrap();
+            Ok([tags.clone(), saver.into_bytes()].concat())
+        },
+    );
+    editor
+        .save(&packages, &game.path().join("Textures").join("Pics.utx"))
+        .unwrap();
+
+    let mine = game.path().join("Mine").join("Classes");
+    std::fs::create_dir_all(&mine).unwrap();
+    let text = "class Foo extends Object;\n\
+        defaultproperties\n\
+        {\n\
+        \x20   A=Texture'Pics.Wide'\n\
+        \x20   B=Sound'MyTex.Boom'\n\
+        \x20   C=Texture'MyTex.Brick'\n\
+        \x20   D=Texture'MyTex.Gone'\n\
+        \x20   E=Texture'MyTex.Sky'\n\
+        \x20   F=Material'Pics.Wide'\n\
+        }\n";
+    std::fs::write(mine.join("Foo.uc"), text).unwrap();
+    let foo = uri(&mine.join("Foo.uc"));
+    let mut client = Client::start(None);
+    client.open(&foo, text);
+    client.diagnostics();
+
+    let wide = hover_at(&mut client, &foo, (3, 18)).unwrap();
+    let (about, picture) = wide
+        .split_once("\n\n![Wide](data:image/png;base64,")
+        .unwrap();
+    assert_eq!(
+        about,
+        "Texture `Pics.Wide`\n\nTEXF_RGBA8, 512×256, 1 mipmap"
+    );
+    // A PNG's signature.
+    assert!(picture.starts_with("iVBORw0KGgo"), "{picture}");
+    assert!(picture.ends_with(')'));
+    // A subclass's reference finds it too.
+    assert_eq!(
+        hover_at(&mut client, &foo, (8, 18))
+            .as_deref()
+            .map(|h| &h[..20]),
+        Some("Texture `Pics.Wide`\n")
+    );
+    assert_eq!(
+        hover_at(&mut client, &foo, (4, 16)).as_deref(),
+        Some("Sound `MyTex.Boom`")
+    );
+    assert_eq!(
+        hover_at(&mut client, &foo, (5, 18)).as_deref(),
+        Some(
+            "Matches 2 objects, and UCC takes whichever it loaded last:\n\n\
+             - Texture `MyTex.Walls.Brick`\n\
+             - Texture `MyTex.Old.Brick`"
+        )
+    );
+    assert_eq!(hover_at(&mut client, &foo, (6, 18)), None);
+    let sky = hover_at(&mut client, &foo, (7, 18)).unwrap();
+    assert!(
+        sky.starts_with("Texture `MyTex.Sky`\n\n*Can't be shown: "),
+        "{sky}"
+    );
+    client.shutdown();
+}

@@ -169,6 +169,17 @@ enum properties (`Format`, `LODSet`) are the game's own, read from the
 declarations of those properties (`ETextureFormat`, `ELODSet`) by the names
 the engine gives them (`TEXF_DXT1`), not from a table.
 
+`Image::from_texture_object` (`usagi-io`, `image.rs`) is a texture
+object's image, from its package: its `Format`, `bMasked` and `Palette`
+from its tagged properties (with the type's defaults where they aren't
+stored: `TEXF_P8`, not masked, no palette), its palette found through
+`Packages` and read, and its mipmaps. Only `Engine.Texture` itself, as a
+subclass's native data isn't a texture's alone. The language server's hover
+uses it; `pkg export` and the TUI have their own, older copies of the
+same steps. `Image::thumbnail` is an image to show at a size: its largest
+mipmap that fits, or its largest scaled down to fit, as `RGBA8`, each pixel
+the average of those it covers.
+
 `Image::compress` makes DXT1, DXT3 and DXT5 images from `P8` and `RGBA8`
 ones, with box-filtered mipmaps down to 1×1, as `UTexture::Compress`
 asks NVIDIA's nvDXTlib for: DXT1 without alpha (`kDXT1`), allowing

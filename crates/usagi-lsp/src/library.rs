@@ -1,5 +1,6 @@
-//! The game's packages, for completing objects' paths: which packages there
-//! are, the groups and objects in each, and which classes extend which.
+//! The game's packages, for completing objects' paths and hovering over
+//! them: which packages there are, the groups and objects in each, and
+//! which classes extend which.
 //!
 //! A game's packages are read once and kept, so that a key reads nothing
 //! from disk. `Packages` never looks at the disk again on its own, and a
@@ -13,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use usagi_pkg::{ObjectRef, Package, Packages, native_class, package_name};
+use usagi_pkg::{ObjectRef, Package, Packages, Scope, native_class, package_name};
 use usagi_runtime::game::Game;
 
 use crate::completion::Context;
@@ -209,9 +210,9 @@ pub(crate) fn find_game(dir: &Path) -> Option<Game> {
 }
 
 impl Library {
-    /// What can be typed at `context`, in the game the folder `dir` is in.
-    /// An error says why there's nothing to offer.
-    pub fn complete(&mut self, dir: &Path, context: &Context) -> Result<Found, String> {
+    /// The game the folder `dir` is in, and its packages, read again if
+    /// they changed. An error says why there's none.
+    fn game(&mut self, dir: &Path) -> Result<(Game, &mut GameEntry), String> {
         let game = find_game(dir).ok_or_else(|| {
             format!(
                 "{} isn't in a game (no System/Default.ini above it)",
@@ -230,6 +231,38 @@ impl Library {
             .games
             .entry(key)
             .or_insert_with(|| GameEntry::new(&game));
+        Ok((game, entry))
+    }
+
+    /// The objects a reference of class `class` to `path` can stand for,
+    /// as UCC finds them (`Packages::objects_named`), in the game the
+    /// folder `dir` is in, with the game's packages; `None` if there's no
+    /// game, or no such package.
+    pub fn objects(
+        &mut self,
+        dir: &Path,
+        class: &str,
+        path: &str,
+    ) -> Option<(Vec<Scope>, &Packages)> {
+        let (_, entry) = self.game(dir).ok()?;
+        let package_name = path.split('.').next().unwrap_or_default();
+        let package = entry.package(package_name)?;
+        let index = entry.packages.export_index(package_name)?;
+        let found = entry.packages.objects_named(class, path)?;
+        let scopes = (found.iter())
+            .filter_map(|full| index.by_path.get(&full.to_lowercase()))
+            .map(|&export| Scope {
+                package: Arc::clone(&package),
+                export,
+            })
+            .collect();
+        Some((scopes, &entry.packages))
+    }
+
+    /// What can be typed at `context`, in the game the folder `dir` is in.
+    /// An error says why there's nothing to offer.
+    pub fn complete(&mut self, dir: &Path, context: &Context) -> Result<Found, String> {
+        let (game, entry) = self.game(dir)?;
         let class = context.class.to_lowercase();
         let partial = context.partial.to_lowercase();
         let mut items = Vec::new();

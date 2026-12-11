@@ -53,8 +53,8 @@ pub struct Server {
     client: Sender<Message>,
     jobs: Sender<Job>,
     results: Receiver<Done>,
-    /// Completions, for the packages thread.
-    completions: Sender<completion::Job>,
+    /// Completions and hovers over objects' paths, for the packages thread.
+    completions: Sender<completion::Work>,
     documents: HashMap<Uri, Document>,
     /// When each document with changes waiting should be parsed.
     due: HashMap<Uri, Instant>,
@@ -81,7 +81,7 @@ impl Server {
         client: Sender<Message>,
         jobs: Sender<Job>,
         results: Receiver<Done>,
-        completions: Sender<completion::Job>,
+        completions: Sender<completion::Work>,
         refresh: bool,
         item_defaults: bool,
         rename_files: bool,
@@ -179,7 +179,7 @@ impl Server {
                             context,
                         };
                         // The packages thread answers.
-                        let _ = self.completions.send(job);
+                        let _ = self.completions.send(completion::Work::Complete(job));
                         return;
                     }
                     None if self.complete(id.clone(), &position) => return,
@@ -200,6 +200,25 @@ impl Server {
             HoverRequest::METHOD => match params::<HoverParams>(request) {
                 Ok(params) => {
                     let position = &params.text_document_position_params;
+                    // An object's path: the packages thread answers. A
+                    // class's is the source's.
+                    let uri = &position.text_document.uri;
+                    let reference = self.documents.get(uri).and_then(|document| {
+                        let offset = document.offset(position.position);
+                        let reference = completion::reference_at(&document.text, offset)
+                            .filter(|r| !r.class.eq_ignore_ascii_case("class"))?;
+                        Some((document.range(reference.span.clone()), reference))
+                    });
+                    if let Some((range, reference)) = reference {
+                        let job = completion::HoverJob {
+                            id,
+                            dir: uri_to_path(uri).and_then(|p| p.parent().map(Into::into)),
+                            reference,
+                            range,
+                        };
+                        let _ = self.completions.send(completion::Work::Hover(job));
+                        return;
+                    }
                     let hover = self.at(position).and_then(|(document, tree, offset)| {
                         let (markdown, name) = tree.hover(offset)?;
                         Some(Hover {
