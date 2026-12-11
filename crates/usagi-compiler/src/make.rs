@@ -65,13 +65,22 @@ pub struct Make<'a> {
 
 /// A package's source files, each read and parsed: what it warns about, the
 /// packages its `#exec OBJ LOAD` lines load, the objects it refers to by
-/// their paths, and the source.
+/// their paths, what it does that UCC reads otherwise than it looks (S026,
+/// a warning, or an error in strict mode), and the source.
 type Parsed = Vec<(
     Vec<String>,
     Vec<String>,
     Vec<ObjectReference>,
+    Vec<Misread>,
     Result<Source, String>,
 )>;
+
+/// A number whose exponent UCC doesn't read (S026): where, `file:line`, and
+/// what the lint says of it.
+struct Misread {
+    at: String,
+    message: String,
+}
 
 /// An object a source file refers to by its path (`SoundGroup'Pkg.Name'`),
 /// with where: `file:line`.
@@ -250,9 +259,15 @@ impl<'a> Make<'a> {
         let mut sources = Vec::new();
         let mut references = Vec::new();
         let mut obj_loaded = self.obj_loaded.lock().expect("lock");
-        for (warnings, loads, objects, source) in parsed {
+        for (warnings, loads, objects, misread, source) in parsed {
             for warning in warnings {
                 warn(warning);
+            }
+            for Misread { at, message } in misread {
+                if self.strict {
+                    return Err(format!("{at}: error: {message}"));
+                }
+                warn(format!("{at}: warning: {message}"));
             }
             references.extend(objects);
             for package in loads {
@@ -588,6 +603,7 @@ fn parse_folder(classes: &Path) -> Parsed {
             let mut warnings = Vec::new();
             let mut loads = Vec::new();
             let mut references = Vec::new();
+            let mut misread = Vec::new();
             let source = (|| {
                 let bytes = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
                 let text = decode(&bytes);
@@ -601,9 +617,18 @@ fn parse_folder(classes: &Path) -> Parsed {
                 )
                 .map_err(|e| format!("{}: {e:?}", file.display()))?;
                 let lines = usagi_core::LineIndex::new(&text);
+                let at = |start| format!("{}:{}", file.display(), lines.line(start));
+                for error in &parsed.errors {
+                    if error.lint == Some(usagi_core::Lint::MisreadExponent) {
+                        misread.push(Misread {
+                            at: at(error.span.start),
+                            message: error.message.clone(),
+                        });
+                    }
+                }
                 for reference in parsed.symbols.object_references() {
                     references.push(ObjectReference {
-                        at: format!("{}:{}", file.display(), lines.line(reference.span.start)),
+                        at: at(reference.span.start),
                         class: reference.class.clone(),
                         path: reference.path.clone(),
                     });
@@ -613,7 +638,7 @@ fn parse_folder(classes: &Path) -> Parsed {
                     program: parsed.program,
                 })
             })();
-            (warnings, loads, references, source)
+            (warnings, loads, references, misread, source)
         })
         .collect()
 }
@@ -768,7 +793,7 @@ mod tests {
         )
         .unwrap();
         let parsed = parse_folder(dir.path());
-        let (_, _, references, source) = &parsed[0];
+        let (_, _, references, _, source) = &parsed[0];
         assert!(source.is_ok());
         let reference = &references[0];
         assert_eq!(
@@ -776,6 +801,25 @@ mod tests {
             ("Sound", "Snd.Fire")
         );
         assert!(reference.at.ends_with("A.uc:5"), "{}", reference.at);
+    }
+
+    #[test]
+    fn misread_exponents_are_found_in_the_sources() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("A.uc"),
+            "class A extends Object;\n\nfunction float F()\n{\n    return 1.5E+3;\n}\n",
+        )
+        .unwrap();
+        let parsed = parse_folder(dir.path());
+        let (_, _, _, misread, source) = &parsed[0];
+        assert!(source.is_ok());
+        assert_eq!(misread.len(), 1);
+        assert!(misread[0].at.ends_with("A.uc:5"), "{}", misread[0].at);
+        assert_eq!(
+            misread[0].message,
+            "UCC reads `1.5E+3` as `1.5 + 3`, not 1.5e3"
+        );
     }
 
     #[test]

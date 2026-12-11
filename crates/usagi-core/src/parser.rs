@@ -317,9 +317,13 @@ impl UnrealScriptParser {
     }
 
     fn float_literal(input: Node) -> Result<AstNode<NumericLiteral>> {
-        let value = malformed_float_prefix(input.as_str())
-            .to_lowercase()
-            .trim_end_matches("f")
+        // A number without a `.` is an int (`1e5` is 1), read by
+        // `integer_literal`.
+        let text = malformed_float_prefix(input.as_str()).to_lowercase();
+        let value = text
+            .trim_end_matches('f')
+            // An exponent its sign cut off (`1.5e`).
+            .trim_end_matches('e')
             .parse::<f32>()
             // Out of range floats parse as infinity, not an error.
             .expect("the grammar only matches valid floats");
@@ -372,7 +376,7 @@ impl UnrealScriptParser {
             integer_literal_decimal(s) => decimal = Some(s)
         );
         let value = match decimal {
-            Some(digits) => decimal_value(sign < 0, &digits).0,
+            Some(digits) => decimal_value(sign < 0, leading_digits(&digits)).0,
             None => sign * integer,
         };
         Ok(AstNode {
@@ -1334,6 +1338,15 @@ fn malformed_float_prefix(text: &str) -> &str {
     }
 }
 
+/// The digits a number starts with, which `appAtoi` reads: not the hex
+/// letters after them (`38f`, `1E`).
+fn leading_digits(text: &str) -> &str {
+    let end = text
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(text.len());
+    &text[..end]
+}
+
 /// The value of a decimal integer literal, and whether it was too large for
 /// an int. UCC reads one with `appAtoi`, which gives `INT_MAX` (or `INT_MIN`)
 /// for a number too large for an int.
@@ -1360,7 +1373,9 @@ fn overflowing_decimal(literal: &pest::iterators::Pair<Rule>) -> Option<(i32, bo
     for part in literal.clone().into_inner() {
         match part.as_rule() {
             Rule::numeric_sign => negative = part.as_str() == "-",
-            Rule::integer_literal_decimal => return Some(decimal_value(negative, part.as_str())),
+            Rule::integer_literal_decimal => {
+                return Some(decimal_value(negative, leading_digits(part.as_str())));
+            }
             _ => {}
         }
     }

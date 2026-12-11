@@ -965,3 +965,44 @@ var int More[ ArrayCount ( Tags ) ];
     let debug = format!("{:?}", result.program);
     assert_eq!(debug.matches("ArrayCount(").count(), 2);
 }
+
+#[test]
+fn numbers_are_read_as_ucc_reads_them() {
+    use usagi_core::ast::{Expression, Literal, NumericLiteral};
+    // A number is what's made of digits, `.`, `X` and `A` to `F`: `38f` is
+    // 38, an exponent's sign ends a number, and without a `.`, a number is
+    // an int whatever comes after its digits.
+    for (source, expected) in [
+        ("1.5E+3", "(1.5 + 3i)"),
+        ("-3.40282347E+38f", "(-3.4028234 + 38i)"),
+        ("1.401298E-45f", "(1.401298 - 45i)"),
+        ("X * 1.5e+3", "((X * 1.5) + 3i)"),
+        ("1.5e3", "1500"),
+        ("1E5", "1i"),
+        ("1E-5", "(1i - 5i)"),
+        ("1E5A", "1i"),
+        (".5e3", "500"),
+        ("38f", "38i"),
+        ("2.5f", "2.5"),
+    ] {
+        /// An int with an `i` after it.
+        fn show(e: &Expression) -> String {
+            match e {
+                Expression::Literal(l) => match &l.data {
+                    Literal::Numeric(n) => match n.data {
+                        NumericLiteral::Integer(i) => format!("{i}i"),
+                        NumericLiteral::Float(f) => format!("{f}"),
+                    },
+                    other => panic!("{other:?}"),
+                },
+                Expression::Identifier(i) => i.string.clone(),
+                Expression::DyadicExpression { lhs, verb, rhs } => {
+                    format!("({} {} {})", show(&lhs.data), verb, show(&rhs.data))
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        let expression = usagi_core::parse_expression(source).unwrap();
+        assert_eq!(show(&expression.data), expected, "{source}");
+    }
+}

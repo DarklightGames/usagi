@@ -524,11 +524,101 @@ impl Visit for AstNode<ConstDeclaration> {
     }
 }
 
+/// The longest number UCC reads (`NAME_SIZE` - 1, `Core/Inc/UnName.h`).
+const LONGEST_NUMBER: usize = 63;
+
+/// S026: a number in code whose exponent UCC doesn't read
+/// (`Editor/Src/UnScrCom.cpp`, `GetToken`). A number is what's made of
+/// digits, `.`, `X` and `A` to `F`, so a sign after the `E` ends it:
+/// `1.5E+3` is `1.5E` (1.5) plus 3. And a number without a `.` is an int,
+/// read by `appAtoi`: `1E5` is 1. The fix writes what was meant so that UCC
+/// reads it: a positive exponent without its sign, after a `.` (`1.0E5`),
+/// and a number with a negative exponent in full, if UCC can read it.
+fn misread_exponent(number: &AstNode<NumericLiteral>, visitor: &mut Visitor) {
+    let text = &visitor.contents[number.span.start..number.span.end];
+    let rest = &visitor.contents[number.span.end..];
+    // A hex number's `E` is a digit (`0x1E+5` is 30 plus 5).
+    if text.contains(['x', 'X']) {
+        return;
+    }
+    // The number as written: its mantissa, its `E`, the exponent's sign,
+    // the exponent and what's after it (`f`), with what UCC reads instead.
+    let (end, mantissa, e, sign, exponent, ucc) = if text.ends_with(['e', 'E'])
+        && rest.starts_with(['+', '-'])
+        && rest[1..].starts_with(|c: char| c.is_ascii_digit())
+    {
+        // The exponent is the next number, after the sign.
+        let length = rest[1..]
+            .find(|c: char| !(c.is_ascii_hexdigit() || c == '.' || c == 'x' || c == 'X'))
+            .unwrap_or(rest.len() - 1);
+        let (mantissa, e) = text.split_at(text.len() - 1);
+        let sign = &rest[..1];
+        let exponent = &rest[1..1 + length];
+        // `38f` is 38.
+        let value = exponent.trim_end_matches(['f', 'F']);
+        let ucc = format!("`{mantissa} {sign} {value}`");
+        (
+            number.span.end + 1 + length,
+            mantissa,
+            e,
+            sign,
+            exponent,
+            ucc,
+        )
+    } else if let Some(at) = text.find(['e', 'E'])
+        && !text.contains('.')
+        && text[at + 1..].starts_with(|c: char| c.is_ascii_digit())
+    {
+        let mantissa = &text[..at];
+        let ucc = format!("the int {mantissa}");
+        let (e, exponent) = text[at..].split_at(1);
+        (number.span.end, mantissa, e, "", exponent, ucc)
+    } else {
+        return;
+    };
+    let suffix = exponent.trim_start_matches(|c: char| c.is_ascii_digit());
+    let digits = &exponent[..exponent.len() - suffix.len()];
+    // Anything but an `f` after the exponent (`1.5E+3.5`): not a number.
+    if !suffix.chars().all(|c| c == 'f' || c == 'F') {
+        return;
+    }
+    let written = &visitor.contents[number.span.start..end];
+    let span = AstSpan {
+        start: number.span.start,
+        end,
+        line: None,
+    };
+    let meant = format!("{mantissa}e{sign}{digits}")
+        .parse::<f64>()
+        .expect("a number and its exponent");
+    let message = format!("UCC reads `{written}` as {ucc}, not {meant:e}");
+    // A positive exponent is read without its sign, after a `.`: the
+    // number is written so. A negative one can't be, and the number is
+    // written in full.
+    let fixed = if sign == "-" {
+        let mut full = format!("{meant}");
+        if !full.contains('.') {
+            full.push_str(".0");
+        }
+        full
+    } else {
+        let point = if mantissa.contains('.') { "" } else { ".0" };
+        format!("{mantissa}{point}{e}{digits}{suffix}")
+    };
+    let fix = (meant.is_finite() && fixed.len() <= LONGEST_NUMBER).then(|| Fix {
+        title: format!("Write it as `{fixed}`"),
+        edits: vec![Edit::replace(span.start..span.end, fixed.clone())],
+        // It changes the value UCC compiles.
+        applicability: crate::fix::Applicability::Unsafe,
+    });
+    visitor.report_with_optional_fix(Lint::MisreadExponent, message, span, fix);
+}
+
 impl Visit for AstNode<Literal> {
     fn visit(&self, visitor: &mut Visitor) {
         match &self.data {
             Literal::None => {}
-            Literal::Numeric(_) => {}
+            Literal::Numeric(number) => misread_exponent(number, visitor),
             Literal::Boolean(_) => {}
             Literal::String(_) => {}
             Literal::Name(_) => {}

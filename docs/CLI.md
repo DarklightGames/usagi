@@ -362,8 +362,14 @@ the path's package), UCC takes whichever it loaded last, and which that is can
 change from one build to another. Each is a warning,
 `<file>:<line>: warning: ... matches 2 objects (...)`, or, with strict rules
 (`--strict`, or `strict = true`), an error that stops the build. References to
-the package being compiled aren't checked. UCC's builds aren't checked; run
-`usagi lint`, which reports S025 by default, for them.
+the package being compiled aren't checked.
+
+In the same way, a number whose exponent UCC doesn't read (lint S026,
+`misread-exponent`: `1.401298E-45f` is `1.401298 - 45`) is compiled as UCC
+compiles it, with a warning, or with strict rules, an error.
+
+UCC's builds aren't checked; run
+`usagi lint`, which reports S025 and S026 by default, for them.
 
 #### Reusing compiled packages
 
@@ -453,7 +459,7 @@ removed (step 3), even if it matches `locked`. Nothing is locked by default.
 | `--ignore-dependencies` | Don't rebuild the packages after one that changed. |
 | `--no-cache` | With `--compiler=usagi`, compile every out-of-date package, rather than using one compiled before again (see [Reusing compiled packages](#reusing-compiled-packages)). |
 | `--check` | Parse the sources before compiling, and stop if a file doesn't parse. |
-| `--strict` / `--no-strict` | Apply strict rules, or don't (overrides `strict`): with `--check`, a file that permissive parsing would recover from doesn't parse; with `--compiler=usagi`, an object reference that several objects match is an error (see [Ambiguous object references](#ambiguous-object-references)). |
+| `--strict` / `--no-strict` | Apply strict rules, or don't (overrides `strict`): with `--check`, a file that permissive parsing would recover from doesn't parse; with `--compiler=usagi`, an object reference that several objects match, or a number whose exponent UCC doesn't read (S026), is an error (see [Ambiguous object references](#ambiguous-object-references)). |
 | `-v`, `--verbose` | Show all of UCC's output. |
 | `--progress WHEN` | When to show live progress bars: `auto` (the default: when standard output is a terminal), `always` or `never`. Overrides `build.progress`. |
 

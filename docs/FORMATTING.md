@@ -255,6 +255,7 @@ until (i >= 10);
 | R20 | No space inside `()` or `[]`. |
 | R21 | One space after a comma, none before. |
 | R22 | One space on each side of binary and assignment operators (`=`, `+=`, `==`, `&&`, `+`, `*`, `@`, `$`, `~=`, `<<`, ...). |
+| R22b | Except a `+` or `-` written right after a number that ends in `E`, with a number right after it: `1.5E+3`, which UCC reads as `1.5E + 3` (see S026). It's printed as written, with no spaces, and a line is never broken there, so it still looks like the number it was meant to be. |
 | R23 | No space between a unary operator and its operand: `!bX`, `-X`, `++i`, `i++`. |
 | R24 | `for (i = 0; i < N; ++i)`: one space after each `;`. |
 | R25 | No space around `.`, including `default.`, `static.`, `super.` and `super(Class).`. |
