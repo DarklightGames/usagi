@@ -175,7 +175,46 @@ part of its path in any case, as Windows finds it.
 - Any other `OBJ LOAD FILE=` is ignored with a warning, as packages are
   found without it, but the package it loads is noted: a bare name in code
   finds objects in it.
-- Any other command is an error naming it (`TEXTURE IMPORT`,
+- `TEXTURE IMPORT` (`UnEdSrv.cpp:532`) makes a `Texture` as UnrealEd
+  does, with `usagi_io::texture_factory` and `editor_texture` (see
+  [ASSET_PIPELINE.md](ASSET_PIPELINE.md)): from a PCX, BMP or TGA file, a
+  power of two on each side. Its options are read as `Parse` reads them:
+  `MIPS=` (on unless off), `MASKED=`, `ALPHA=`/`ALPHATEXTURE=`,
+  `MODULATED=`, `ADDITIVE=`, `LODSET=` (set whenever the key is there, as a
+  number), `NORMALLOD=`, `DXT=` (1, 3, or else 5), `UCLAMPMODE=` and
+  `VCLAMPMODE=` (`CLAMP` or `WRAP`, else left), `GROUP=` and `NAME=` (else
+  the file's name, to its first dot); `TexFlags=` is read and unused, as
+  in UCC. With no `FILE=`, or a package of `None`, UCC warns "Missing file
+  or name" and makes nothing; so does usagi, with a warning. Its saved
+  properties are those that differ from `Engine.Texture`'s defaults, the
+  enum values taken from the game's declarations by name (`TEXF_DXT5`,
+  `TC_Clamp`). Its flags are `RF_Public|RF_Standalone` and the package's.
+  A `P8` texture (an 8-bit PCX or BMP) has a `Palette` export in the same
+  place, with `RF_Public` only, named as `MakeUniqueObjectName` names it,
+  `Palette` and a count kept for the whole run (UCC's `ClassUnique`):
+  each `P8` import takes two numbers, as the texture's `PostLoad` makes a
+  grey palette that nothing keeps, a PCX's after its own (so its palette
+  has the second number, as all of Killing Floor's `Engine` palettes are
+  odd) and a BMP's before (the first); a number whose name is taken there
+  is passed over. The count goes on from package to package in the order
+  they're compiled (`Make` works out how many each package's lines make
+  from their files, whether the package is built or taken from the cache,
+  and the count it starts at is part of its key), so it's UCC's for the
+  same set of packages rebuilt. A palette with the same colours as one
+  made before in the same place is that one (`ReplaceWithExisting`): no
+  new export. Imported again this way from UT2004's files, Killing
+  Floor's `Engine` textures `S_Camera`, `S_Actor`, `S_Interp`,
+  `DefaultTexture` (`P8`, 8 mipmaps), `LargeVertex` and
+  `WhiteSquareTexture` have the same mipmaps, palettes, `MipZero` and
+  `MaxColor` as in its `Engine.u`; a DXT one's blocks differ, as the
+  encoder isn't nvDXT (see ASSET_PIPELINE.md). Errors, as not yet
+  supported: `NEXT=`, `ALPHATRICK=`, a name that makes animation frames
+  (`Name_A01` next to `Name_A00` or `Name_A02`, which the factory links
+  through `AnimNext`), an 8-bit BMP with alpha in its palette (which the
+  factory marks in the texture's object flags), `DXT=` with `MODULATED=`
+  or `ADDITIVE=` (nvDXT's border and fade), and importing over a texture
+  already there (UCC keeps some of the old one's properties).
+- Any other command is an error naming it (`MESH IMPORT`,
   `NEW TrueTypeFontFactory`): the package would be missing what it makes.
   So is an object made in another package (`PACKAGE=Other`), which UCC
   makes but doesn't save, a file that isn't there, and a name used twice.
@@ -341,7 +380,8 @@ UCC is a bug until shown otherwise.
 - It sits behind a flag of `usagi build`, next to the UCC path, until it
   matches UCC.
 - The language is what `usagi-core` parses: a straight port, with none of
-  the extensions below for now. Most `#exec` imports (all but sounds and packages loaded into it) and
+  the extensions below for now. Most `#exec` imports (all but sounds,
+  textures and packages loaded into it) and
   debug info (`EX_DebugInfo`) can wait.
 - Comparison packages built by UCC stay local to the machine.
 
@@ -707,6 +747,6 @@ What whole-package parity needs, from reading `UObject::SavePackage`
 
 Not yet: the tables' order without dumps of UCC's global tables (deriving
 the native classes and names, and the order packages were loaded in),
-`#exec` imports other than sounds and packages, `EX_DebugInfo` and line numbers
+`#exec` imports other than sounds, textures and packages, `EX_DebugInfo` and line numbers
 (`usagi build --debug`), making `--compiler=usagi` the default, and the
 extended syntax.

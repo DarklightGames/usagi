@@ -45,6 +45,9 @@ pub struct Make<'a> {
     /// keeps them loaded from one package to the next, and a bare name in
     /// code (`Font'SmallFont'`) finds objects in them.
     obj_loaded: std::sync::Mutex<Vec<String>>,
+    /// How many palettes `#exec TEXTURE IMPORT` has made in the packages
+    /// compiled so far, which names the next (see `Builder::with_palettes`).
+    palettes: std::sync::Mutex<u32>,
     /// Packages' sources being parsed ahead of their turn
     /// (`parse_ahead`), by their `Classes` folder: none while they're still
     /// being parsed.
@@ -117,6 +120,7 @@ impl<'a> Make<'a> {
             global_objects: Vec::new(),
             loaded: std::sync::Mutex::default(),
             obj_loaded: std::sync::Mutex::default(),
+            palettes: std::sync::Mutex::default(),
             ahead: Arc::default(),
             cache: None,
             interfaces: std::sync::Mutex::default(),
@@ -278,6 +282,14 @@ impl<'a> Make<'a> {
             sources.push(source?);
         }
         let obj_loaded = obj_loaded.clone();
+        // The palettes this package's textures make are counted on from
+        // those of the packages before it, as UCC counts them.
+        let first_palette = {
+            let mut palettes = self.palettes.lock().expect("lock");
+            let first = *palettes;
+            *palettes += palettes_made(&sources, name, &package_folder(classes));
+            first
+        };
         let visible: Vec<String> = self.edit_packages[..index].to_vec();
         let config_packages: Vec<String> = visible
             .iter()
@@ -289,8 +301,18 @@ impl<'a> Make<'a> {
         check_references(name, &references, &packages, self.strict, warn)?;
         let file = out.join(format!("{name}.u"));
         let cached = self.cache.as_ref();
-        let key = cached
-            .map(|cache| self.key(cache, name, classes, out, &sources, &obj_loaded, &visible));
+        let key = cached.map(|cache| {
+            self.key(
+                cache,
+                name,
+                classes,
+                out,
+                &sources,
+                &obj_loaded,
+                &visible,
+                first_palette,
+            )
+        });
         let reused = match (cached, key) {
             (Some(cache), Some(key)) => {
                 cache
@@ -323,6 +345,7 @@ impl<'a> Make<'a> {
             .with_global_tables(self.global_names.clone(), self.global_objects.clone())
             .with_obj_loaded(obj_loaded)
             .with_folder(package_folder(classes))
+            .with_palettes(first_palette)
             .with_config(
                 Some(self.system_ini.clone()),
                 self.user_ini.cloned(),
@@ -483,8 +506,10 @@ impl<'a> Make<'a> {
         sources: &[Source],
         obj_loaded: &[String],
         visible: &[String],
+        first_palette: u32,
     ) -> Digest {
         let mut hasher = Hasher::new();
+        hasher.str(&format!("palette {first_palette}"));
         hasher.str(&cache.compiler);
         hasher.str(&name.to_lowercase());
         hasher.str(&out.display().to_string());
@@ -672,7 +697,7 @@ fn imported_files(sources: &[Source], package: &str) -> Vec<String> {
     for source in sources {
         for line in crate::exec::exec_lines(&source.text) {
             let file = match crate::exec::command(&line.command, package) {
-                Command::New { file, .. } => file,
+                Command::New { file, .. } | Command::TextureImport { file, .. } => file,
                 Command::Load {
                     file,
                     package: Some(into),
@@ -685,6 +710,33 @@ fn imported_files(sources: &[Source], package: &str) -> Vec<String> {
         }
     }
     files
+}
+
+/// How many palettes the `#exec TEXTURE IMPORT` lines of package
+/// `package`'s sources make, which name those made after: two for each `P8`
+/// texture (one the texture makes when it's made, which isn't kept, and its
+/// own; see `Builder::import_texture`).
+fn palettes_made(sources: &[Source], package: &str, folder: &Path) -> u32 {
+    use crate::exec::Command;
+    let mut count = 0;
+    for source in sources {
+        for line in crate::exec::exec_lines(&source.text) {
+            if let Command::TextureImport {
+                package: into,
+                file,
+                ..
+            } = crate::exec::command(&line.command, package)
+                && crate::exec::is_this_package(&into, package)
+                && let Some(bytes) =
+                    crate::exec::resolve(folder, &file).and_then(|p| std::fs::read(p).ok())
+                && usagi_io::texture_factory(crate::exec::file_extension(&file), &bytes)
+                    .is_ok_and(|image| image.format == usagi_pkg::TextureFormat::P8)
+            {
+                count += 2;
+            }
+        }
+    }
+    count
 }
 
 /// The package an `OBJ LOAD` loads: its `PACKAGE=`, or else the name of
@@ -758,6 +810,7 @@ fn check_execs(
             }
             // Made when the class is built.
             Command::New { class, .. } if class.eq_ignore_ascii_case("Sound") => {}
+            Command::TextureImport { .. } => {}
             Command::New { class, .. } => {
                 return Err(format!(
                     "{at}: error: `{text}` isn't supported yet (`NEW {class}`)"
@@ -908,8 +961,8 @@ mod tests {
         );
         for (line, error) in [
             (
-                "#exec TEXTURE IMPORT FILE=A.pcx\n",
-                "A.uc:1: error: `#exec TEXTURE IMPORT FILE=A.pcx` isn't supported yet (`TEXTURE IMPORT`)",
+                "#exec MESH IMPORT MESH=M ANIVFILE=a.3d\n",
+                "A.uc:1: error: `#exec MESH IMPORT MESH=M ANIVFILE=a.3d` isn't supported yet (`MESH IMPORT`)",
             ),
             (
                 "#exec NEW StaticMesh FILE=A.ase\n",
@@ -947,6 +1000,54 @@ mod tests {
             package_folder(&Path::new("Game").join("P").join("Classes")),
             Path::new("Game").join("P")
         );
+    }
+
+    #[test]
+    fn texture_imports_are_listed_and_their_palettes_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let textures = dir.path().join("Textures");
+        std::fs::create_dir_all(&textures).unwrap();
+        // A 1×1 PCX of 8 bits, which is P8, and a TGA, which isn't.
+        let mut pcx = vec![0; 128];
+        pcx[0] = 10;
+        pcx[3] = 8;
+        pcx[65] = 1;
+        pcx[66] = 1;
+        pcx.push(0);
+        pcx.extend([0; 768]);
+        std::fs::write(textures.join("A.pcx"), pcx).unwrap();
+        let mut tga = vec![0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 32, 0];
+        tga.extend([0; 4]);
+        std::fs::write(textures.join("B.tga"), tga).unwrap();
+        let text = "class A extends Object;\n#exec TEXTURE IMPORT FILE=Textures\\A.pcx\n\
+            #exec TEXTURE IMPORT FILE=Textures\\B.tga\n\
+            #exec TEXTURE IMPORT FILE=Textures\\A.pcx NAME=Again\n\
+            #exec TEXTURE IMPORT FILE=Textures\\Gone.pcx\n\
+            #exec TEXTURE IMPORT FILE=Textures\\A.pcx PACKAGE=Other\n";
+        check_execs(
+            Path::new("A.uc"),
+            text,
+            "P",
+            &mut |w| panic!("{w}"),
+            &mut |_| {},
+        )
+        .unwrap();
+        let source = Source {
+            text: text.to_string(),
+            program: usagi_core::parse_program(text).unwrap().program,
+        };
+        assert_eq!(
+            imported_files(std::slice::from_ref(&source), "P"),
+            [
+                r"Textures\A.pcx",
+                r"Textures\B.tga",
+                r"Textures\A.pcx",
+                r"Textures\Gone.pcx",
+                r"Textures\A.pcx"
+            ]
+        );
+        // Two for each P8 texture made in this package.
+        assert_eq!(palettes_made(&[source], "P", dir.path()), 4);
     }
 
     #[test]

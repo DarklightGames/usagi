@@ -51,11 +51,45 @@ pub enum Command {
         file: String,
         name: String,
     },
+    /// `TEXTURE IMPORT` (`UnEdSrv.cpp:532`): a texture named `name`, made
+    /// from `file`, in `package` (a path: `Pkg.Group`), with `GROUP=`
+    /// already appended to it.
+    TextureImport {
+        package: String,
+        file: String,
+        name: String,
+        options: TextureOptions,
+    },
     /// A command UCC runs that isn't one of the above: its words
-    /// (`TEXTURE IMPORT`).
+    /// (`MESH IMPORT`).
     Other(String),
     /// A line UCC runs nothing for, and why.
     Nothing(String),
+}
+
+/// The options of `TEXTURE IMPORT`, read as it reads them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TextureOptions {
+    /// `MIPS=`, on unless it's off.
+    pub mips: bool,
+    /// `LODSET=`, a number (`Parse` of a `BYTE`).
+    pub lod_set: Option<u8>,
+    /// `ALPHA=` or `ALPHATEXTURE=`.
+    pub alpha: bool,
+    /// `NORMALLOD=`, 0 unless it's given.
+    pub normal_lod: i32,
+    pub masked: bool,
+    pub modulated: bool,
+    pub additive: bool,
+    /// `NEXT=`, the texture that follows in an animation.
+    pub next: Option<String>,
+    /// `DXT=`: 1, 3, or 5 for anything else.
+    pub dxt: Option<u8>,
+    pub alpha_trick: bool,
+    /// `UCLAMPMODE=` and `VCLAMPMODE=`: `Some(true)` for `CLAMP`,
+    /// `Some(false)` for `WRAP`, in any case; anything else is ignored.
+    pub u_clamp: Option<bool>,
+    pub v_clamp: Option<bool>,
 }
 
 /// The `#exec` lines of `text`: the directives the lexer finds, so that one
@@ -134,7 +168,10 @@ pub fn command(line: &str, parent: &str) -> Command {
         };
     }
     if parse_command(&mut s, "Texture") {
-        return sub(&mut s, "TEXTURE", &["Import"]);
+        if parse_command(&mut s, "Import") {
+            return texture_import(s, parent);
+        }
+        return nothing();
     }
     if parse_command(&mut s, "FONT") {
         if parse_command(&mut s, "IMPORT") {
@@ -220,6 +257,101 @@ fn new(mut s: &str, parent: &str) -> Command {
         package,
         file,
         name,
+    }
+}
+
+/// `TEXTURE IMPORT` (`UnEdSrv.cpp:532`). Its package, file and group are
+/// read before the texture is made, and the options after.
+fn texture_import(s: &str, parent: &str) -> Command {
+    let package = parse(s, "Package=", NAME_SIZE).unwrap_or_else(|| parent.to_string());
+    let file = parse(s, "File=", 256);
+    let (Some(file), false) = (file, is_none(&package)) else {
+        return Command::Nothing("UCC warns \"Missing file or name\"".to_string());
+    };
+    let name = match parse(s, "Name=", NAME_SIZE) {
+        Some(name) => name,
+        // Deduced from the file's name: past its last folder, up to its
+        // first dot.
+        None => {
+            let base = file.rsplit(['\\', '/']).next().unwrap_or_default();
+            let base: String = base.chars().take(NAME_SIZE - 1).collect();
+            base.split('.').next().unwrap_or_default().to_string()
+        }
+    };
+    let package = match parse(s, "GROUP=", NAME_SIZE).filter(|group| !is_none(group)) {
+        Some(group) => format!("{package}.{group}"),
+        None => package,
+    };
+    let clamp = |key: &str| {
+        parse(s, key, 4096).and_then(|mode| match mode.to_ascii_uppercase().as_str() {
+            "CLAMP" => Some(true),
+            "WRAP" => Some(false),
+            _ => None,
+        })
+    };
+    let options = TextureOptions {
+        mips: parse_ubool(s, "Mips=").unwrap_or(true),
+        lod_set: find(s, "LODSet=").map(|at| atoi(&s[at + "LODSet=".len()..]) as u8),
+        alpha: parse_ubool(s, "Alpha=") == Some(true)
+            || parse_ubool(s, "ALPHATEXTURE=") == Some(true),
+        normal_lod: find(s, "NormalLOD=").map_or(0, |at| atoi(&s[at + "NormalLOD=".len()..])),
+        masked: parse_ubool(s, "MASKED=") == Some(true),
+        modulated: parse_ubool(s, "MODULATED=") == Some(true),
+        additive: parse_ubool(s, "ADDITIVE=") == Some(true),
+        next: parse(s, "NEXT=", 4096),
+        dxt: find(s, "DXT=").map(|at| match atoi(&s[at + "DXT=".len()..]) {
+            1 => 1,
+            3 => 3,
+            _ => 5,
+        }),
+        alpha_trick: parse_ubool(s, "ALPHATRICK=") == Some(true),
+        u_clamp: clamp("UCLAMPMODE="),
+        v_clamp: clamp("VCLAMPMODE="),
+    };
+    Command::TextureImport {
+        package,
+        file,
+        name,
+        options,
+    }
+}
+
+/// Whether a name read with `Parse( ..., FName& )` is `NAME_None`: empty,
+/// or `None` in any case.
+fn is_none(name: &str) -> bool {
+    name.is_empty() || name.eq_ignore_ascii_case("None")
+}
+
+/// `ParseUBOOL`: the value after `key`, if there is one, as on if it's
+/// `On`, `True` or `1` in any case (`GTrue` is `True`).
+fn parse_ubool(s: &str, key: &str) -> Option<bool> {
+    let value = parse(s, key, 16)?;
+    Some(
+        ["On", "True", "1"]
+            .iter()
+            .any(|on| value.eq_ignore_ascii_case(on)),
+    )
+}
+
+/// `appAtoi` (`atoi`): the number at the start of `s`, after spaces and
+/// tabs, with a sign; 0 if there's none. It wraps as a C compiler's does.
+fn atoi(s: &str) -> i32 {
+    let s = s.trim_start_matches([' ', '\t', '\n', '\r']);
+    let (negative, digits) = match s.as_bytes().first() {
+        Some(b'-') => (true, &s[1..]),
+        Some(b'+') => (false, &s[1..]),
+        _ => (false, s),
+    };
+    let value = digits
+        .bytes()
+        .take_while(u8::is_ascii_digit)
+        .fold(0i32, |n, d| {
+            n.wrapping_mul(10).wrapping_add(i32::from(d - b'0'))
+        });
+    if negative {
+        value.wrapping_neg()
+    } else {
+        value
     }
 }
 
@@ -541,9 +673,79 @@ mod tests {
     }
 
     #[test]
+    fn texture_import_reads_its_options_as_unrealed_does() {
+        let texture = |line: &str| match command(line, "P") {
+            Command::TextureImport {
+                package,
+                file,
+                name,
+                options,
+            } => (package, file, name, options),
+            other => panic!("{line}: {other:?}"),
+        };
+        // Named after the file, up to its first dot; mipmaps unless off.
+        let (package, file, name, options) = texture("Texture Import File=Textures\\Bad.x.pcx");
+        assert_eq!(
+            (package.as_str(), file.as_str(), name.as_str()),
+            ("P", "Textures\\Bad.x.pcx", "Bad")
+        );
+        assert_eq!(
+            options,
+            TextureOptions {
+                mips: true,
+                ..TextureOptions::default()
+            }
+        );
+        let (package, _, name, options) = texture(
+            "TEXTURE IMPORT NAME=\"T\" FILE=a/b.tga PACKAGE=Q GROUP=Skins MIPS=Off \
+             LODSET=3 ALPHATEXTURE=true NORMALLOD=-2 MASKED=1 MODULATED=On ADDITIVE=1 \
+             NEXT=U DXT=3 ALPHATRICK=1 UCLAMPMODE=clamp VCLAMPMODE=Wrap",
+        );
+        assert_eq!((package.as_str(), name.as_str()), ("Q.Skins", "T"));
+        assert_eq!(
+            options,
+            TextureOptions {
+                mips: false,
+                lod_set: Some(3),
+                alpha: true,
+                normal_lod: -2,
+                masked: true,
+                modulated: true,
+                additive: true,
+                next: Some("U".into()),
+                dxt: Some(3),
+                alpha_trick: true,
+                u_clamp: Some(true),
+                v_clamp: Some(false),
+            }
+        );
+        // `ALPHA=`; a `LODSET=` with no number is 0; a `DXT=` other than 1
+        // or 3 is 5; a clamp mode that's neither is left; a group of `None`
+        // is none.
+        let (package, _, _, options) = texture(
+            "TEXTURE IMPORT FILE=a.pcx ALPHA=1 LODSET=x DXT=1 UCLAMPMODE=Mirror GROUP=None",
+        );
+        assert_eq!(package, "P");
+        assert!(options.alpha);
+        assert_eq!(
+            (options.lod_set, options.dxt, options.u_clamp),
+            (Some(0), Some(1), None)
+        );
+        assert_eq!(texture("TEXTURE IMPORT FILE=a.pcx DXT=2").3.dxt, Some(5));
+        // No file, or a package of `None`: UCC warns and makes nothing.
+        for line in [
+            "TEXTURE IMPORT NAME=A",
+            "TEXTURE IMPORT FILE=a.pcx PACKAGE=None",
+        ] {
+            assert!(matches!(command(line, "P"), Command::Nothing(_)), "{line}");
+        }
+        assert_eq!(atoi("+12x"), 12);
+        assert_eq!(atoi(" \t7"), 7);
+    }
+
+    #[test]
     fn other_commands_are_named() {
         for (line, words) in [
-            ("Texture Import File=Textures\\Bad.pcx", "TEXTURE IMPORT"),
             (
                 "MESH IMPORT MESH=A ANIVFILE=x_a.3d DATAFILE=x_d.3d",
                 "MESH IMPORT",

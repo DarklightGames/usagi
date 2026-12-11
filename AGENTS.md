@@ -17,7 +17,7 @@ writes package files.
 | `usagi-runtime` | Classes, objects, values and defaults on top of the package reader; `.int` and `.ini` files; a game's folders. | `pkg` |
 | `usagi-core` | The parser, AST, symbol table, lints and formatter. | `pkg`, `runtime` |
 | `usagi-io` | Exporting package data to common file formats (and importing textures). | `pkg`, `runtime` |
-| `usagi-compiler` | The UnrealScript compiler, ported from UCC. | `pkg`, `runtime`, `core` |
+| `usagi-compiler` | The UnrealScript compiler, ported from UCC. | `pkg`, `runtime`, `core`, `io` |
 | `usagi-config` | `usagi.toml` configuration, shared by the CLI and the language server. | `pkg`, `runtime`, `core` |
 | `usagi-lsp` | The language server, run by `usagi lsp`. | `pkg`, `runtime`, `core`, `io`, `config` |
 | `usagi-cli` | The `usagi` binary. | all of the above |

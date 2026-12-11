@@ -39,6 +39,15 @@ impl<'a> Builder<'a> {
                     self.import_sound(&line.text, flags, &package, &file, &name)
                         .map_err(|e| crate::CompileError(format!("`{}`: {e}", line.text)))?;
                 }
+                Command::TextureImport {
+                    package,
+                    file,
+                    name,
+                    options,
+                } => {
+                    self.import_texture(&package, &file, &name, &options)
+                        .map_err(|e| crate::CompileError(format!("`{}`: {e}", line.text)))?;
+                }
                 Command::New { class, .. } => {
                     bail!("`{}` isn't supported yet (`NEW {class}`)", line.text)
                 }
@@ -183,7 +192,7 @@ impl<'a> Builder<'a> {
     /// The groups of this package that `package` (`Pkg` or `Pkg.Group`, in
     /// any case) is: the part after the package's name. An object `NEW`
     /// makes in another package isn't saved with this one.
-    fn exec_group(&self, package: &str) -> Result<String> {
+    pub(super) fn exec_group(&self, package: &str) -> Result<String> {
         let (first, group) = package.split_once('.').unwrap_or((package, ""));
         if !first.eq_ignore_ascii_case(&self.name) {
             bail!(
@@ -196,7 +205,7 @@ impl<'a> Builder<'a> {
 
     /// The export of group `group` (`A.B`), made if it isn't there, each
     /// group made in the order of its parts; `ObjectRef::Null` for none.
-    fn group_export(&mut self, group: &str) -> Result<ObjectRef> {
+    pub(super) fn group_export(&mut self, group: &str) -> Result<ObjectRef> {
         let before = self.editor.exports().len();
         let outer = self
             .editor
@@ -367,8 +376,8 @@ mod tests {
                 "there's an object `walk` in `Mod` already",
             ),
             (
-                "#exec TEXTURE IMPORT FILE=a.pcx",
-                "`#exec TEXTURE IMPORT FILE=a.pcx` isn't supported yet (`TEXTURE IMPORT`)",
+                "#exec MESH IMPORT MESH=M ANIVFILE=a.3d",
+                "`#exec MESH IMPORT MESH=M ANIVFILE=a.3d` isn't supported yet (`MESH IMPORT`)",
             ),
             (
                 "#exec new TrueTypeFontFactory Name=F",

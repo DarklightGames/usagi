@@ -6371,7 +6371,7 @@ fn build_with_usagis_compiler_reads_execs() {
         "class A extends Object;\n\
          #exec OBJ LOAD FILE=..\\Textures\\T.utx PACKAGE=A\n\
          #exec STATICMESH SETPROJECTION MESH=M AREAID=1\n\
-         #exec TEXTURE IMPORT FILE=Textures\\T.pcx\n",
+         #exec MESH IMPORT MESH=M ANIVFILE=Models\\M_a.3d\n",
     )
     .unwrap();
     let (code, out) = build(root, &["--compiler", "usagi", "--no-cache"]);
@@ -6387,8 +6387,8 @@ fn build_with_usagis_compiler_reads_execs() {
     );
     assert!(
         out.contains(&format!(
-            "{}:4: error: `#exec TEXTURE IMPORT FILE=Textures\\T.pcx` isn't supported yet \
-             (`TEXTURE IMPORT`)",
+            "{}:4: error: `#exec MESH IMPORT MESH=M ANIVFILE=Models\\M_a.3d` isn't supported \
+             yet (`MESH IMPORT`)",
             at.display()
         )),
         "{out}"

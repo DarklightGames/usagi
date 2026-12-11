@@ -31,6 +31,7 @@ use crate::env::{Env, Field};
 use crate::{Result, bail};
 
 mod execs;
+mod textures;
 
 /// `RF_Public | RF_LoadForClient | RF_LoadForServer | RF_LoadForEdit`
 /// (`Core/Inc/UnObjBas.h`): the flags of most things a class declares.
@@ -405,6 +406,11 @@ pub struct Builder<'a> {
     /// The package's folder, which the files `#exec` lines import are found
     /// in (see `with_folder`).
     folder: Option<std::path::PathBuf>,
+    /// The number the next palette `TEXTURE IMPORT` makes is named with
+    /// (see `with_palettes`).
+    palettes: u32,
+    /// The palettes `TEXTURE IMPORT` made: their outer, colours and object.
+    made_palettes: Vec<(ObjectRef, Vec<usagi_pkg::Color>, ObjectRef)>,
     classes: std::collections::HashSet<String>,
     /// The classes' second passes, in the order they were declared.
     work: Vec<ClassWork<'a>>,
@@ -488,6 +494,8 @@ impl<'a> Builder<'a> {
             visible,
             obj_loaded: Vec::new(),
             folder: None,
+            palettes: 0,
+            made_palettes: Vec::new(),
             classes: std::collections::HashSet::new(),
             work: Vec::new(),
             sources: HashMap::new(),
@@ -512,6 +520,15 @@ impl<'a> Builder<'a> {
     /// they were loaded after the packages the package can see.
     pub fn with_obj_loaded(mut self, packages: Vec<String>) -> Self {
         self.obj_loaded = packages;
+        self
+    }
+
+    /// The number the first palette `#exec TEXTURE IMPORT` makes is named
+    /// with (`Palette<N>`): UCC names a new palette by a count of the
+    /// palettes made since it started, those of the packages compiled
+    /// before this one included (`MakeUniqueObjectName`'s `ClassUnique`).
+    pub fn with_palettes(mut self, first: u32) -> Self {
+        self.palettes = first;
         self
     }
 

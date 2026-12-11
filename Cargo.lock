@@ -2136,9 +2136,11 @@ dependencies = [
 name = "usagi-compiler"
 version = "0.7.0"
 dependencies = [
+ "flate2",
  "rayon",
  "tempfile",
  "usagi-core",
+ "usagi-io",
  "usagi-pkg",
  "usagi-runtime",
 ]
