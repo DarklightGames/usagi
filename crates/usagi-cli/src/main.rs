@@ -452,8 +452,7 @@ fn lint_files(
         };
         let objects = |class: &str, path: &str| {
             game.as_ref()
-                .map(|(packages, _)| packages.objects_named(class, path))
-                .unwrap_or_default()
+                .and_then(|(packages, _)| packages.objects_named(class, path))
         };
         let compiled = game
             .is_some()

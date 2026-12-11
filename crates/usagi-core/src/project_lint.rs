@@ -36,8 +36,9 @@ pub type CompiledClass<'a> = dyn Fn(&str) -> bool + Sync + 'a;
 
 /// The full paths of the objects in the game's compiled packages that a
 /// reference of a class to a path (`SoundGroup`, `Package.Name`) can stand
-/// for, as UCC looks it up (`usagi_pkg::Packages::objects_named`).
-pub type ObjectsNamed<'a> = dyn Fn(&str, &str) -> Vec<String> + Sync + 'a;
+/// for, as UCC looks it up (`usagi_pkg::Packages::objects_named`); `None`
+/// if the path's package can't be found.
+pub type ObjectsNamed<'a> = dyn Fn(&str, &str) -> Option<Vec<String>> + Sync + 'a;
 
 /// What the project lints share between classes: the project, and what's
 /// worked out from it once, such as classes' defaults.
@@ -56,8 +57,11 @@ pub struct Context<'p> {
     /// be a cast to such a class.
     compiled: Option<&'p CompiledClass<'p>>,
     /// The objects a reference can stand for, when the game's compiled
-    /// packages were given: S025 checks references only then.
+    /// packages were given: S025 and C026 check references only then.
     objects: Option<&'p ObjectsNamed<'p>>,
+    /// The packages the project has source for, in lowercase, worked out
+    /// when C026 first needs them.
+    source_packages: OnceLock<HashSet<String>>,
 }
 
 impl<'p> Context<'p> {
@@ -90,6 +94,7 @@ impl<'p> Context<'p> {
             variable_uses: OnceLock::new(),
             compiled: None,
             objects: None,
+            source_packages: OnceLock::new(),
         }
     }
 
@@ -106,6 +111,16 @@ impl<'p> Context<'p> {
     fn variable_uses(&self) -> &VariableUses {
         self.variable_uses
             .get_or_init(|| VariableUses::of(self.project))
+    }
+
+    /// The packages the project has source for, in lowercase.
+    fn source_packages(&self) -> &HashSet<String> {
+        self.source_packages.get_or_init(|| {
+            (self.project.classes())
+                .filter_map(|class| self.project.origin(class).package.as_deref())
+                .map(str::to_lowercase)
+                .collect()
+        })
     }
 
     /// The uses of functions in the project's code.
@@ -213,6 +228,9 @@ fn checks(
     }
     if any(&[Lint::AmbiguousObjectReference]) {
         ambiguous_object_references(context, class, &mut errors);
+    }
+    if any(&[Lint::UnresolvedObjectReference]) {
+        unresolved_object_references(context, class, &mut errors);
     }
     errors.retain(|error| error.lint.is_none_or(enabled));
     errors
@@ -527,7 +545,7 @@ fn ambiguous_object_references(context: &Context, class: ClassId, errors: &mut V
         if own.is_some_and(|own| own.eq_ignore_ascii_case(package)) {
             continue;
         }
-        let found = objects(&reference.class, &reference.path);
+        let found = objects(&reference.class, &reference.path).unwrap_or_default();
         if found.len() < 2 {
             continue;
         }
@@ -536,7 +554,7 @@ fn ambiguous_object_references(context: &Context, class: ClassId, errors: &mut V
         let choices = found
             .iter()
             .filter(|path| !path.eq_ignore_ascii_case(&reference.path))
-            .filter(|path| objects(&reference.class, path).len() == 1)
+            .filter(|path| objects(&reference.class, path).is_some_and(|f| f.len() == 1))
             .map(|path| Fix {
                 title: format!("Use `{}'{path}'`", reference.class),
                 edits: vec![Edit::replace(
@@ -554,6 +572,52 @@ fn ambiguous_object_references(context: &Context, class: ClassId, errors: &mut V
             lint: Some(lint),
             fix: None,
             choices,
+        });
+    }
+}
+
+/// C026: object references that no object in the game's packages matches,
+/// or whose package can't be found. In code, UCC finds an object constant
+/// among the objects it has loaded (`StaticFindObject` with `ANY_PACKAGE`,
+/// `Editor/Src/UnScrCom.cpp`) and fails with `Can't find`; in
+/// `defaultproperties`, `UObjectProperty::ImportText` (`Core/Src/UnProp.cpp`)
+/// logs an unresolved reference and leaves the property `None`. Not checked:
+/// a path with no package (`Texture'Name'`), which any object of that name
+/// may match, and a reference to a package the project has source for, as
+/// its objects are being made and its compiled copy may be missing or out of
+/// date.
+fn unresolved_object_references(context: &Context, class: ClassId, errors: &mut Vec<ProgramError>) {
+    let Some(objects) = context.objects else {
+        return;
+    };
+    let lint = Lint::UnresolvedObjectReference;
+    let project = context.project;
+    let own = project.origin(class).package.as_deref();
+    for reference in project.table(class).object_references() {
+        let Some((package, _)) = reference.path.split_once('.') else {
+            continue;
+        };
+        if own.is_some_and(|own| own.eq_ignore_ascii_case(package))
+            || context.source_packages().contains(&package.to_lowercase())
+        {
+            continue;
+        }
+        let what = format!("`{}'{}'`", reference.class, reference.path);
+        let message = match objects(&reference.class, &reference.path) {
+            Some(found) if !found.is_empty() => continue,
+            Some(_) => format!(
+                "{what} matches no object: `{package}` has no `{}` of that name",
+                reference.class
+            ),
+            None => format!("{what} matches no object: package `{package}` can't be found"),
+        };
+        errors.push(ProgramError {
+            message,
+            span: reference.span,
+            severity: lint.severity(),
+            lint: Some(lint),
+            fix: None,
+            choices: Vec::new(),
         });
     }
 }

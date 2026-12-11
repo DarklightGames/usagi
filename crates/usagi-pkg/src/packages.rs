@@ -803,17 +803,15 @@ impl Packages {
     /// `class` or extends it. Their full paths, in the package's order. The
     /// engine's object hash goes by name alone, and it takes whichever of
     /// them it loaded last, so when there are several, which one it finds
-    /// depends on what was loaded before. Empty if the package can't be
-    /// found.
-    pub fn objects_named(&self, class: &str, path: &str) -> Vec<String> {
-        let Some((outer, name)) = path.rsplit_once('.') else {
-            return Vec::new();
-        };
+    /// depends on what was loaded before. `None` if the path names no
+    /// package (it has no `.`), or the package can't be found.
+    pub fn objects_named(&self, class: &str, path: &str) -> Option<Vec<String>> {
+        let (outer, name) = path.rsplit_once('.')?;
         let package_name = outer.split('.').next().unwrap_or(outer);
         let (Some(package), Some(index)) =
             (self.get(package_name), self.export_index(package_name))
         else {
-            return Vec::new();
+            return None;
         };
         let inside = format!("{}.", outer.to_lowercase());
         let mut found = Vec::new();
@@ -830,7 +828,7 @@ impl Packages {
                 found.push(full);
             }
         }
-        found
+        Some(found)
     }
 
     /// Whether an export's class is `class` (a name, in any case) or extends

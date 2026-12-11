@@ -1911,3 +1911,39 @@ fn an_ambiguous_reference_offers_each_object() {
     );
     client.shutdown();
 }
+
+#[test]
+fn a_reference_that_no_object_matches_is_an_error() {
+    // `MyTex.utx` has `Brick`, but no `Bricc`, and there's no `Gone`.
+    let game = crate::library::tests::game();
+    let mine = game.path().join("Mine").join("Classes");
+    std::fs::create_dir_all(&mine).unwrap();
+    let text = "class Foo extends Object;\nvar Texture T, U;\ndefaultproperties\n{\n    T=Texture'MyTex.Bricc'\n    U=Texture'Gone.Brick'\n}\n";
+    std::fs::write(mine.join("Foo.uc"), text).unwrap();
+    let foo = uri(&mine.join("Foo.uc"));
+    let mut client = Client::start(None);
+    client.open(&foo, text);
+    // The file's own problems, then the project lints'.
+    client.diagnostics();
+    let published = client.diagnostics();
+    let c026: Vec<_> = (published.diagnostics.iter())
+        .filter(|d| code(d) == Some("C026"))
+        .map(|d| (d.range, d.severity))
+        .collect();
+    assert_eq!(
+        c026,
+        [
+            (
+                range((4, 14), (4, 25)),
+                Some(lsp_types::DiagnosticSeverity::ERROR)
+            ),
+            (
+                range((5, 14), (5, 24)),
+                Some(lsp_types::DiagnosticSeverity::ERROR)
+            ),
+        ],
+        "{:?}",
+        published.diagnostics
+    );
+    client.shutdown();
+}

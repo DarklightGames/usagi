@@ -573,8 +573,7 @@ impl Projects {
         let objects = |class: &str, path: &str| {
             compiled
                 .as_ref()
-                .map(|(packages, _)| packages.objects_named(class, path))
-                .unwrap_or_default()
+                .and_then(|(packages, _)| packages.objects_named(class, path))
         };
         let library = usagi_runtime::NoLibrary;
         let mut context = Context::new(project, &library);

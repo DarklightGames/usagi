@@ -473,11 +473,13 @@ runs against, so it should say which packages it checked.
      disk. When one is closed, its file is parsed again (or, never saved,
      it's dropped), so changes that weren't saved don't outlive it.
    - **Only the lints enabled** for the file run
-     (`project_lint::lint_selected`): C022 to C025 by default, the
-     others when the configuration selects them.
+     (`project_lint::lint_selected`): C022 to C026 and S025 by default,
+     the others when the configuration selects them.
    - **C022 checks calls** with the names of the classes in the game's
      compiled packages (`usagi_runtime::class_names`, read once per game,
-     from `Settings::game_dir`), as `usagi lint` does.
+     from `Settings::game_dir`), as `usagi lint` does; and **S025 and C026
+     check object references** against the same packages
+     (`Packages::objects_named`): several objects matching one, or none.
    - **Publishing.** A document's problems are published twice: its own
      after the parse, then with the project lints' once they've run. Until
      they have, the last run's stay, moved with the edits, so they don't
