@@ -20,6 +20,7 @@ mod audio;
 mod dxt;
 mod editor;
 mod factory;
+mod font;
 mod image;
 pub mod preview;
 mod texture;
@@ -27,9 +28,13 @@ mod texture;
 pub use audio::{Audio, AudioFormat, WavWriter};
 pub use editor::{
     EditorOptions, EditorProperties, EditorTexture, editor_texture, editor_texture_data,
-    editor_texture_tags,
+    editor_texture_tags, font_page_tags,
 };
 pub use factory::{BmpReader, PcxReader, texture_factory};
+pub use font::{
+    FontLibrary, FontPage, FoundFont, OBLIQUE, PIXELS_PER_INCH, TrueTypeFont, TrueTypeOptions,
+    page_name, true_type_font,
+};
 pub use image::{DdsReader, DdsWriter, Image, Level, Pixels, PngWriter, TgaReader, TgaWriter};
 pub use preview::{Preview, preview};
 pub use texture::{

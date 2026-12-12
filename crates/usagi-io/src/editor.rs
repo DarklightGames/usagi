@@ -396,12 +396,7 @@ pub fn editor_texture_tags(
     palette: ObjectRef,
 ) -> Result<Vec<Property>, ImportError> {
     let game = |message: String| ImportError::Game(message);
-    let scope = classes
-        .find_class(TEXTURE_CLASS)
-        .ok_or_else(|| game(format!("{} isn't in the game's packages", TEXTURE_CLASS)))?;
-    let defaults = Defaults::new(classes)
-        .of(&scope)
-        .ok_or_else(|| game(format!("{}'s defaults can't be worked out", TEXTURE_CLASS)))?;
+    let defaults = texture_defaults(classes)?;
     let layout = defaults.layout().clone();
     let NewTexture { spec, .. } = editor_texture_data(texture);
     let format = enumerated(&layout, "Format", &spec.format.name())?;
@@ -472,4 +467,42 @@ pub fn editor_texture_tags(
         );
     }
     Ok(tags)
+}
+
+/// `Engine.Texture`'s defaults.
+fn texture_defaults(
+    classes: &CompiledClasses,
+) -> Result<std::sync::Arc<usagi_runtime::Values>, ImportError> {
+    let game = |message: String| ImportError::Game(message);
+    let scope = classes
+        .find_class(TEXTURE_CLASS)
+        .ok_or_else(|| game(format!("{} isn't in the game's packages", TEXTURE_CLASS)))?;
+    Defaults::new(classes)
+        .of(&scope)
+        .ok_or_else(|| game(format!("{}'s defaults can't be worked out", TEXTURE_CLASS)))
+}
+
+/// The tags of a page of a TrueType font (`CreateTextureFromDC`): what
+/// [`editor_texture_tags`] gives for it, with `LODSet` `LODSET_None` (by
+/// its name in the game's `ELODSet`), no palette and no `MipZero`.
+///
+/// # Errors
+///
+/// As [`editor_texture_tags`], and when `ELODSet` has no `LODSET_None`.
+pub fn font_page_tags(
+    classes: &CompiledClasses,
+    page: &crate::FontPage,
+) -> Result<Vec<Property>, ImportError> {
+    let defaults = texture_defaults(classes)?;
+    let lod_set = enumerated(defaults.layout(), "LODSet", "LODSET_None")?;
+    let properties = EditorProperties {
+        lod_set: Some(lod_set),
+        ..EditorProperties::default()
+    };
+    editor_texture_tags(
+        classes,
+        &page.editor_texture(),
+        &properties,
+        ObjectRef::Null,
+    )
 }

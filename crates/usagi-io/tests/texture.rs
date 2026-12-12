@@ -1631,3 +1631,54 @@ fn texture_imports_tags_need_the_engines_texture() {
         "{error}"
     );
 }
+
+#[test]
+fn a_font_pages_tags_are_its_size_format_and_lod_set_none() {
+    let page = |alpha: bool| usagi_io::FontPage {
+        name: "F_PageA".into(),
+        image: rgba(4, 2, |_| [0; 4]),
+        alpha,
+    };
+    let world = world();
+    let tags = usagi_io::font_page_tags(&world.classes, &page(true)).unwrap();
+    let tags: Vec<_> = tags.into_iter().map(|t| (t.name, t.value)).collect();
+    let names: Vec<_> = tags.iter().map(|(n, _)| n.as_str()).collect();
+    // `LODSet` is 0 (`LODSET_None`), not the default 1; no `MipZero`.
+    // `MaxColor` is white, which this game's default (none) isn't.
+    assert_eq!(
+        names,
+        [
+            "Format",
+            "LODSet",
+            "UBits",
+            "VBits",
+            "USize",
+            "VSize",
+            "UClamp",
+            "VClamp",
+            "bAlphaTexture",
+            "MaxColor"
+        ]
+    );
+    assert_eq!(tag(&tags, "LODSet"), Some(&Value::Byte(0)));
+    let tags = usagi_io::font_page_tags(&world.classes, &page(false)).unwrap();
+    assert!(tags.iter().any(|t| t.name == "bMasked"));
+    // No `Engine.Texture`, or no `LODSet`.
+    let none = CompiledClasses::new(Arc::new(Packages::new(Vec::new())));
+    let error = usagi_io::font_page_tags(&none, &page(true)).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Engine.Texture isn't in the game's packages"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    engine(dir.path(), &["A", "R", "G", "B"], |mut p, _| {
+        p.retain(|(n, _)| *n != "LODSet");
+        p
+    });
+    let classes = CompiledClasses::new(Arc::new(Packages::new(vec![SearchPath::from_pattern(
+        dir.path(),
+        "*.u",
+    )])));
+    let error = usagi_io::font_page_tags(&classes, &page(true)).unwrap_err();
+    assert_eq!(error.to_string(), "Engine.Texture has no property LODSet");
+}

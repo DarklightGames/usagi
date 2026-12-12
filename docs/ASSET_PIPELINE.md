@@ -247,6 +247,18 @@ and its blocks aren't bit for bit UnrealEd's. `Compress`'s border and
 fade options, which `TEXTURE IMPORT` sets for modulated and additive
 textures, aren't supported (`editor_texture` refuses them).
 
+`true_type_font` (`usagi-io`, `font.rs`) is UnrealEd's TrueType font
+factory (`Editor/Src/TTFontImport.cpp`) without Windows: a `Font`'s
+characters, kerning, remap and page images from a font file and the
+factory's properties (`TrueTypeOptions`, read as `ImportText` reads them).
+`FontLibrary` finds the file by family or full name and weight, in given
+files and folders before the system's; `skrifa` hints and outlines the
+glyphs and `zeno` fills them, so a page is the same on every system but
+not bit for bit what GDI draws. The layout and pixels follow the factory
+line by line, quirks included (see COMPILER.md). `font_page_tags` is a
+page's tags: `editor_texture_tags` with `LODSET_None` by its name in the
+game's `ELODSet`.
+
 They're in a crate of their own, `usagi-io`, so that `usagi-pkg` stays a
 reader of the package format without image or audio dependencies.
 
