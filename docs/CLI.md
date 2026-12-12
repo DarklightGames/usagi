@@ -446,6 +446,28 @@ so `locked = ["*"]` protects everything in `<root>/System` without stopping
 the mod from building. A mod's own package left in `<root>/System` is always
 removed (step 3), even if it matches `locked`. Nothing is locked by default.
 
+#### Fonts
+
+With `--compiler usagi`, `#exec NEW TrueTypeFontFactory` draws its font
+from a TrueType or OpenType file (`.ttf`, `.otf`, `.ttc`, `.otc`). It
+looks in `build.fonts` first, files or folders (searched through) relative
+to the game directory, then in the system's font folders (on Windows
+`%WINDIR%\Fonts` and the user's; on macOS `/Library/Fonts`,
+`/System/Library/Fonts` and `~/Library/Fonts`; elsewhere
+`/usr/share/fonts`, `/usr/local/share/fonts`, `$XDG_DATA_HOME/fonts` and
+`~/.fonts`). Naming the files a mod draws with keeps its build the same on
+every machine, whatever fonts each has installed:
+
+```toml
+[build]
+fonts = ["Fonts"]   # <root>/Fonts, e.g. Bahnschrift.ttf
+```
+
+A font that isn't found in any of them fails the build, naming the font
+and the folders looked in. The fonts are drawn by usagi, the same on every
+system, so their pages aren't bit for bit what UCC draws with Windows'
+GDI (see `docs/COMPILER.md`).
+
 | Flag | Meaning |
 |---|---|
 | `--mod NAME` | The mod to build. Overrides `build.mod`. |
@@ -454,7 +476,7 @@ removed (step 3), even if it matches `locked`. Nothing is locked by default.
 | `--clean` | Rebuild every package and export localization. |
 | `--break-lock` | Build even if another build holds the build lock, rather than waiting for it. |
 | `--dumpint` | Export localization for the packages that changed. |
-| `--compiler <ucc\|usagi>` | What compiles the packages: `ucc` (the default; UCC under Wine) or `usagi`, usagi's own compiler. `usagi` is experimental: no Wine, but not every UnrealScript feature works yet. A package with an `#exec` other than `OBJ LOAD FILE=` (which is ignored, with a warning) fails to compile. The packages it writes aren't byte-for-byte UCC's (the order of their name, import and export tables can differ), though their contents are the same. It reports the same progress messages as UCC (`Parsing`, `Compiling`, `Importing Defaults for`), so the output and progress bars are the same. |
+| `--compiler <ucc\|usagi>` | What compiles the packages: `ucc` (the default; UCC under Wine) or `usagi`, usagi's own compiler. `usagi` is experimental: no Wine, but not every UnrealScript feature works yet. `#exec AUDIO IMPORT` makes its sound, `#exec TEXTURE IMPORT` its texture (from a PCX, BMP or TGA file, with a palette for an 8-bit one), and `#exec OBJ LOAD FILE=... PACKAGE=<the package>` puts the file's objects in the package; a package with an `#exec` that imports anything else (see [COMPILER.md](COMPILER.md#7-exec-commands)) fails to compile; any other `OBJ LOAD FILE=`, and commands UCC itself runs nothing for (or warns about and skips, as a `TEXTURE IMPORT` with no `FILE=`), are ignored with a warning. The packages it writes aren't byte-for-byte UCC's (the order of their name, import and export tables can differ), though their contents are the same. It reports the same progress messages as UCC (`Parsing`, `Compiling`, `Importing Defaults for`), so the output and progress bars are the same. |
 | `--ucc-dumpint` | Export localization with UCC's DumpInt commandlet, one UCC for each package, rather than in-process. |
 | `--debug` | Compile debug packages, for UDebugger. |
 | `--ignore-dependencies` | Don't rebuild the packages after one that changed. |
@@ -1898,6 +1920,7 @@ root = "."                # the game directory. Default: this file's directory
 wine = "wine"             # runs UCC.exe, except on Windows. Default: wine
 ini = "MyGame.ini"        # without a mod: the INI in System whose EditPackages are built
 locked = ["Core", "Engine"]  # globs of packages never to delete or rebuild; ["*"] for all
+fonts = ["Fonts"]         # TrueType files or folders for #exec NEW TrueTypeFontFactory (--compiler usagi)
 progress = "auto"         # live progress bars: auto (on a terminal), always or never
 # Without a mod, the version class is set here (with a mod, in the mod's file):
 # version = "1.2.3"
@@ -1954,7 +1977,7 @@ mod = "MyMod"
 
 `include`, `exclude`, `strict`, `jobs`, `lint.select`, the `format` settings, `build.wine` and
 `build.progress` in the mod's file replace the game directory's; `lint.extend-select`, `lint.ignore`,
-`lint.per-path` and `build.locked` are added to them. Globs in both files are
+`lint.per-path`, `build.locked` and `build.fonts` are added to them. Globs in both files are
 relative to the game directory. When building a mod, `version` and
 `version-class` can only be set in its file, and `mod`, `root` and `ini` only
 in the game directory's; either mistake is an error. Run `usagi` from the game

@@ -6353,6 +6353,86 @@ fn build_with_usagis_compiler_keeps_a_cache() {
     assert_eq!(fs::read_to_string(cache.join(".gitignore")).unwrap(), "*\n");
 }
 
+/// usagi's compiler reads `#exec` lines as UCC does: it ignores those UCC
+/// runs nothing for, with a warning, and fails on one that imports what it
+/// can't yet.
+#[cfg(unix)]
+#[test]
+fn build_with_usagis_compiler_reads_execs() {
+    let dir = game();
+    let root = dir.path();
+    fs::write(
+        root.join("Mod/System/Mod.ini"),
+        "[Editor.EditorEngine]\nEditPackages=Core\nEditPackages=A\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("A/Classes/A.uc"),
+        "class A extends Object;\n\
+         #exec OBJ LOAD FILE=..\\Textures\\T.utx PACKAGE=A\n\
+         #exec STATICMESH SETPROJECTION MESH=M AREAID=1\n\
+         #exec MESH IMPORT MESH=M ANIVFILE=Models\\M_a.3d\n",
+    )
+    .unwrap();
+    let (code, out) = build(root, &["--compiler", "usagi", "--no-cache"]);
+    assert_eq!(code, 1, "{out}");
+    let at = Path::new("A").join("Classes").join("A.uc");
+    assert!(
+        out.contains(&format!(
+            "{}:3: warning: ignoring `#exec STATICMESH SETPROJECTION MESH=M AREAID=1`: \
+             UCC runs nothing for it",
+            at.display()
+        )),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!(
+            "{}:4: error: `#exec MESH IMPORT MESH=M ANIVFILE=Models\\M_a.3d` isn't supported \
+             yet (`MESH IMPORT`)",
+            at.display()
+        )),
+        "{out}"
+    );
+    // A file loaded into the package itself is merged into it, not ignored.
+    assert!(!out.contains("OBJ LOAD"), "{out}");
+}
+
+/// `#exec NEW TrueTypeFontFactory` finds its font in `build.fonts` before
+/// the system's fonts, and a font it can't find fails the build.
+#[cfg(unix)]
+#[test]
+fn build_with_usagis_compiler_needs_the_fonts_it_draws() {
+    let dir = game();
+    let root = dir.path();
+    fs::write(
+        root.join("usagi.toml"),
+        "[build]\nmod = \"Mod\"\nwine = \"sh\"\nfonts = [\"Fonts\"]\n",
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("Fonts")).unwrap();
+    // A package to take the file format from.
+    fs::write(root.join("System/Core.u"), flagged_package(0)).unwrap();
+    fs::write(
+        root.join("Mod/System/Mod.ini"),
+        "[Editor.EditorEngine]\nEditPackages=Core\nEditPackages=A\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("A/Classes/A.uc"),
+        "class A;\n\
+         #exec new TrueTypeFontFactory Name=F FontName=\"No Such Font\" Height=12\n",
+    )
+    .unwrap();
+    let (code, out) = build(root, &["--compiler", "usagi", "--no-cache"]);
+    assert_eq!(code, 1, "{out}");
+    // The configured folder is looked in first.
+    let folders = format!(
+        "there's no font \"No Such Font\" in {}",
+        root.join("Fonts").display()
+    );
+    assert!(out.contains(&folders), "{out}");
+}
+
 #[test]
 fn build_compiler_must_be_ucc_or_usagi() {
     let dir = tempfile::tempdir().unwrap();

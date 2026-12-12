@@ -13,7 +13,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::archive::NameRef;
+use crate::archive::{NameRef, SaveHooks, Saver};
+use crate::resave::Parts;
 use crate::tables::Tables;
 use crate::write_properties;
 use crate::{
@@ -291,13 +292,14 @@ impl PackageEditor {
     /// case-insensitive). `outer` is [`ObjectRef::Null`] for the package
     /// itself.
     pub fn find_export(&self, outer: ObjectRef, name: &str) -> Option<ObjectRef> {
-        self.tables
-            .exports
-            .iter()
-            .position(|export| {
-                export.outer == outer && self.name_of(export.object_name).eq_ignore_ascii_case(name)
-            })
-            .map(ObjectRef::Export)
+        self.find_index(outer, name).map(ObjectRef::Export)
+    }
+
+    /// [`PackageEditor::find_export`]'s index.
+    fn find_index(&self, outer: ObjectRef, name: &str) -> Option<usize> {
+        self.tables.exports.iter().position(|export| {
+            export.outer == outer && self.name_of(export.object_name).eq_ignore_ascii_case(name)
+        })
     }
 
     /// The group at `path` (`Walls.Brick`: a group `Brick` in a group
@@ -872,7 +874,318 @@ impl PackageEditor {
         Ok(())
     }
 
+    /// Puts every object of package `source` in this one, as the engine's
+    /// `LoadPackage` does when it loads a file into a package of another
+    /// name (`#exec OBJ LOAD FILE=... PACKAGE=...`): each export becomes an
+    /// export here, at the same path, and each import an import. A group
+    /// that's here already is used, not made again. Returns the export here
+    /// of each export of `source`, in order.
+    ///
+    /// Each object's data is written again by its type, with its names
+    /// and objects changed to this package's: its tagged properties read by
+    /// their declarations, which `packages` finds. `then` gives, each time
+    /// the package is written, hooks to change the data's names and objects
+    /// once more, after that (as for data whose package is reordered, see
+    /// [`PackageEditor::reorder`]), or none.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unwritable`], with nothing changed, if `source`'s version
+    /// isn't this package's, an object that isn't a group is at a path that's
+    /// taken here, an import refers to this package, or an export's data
+    /// can't be written again this way (a class, an object with a state
+    /// frame or a property declaration; data no type reads; a tag whose
+    /// value is bytes that may hold names or objects), and
+    /// [`Error::InvalidData`] if it doesn't read.
+    pub fn merge(
+        &mut self,
+        source: Arc<Package>,
+        packages: &Packages,
+        then: impl Fn() -> Option<Arc<dyn SaveHooks>> + Send + Sync + 'static,
+    ) -> Result<Vec<ObjectRef>> {
+        let (version, licensee) = (self.summary.version(), self.summary.licensee_version());
+        if (source.summary.version(), source.summary.licensee_version()) != (version, licensee) {
+            return Err(Error::Unwritable(format!(
+                "{} is version {} (licensee {}), not {version} (licensee {licensee})",
+                source.name,
+                source.summary.version(),
+                source.summary.licensee_version()
+            )));
+        }
+        let parts = (0..source.exports().len())
+            .map(|export| packages.parts(&source, export))
+            .collect::<Result<Vec<_>>>()?;
+        // What each export is here: a group that's here already, or a new
+        // export.
+        let is_group =
+            |class: Option<String>| class.is_some_and(|c| c.eq_ignore_ascii_case("Core.Package"));
+        let mut existing: Vec<Option<usize>> = Vec::new();
+        for i in 0..source.exports().len() {
+            let path = source.path(ObjectRef::Export(i)).unwrap_or_default();
+            let found = self.find_path(&path);
+            if let Some(found) = found {
+                let source_group = is_group(source.full_path(source.exports()[i].class));
+                let here_group = is_group(self.import_path(self.tables.exports[found].class));
+                if !(source_group && here_group) {
+                    return Err(Error::Unwritable(format!(
+                        "{path} is in {} already",
+                        self.package.name
+                    )));
+                }
+            }
+            existing.push(found);
+        }
+        for i in 0..source.imports().len() {
+            let mut root = i;
+            while let ObjectRef::Import(outer) = source.imports()[root].outer {
+                root = outer;
+            }
+            let package = &source.names()[source.imports()[root].object_name].name;
+            if package.eq_ignore_ascii_case(&self.package.name) {
+                return Err(Error::Unwritable(format!(
+                    "{} refers to {}, the package it's merged into",
+                    source.name,
+                    source.path(ObjectRef::Import(i)).unwrap_or_default()
+                )));
+            }
+        }
+
+        // Nothing can fail from here on.
+        let names: Vec<i32> = source
+            .names()
+            .iter()
+            .map(|entry| self.name(&entry.name) as i32)
+            .collect();
+        let mut imports = vec![ObjectRef::Null; source.imports().len()];
+        for i in 0..source.imports().len() {
+            self.merge_import(&source, i, &mut imports);
+        }
+        // Where each export will be: an export's outer may come after it.
+        let mut next = self.tables.exports.len();
+        let exports: Vec<ObjectRef> = existing
+            .iter()
+            .map(|found| {
+                ObjectRef::Export(found.unwrap_or_else(|| {
+                    next += 1;
+                    next - 1
+                }))
+            })
+            .collect();
+        let mut by_name = HashMap::new();
+        for (i, entry) in source.names().iter().enumerate() {
+            by_name.entry(entry.name.to_ascii_lowercase()).or_insert(i);
+        }
+        let map = Arc::new(MergeMap {
+            names,
+            by_name,
+            imports,
+            exports: exports.clone(),
+        });
+        let then: Arc<dyn Fn() -> Option<Arc<dyn SaveHooks>> + Send + Sync> = Arc::new(then);
+        for (i, (found, parts)) in existing.iter().zip(parts).enumerate() {
+            if found.is_some() {
+                continue;
+            }
+            let export = &source.exports()[i];
+            let name = self
+                .name_of(names_index(&map, export.object_name))
+                .to_string();
+            let (writer, then, from) = (Arc::clone(&map), Arc::clone(&then), Arc::clone(&source));
+            let made = self.push(
+                map.object(export.class),
+                map.object(export.outer),
+                &name,
+                export.flags,
+                Data::New(Box::new(move |offset| {
+                    Ok(writer.write(&from, i, &parts, then(), version, licensee, offset))
+                })),
+            );
+            debug_assert_eq!(made, exports[i]);
+            let last = self.tables.exports.len() - 1;
+            self.tables.exports[last].super_struct = map.object(export.super_struct);
+        }
+        self.snapshot = SnapshotCache::default();
+        Ok(exports)
+    }
+
+    /// Import `i` of `source` here, its outers first, noted in `imports`.
+    fn merge_import(&mut self, source: &Package, i: usize, imports: &mut [ObjectRef]) -> ObjectRef {
+        if imports[i] != ObjectRef::Null {
+            return imports[i];
+        }
+        let import = &source.imports()[i];
+        let outer = match import.outer {
+            ObjectRef::Import(j) => self.merge_import(source, j, imports),
+            _ => ObjectRef::Null,
+        };
+        let name = |n: usize| source.names()[n].name.to_string();
+        let here = self.add_import(
+            &name(import.class_package),
+            &name(import.class_name),
+            outer,
+            &name(import.object_name),
+        );
+        imports[i] = here;
+        here
+    }
+
+    /// The index of the export at `path` (`Group.Name`), if there is one.
+    fn find_path(&self, path: &str) -> Option<usize> {
+        let mut found = None;
+        for part in path.split('.') {
+            let outer = found.map_or(ObjectRef::Null, ObjectRef::Export);
+            found = Some(self.find_index(outer, part)?);
+        }
+        found
+    }
+
+    /// The path of an import (`Core.Package`), or `None` for anything else.
+    fn import_path(&self, mut object: ObjectRef) -> Option<String> {
+        let mut parts = Vec::new();
+        while let ObjectRef::Import(i) = object {
+            parts.push(self.name_of(self.tables.imports[i].object_name));
+            object = self.tables.imports[i].outer;
+        }
+        parts.reverse();
+        (!parts.is_empty()).then(|| parts.join("."))
+    }
+
     fn name_of(&self, name: usize) -> &str {
         &self.tables.names[name].name
+    }
+}
+
+/// Where the names and objects of a package merged into another are there
+/// (see [`PackageEditor::merge`]).
+struct MergeMap {
+    names: Vec<i32>,
+    /// The source's names, by their lowercase spelling.
+    by_name: HashMap<String, usize>,
+    imports: Vec<ObjectRef>,
+    exports: Vec<ObjectRef>,
+}
+
+/// Where name `name` of the merged package is here.
+fn names_index(map: &MergeMap, name: usize) -> usize {
+    map.names[name] as usize
+}
+
+impl SaveHooks for MergeMap {
+    fn object(&self, object: ObjectRef) -> ObjectRef {
+        match object {
+            ObjectRef::Null => ObjectRef::Null,
+            ObjectRef::Import(i) => self.imports[i],
+            ObjectRef::Export(i) => self.exports[i],
+        }
+    }
+
+    fn name(&self, name: NameRef) -> NameRef {
+        NameRef(self.names[name.0 as usize])
+    }
+}
+
+/// A [`MergeMap`], then hooks after it.
+struct Then {
+    map: Arc<MergeMap>,
+    then: Option<Arc<dyn SaveHooks>>,
+}
+
+impl SaveHooks for Then {
+    fn object(&self, object: ObjectRef) -> ObjectRef {
+        let object = self.map.object(object);
+        self.then
+            .as_ref()
+            .map_or(object, |then| then.object(object))
+    }
+
+    fn name(&self, name: NameRef) -> NameRef {
+        let name = self.map.name(name);
+        self.then.as_ref().map_or(name, |then| then.name(name))
+    }
+}
+
+/// The names of tagged properties written into the package merged into:
+/// a name's index there, through the hooks after the merge.
+struct MergedNames<'a> {
+    hooks: &'a Then,
+}
+
+impl crate::Names for MergedNames<'_> {
+    fn index(&mut self, name: &str) -> Result<i32> {
+        // A tag's names are the source's, which are all here.
+        let index = self.hooks.map.by_name[&name.to_ascii_lowercase()];
+        Ok(self.hooks.name(NameRef(index as i32)).0)
+    }
+}
+
+impl MergeMap {
+    /// The data of export `export` of `source`, read as `parts`, written as
+    /// it is in the package merged into, at `offset`.
+    #[allow(clippy::too_many_arguments)]
+    fn write(
+        self: &Arc<Self>,
+        source: &Package,
+        export: usize,
+        parts: &Parts,
+        then: Option<Arc<dyn SaveHooks>>,
+        version: u16,
+        licensee: u16,
+        offset: usize,
+    ) -> Vec<u8> {
+        if parts.empty {
+            return Vec::new();
+        }
+        let hooks = Arc::new(Then {
+            map: Arc::clone(self),
+            then,
+        });
+        let tags: Vec<crate::Property> = parts
+            .tags
+            .iter()
+            .map(|tag| crate::Property {
+                value: remap(&tag.value, hooks.as_ref()),
+                ..tag.clone()
+            })
+            .collect();
+        let mut names = MergedNames { hooks: &hooks };
+        let mut data = write_properties(&tags, &mut names)
+            .expect("tags read from a package can be written, with its names");
+        if let Some((native, start)) = parts.native {
+            let mut ar = Saver::new(version, licensee)
+                .at(offset + data.len())
+                .hooked(Some(hooks.clone() as Arc<dyn SaveHooks>));
+            native(source, &mut ar, export, start)
+                .expect("native data read once already can be read again");
+            data.extend(ar.into_bytes());
+        }
+        data
+    }
+}
+
+/// A tag's value with its objects changed by `hooks` (its names are
+/// strings, which are looked up when it's written).
+fn remap(value: &crate::Value, hooks: &dyn SaveHooks) -> crate::Value {
+    use crate::Value;
+    let tags = |properties: &[crate::Property]| -> Vec<crate::Property> {
+        properties
+            .iter()
+            .map(|p| crate::Property {
+                value: remap(&p.value, hooks),
+                ..p.clone()
+            })
+            .collect()
+    };
+    match value {
+        Value::Object(object) => Value::Object(hooks.object(*object)),
+        Value::Delegate { object, function } => Value::Delegate {
+            object: hooks.object(*object),
+            function: function.clone(),
+        },
+        Value::Struct(properties) => Value::Struct(tags(properties)),
+        Value::StructArray(elements) => {
+            Value::StructArray(elements.iter().map(|e| tags(e)).collect())
+        }
+        Value::List(values) => Value::List(values.iter().map(|v| remap(v, hooks)).collect()),
+        other => other.clone(),
     }
 }

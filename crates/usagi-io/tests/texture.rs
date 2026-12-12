@@ -334,11 +334,25 @@ const FORMATS: [&str; 12] = [
 
 /// The properties of `Engine.Texture`, in order, with the one a `Color` is
 /// declared as.
-fn texture_properties(color: i32, lod: i32, format: i32) -> Vec<(&'static str, PropertyKind)> {
+fn texture_properties(
+    color: i32,
+    lod: i32,
+    format: i32,
+    clamp: i32,
+) -> Vec<(&'static str, PropertyKind)> {
     let byte = || PropertyKind::Byte {
         enumeration: ObjectRef::Null,
     };
+    let clamp = || PropertyKind::Byte {
+        enumeration: ob(clamp),
+    };
     vec![
+        (
+            "Palette",
+            PropertyKind::Object {
+                class: ObjectRef::Null,
+            },
+        ),
         (
             "Format",
             PropertyKind::Byte {
@@ -365,6 +379,15 @@ fn texture_properties(color: i32, lod: i32, format: i32) -> Vec<(&'static str, P
         ),
         ("bAlphaTexture", PropertyKind::Bool),
         ("bMasked", PropertyKind::Bool),
+        (
+            "MaxColor",
+            PropertyKind::Struct {
+                structure: ob(color),
+            },
+        ),
+        ("NormalLOD", PropertyKind::Int),
+        ("UClampMode", clamp()),
+        ("VClampMode", clamp()),
     ]
 }
 
@@ -404,10 +427,11 @@ fn engine(
 
     let lod = enumeration(&mut b, "ELODSet", &LOD_SETS);
     let format = enumeration(&mut b, "ETextureFormat", &FORMATS);
+    let clamp = enumeration(&mut b, "ETexClampMode", &["TC_Wrap", "TC_Clamp"]);
     let texture = b.export(0, 0, "Texture");
     let mut next = 0;
     // In reverse: the last one made is the first of the chain.
-    for (name, kind) in change(texture_properties(color, lod, format), color)
+    for (name, kind) in change(texture_properties(color, lod, format, clamp), color)
         .into_iter()
         .rev()
     {
@@ -888,8 +912,8 @@ fn a_game_whose_texture_isnt_the_engines_is_refused() {
 }
 
 /// Darkest Hour's own RGBA8 textures, made again from their first mipmap:
-/// `MipZero` has to come out exactly, and the chain's bytes all but about 1
-/// in 6,000 (off by 1; see [`Image::with_mipmaps`]).
+/// `MipZero` and every byte of the chain have to come out exactly (see
+/// [`Image::with_mipmaps`]).
 ///
 /// `USAGI_PKG_CORPUS` is a folder of `.utx` packages, and
 /// `USAGI_PKG_CLASSES` the game's `System` folders (as in `usagi-pkg`'s
@@ -963,7 +987,7 @@ fn corpus_mipmaps_and_mip_zero_are_the_engines() {
         }
     }
     eprintln!("{textures} textures, {different} of {bytes} mipmap bytes differ");
-    assert!(textures > 0 && different * 2000 < bytes);
+    assert!(textures > 0 && different == 0);
 }
 
 fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
@@ -1380,4 +1404,281 @@ fn a_texture_s_preview_is_its_picture_no_taller_than_asked() {
         .unwrap();
     assert!(usagi_io::preview::previewer(&engine, class).is_none());
     assert_eq!(usagi_io::preview::PREVIEWERS[0].class, "Engine.Texture");
+}
+
+/// `TEXTURE IMPORT`'s tags for `made`, with `properties` and a palette, in
+/// a game `engine` makes with `change`.
+fn editor_tags_in(
+    change: impl Fn(Vec<(&'static str, PropertyKind)>, i32) -> Vec<(&'static str, PropertyKind)>,
+    made: &usagi_io::EditorTexture,
+    properties: &usagi_io::EditorProperties,
+    palette: ObjectRef,
+) -> Result<Vec<(String, Value)>, ImportError> {
+    let dir = tempfile::tempdir().unwrap();
+    engine(dir.path(), &["A", "R", "G", "B"], change);
+    let classes = CompiledClasses::new(Arc::new(Packages::new(vec![SearchPath::from_pattern(
+        dir.path(),
+        "*.u",
+    )])));
+    let tags = usagi_io::editor_texture_tags(&classes, made, properties, palette)?;
+    Ok(tags.into_iter().map(|t| (t.name, t.value)).collect())
+}
+
+fn p8_made() -> usagi_io::EditorTexture {
+    let mut palette = vec![Color::default(); 256];
+    palette[1] = Color {
+        r: 10,
+        g: 20,
+        b: 30,
+        a: 255,
+    };
+    let image = Image {
+        format: TextureFormat::P8,
+        levels: vec![Level {
+            width: 2,
+            height: 1,
+            data: vec![1, 1],
+        }],
+        palette,
+    };
+    let options = usagi_io::EditorOptions {
+        masked: true,
+        ..Default::default()
+    };
+    usagi_io::editor_texture(image, &options).unwrap()
+}
+
+#[test]
+fn texture_imports_tags_are_what_differs_from_the_defaults_in_order() {
+    let made = p8_made();
+    let properties = usagi_io::EditorProperties {
+        lod_set: Some(3),
+        normal_lod: 2,
+        u_clamp: Some(true),
+        v_clamp: Some(false),
+    };
+    let palette = ObjectRef::Export(4);
+    let tags = editor_tags_in(|p, _| p, &made, &properties, palette).unwrap();
+    let names: Vec<_> = tags.iter().map(|(n, _)| n.as_str()).collect();
+    // `Format` is P8, the default; `VClampMode` is `TC_Wrap`, the default.
+    assert_eq!(
+        names,
+        [
+            "Palette",
+            "LODSet",
+            "UBits",
+            "USize",
+            "VSize",
+            "UClamp",
+            "VClamp",
+            "MipZero",
+            "bMasked",
+            "MaxColor",
+            "NormalLOD",
+            "UClampMode"
+        ]
+    );
+    assert_eq!(tag(&tags, "Palette"), Some(&Value::Object(palette)));
+    assert_eq!(tag(&tags, "LODSet"), Some(&Value::Byte(3)));
+    assert_eq!(tag(&tags, "UClampMode"), Some(&Value::Byte(1)));
+    assert_eq!(tag(&tags, "NormalLOD"), Some(&Value::Int(2)));
+    assert_eq!(
+        tag(&tags, "MaxColor"),
+        Some(&Value::Color {
+            r: 10,
+            g: 20,
+            b: 30,
+            a: 255
+        })
+    );
+    // With `Palette` last, it's last; without a palette, no tag; with no
+    // `MipZero` (G16), none.
+    let last = |mut p: Vec<(&'static str, PropertyKind)>, _| {
+        let palette = p.remove(0);
+        p.push(palette);
+        p
+    };
+    let tags = editor_tags_in(last, &made, &properties, palette).unwrap();
+    assert_eq!(tags.last().unwrap().0, "Palette");
+    let tags = editor_tags_in(|p, _| p, &made, &Default::default(), ObjectRef::Null).unwrap();
+    assert!(tag(&tags, "Palette").is_none());
+    let g16 = usagi_io::editor_texture(
+        Image {
+            format: TextureFormat::G16,
+            levels: vec![Level {
+                width: 1,
+                height: 1,
+                data: vec![0, 0],
+            }],
+            palette: Vec::new(),
+        },
+        &Default::default(),
+    )
+    .unwrap();
+    let tags = editor_tags_in(|p, _| p, &g16, &Default::default(), ObjectRef::Null).unwrap();
+    assert!(tag(&tags, "MipZero").is_none());
+    assert_eq!(tag(&tags, "Format"), Some(&Value::Byte(10)));
+}
+
+#[test]
+fn texture_imports_tags_need_the_engines_texture() {
+    let made = p8_made();
+    let clamped = usagi_io::EditorProperties {
+        u_clamp: Some(true),
+        ..Default::default()
+    };
+    let error =
+        |change: fn(Vec<(&'static str, PropertyKind)>) -> Vec<(&'static str, PropertyKind)>,
+         properties: &usagi_io::EditorProperties,
+         palette: ObjectRef| {
+            editor_tags_in(move |p, _| change(p), &made, properties, palette)
+                .unwrap_err()
+                .to_string()
+        };
+    assert_eq!(
+        error(
+            |mut p| {
+                p.retain(|(n, _)| *n != "Format");
+                p
+            },
+            &Default::default(),
+            ObjectRef::Null
+        ),
+        "Engine.Texture has no property Format"
+    );
+    assert_eq!(
+        error(
+            |mut p| {
+                p.iter_mut().find(|(n, _)| *n == "UClampMode").unwrap().1 = PropertyKind::Int;
+                p
+            },
+            &clamped,
+            ObjectRef::Null
+        ),
+        "Engine.Texture's UClampMode isn't an enum"
+    );
+    assert_eq!(
+        error(
+            |mut p| {
+                p.retain(|(n, _)| *n != "MaxColor");
+                p
+            },
+            &Default::default(),
+            ObjectRef::Null
+        ),
+        "Engine.Texture's MaxColor isn't a Color"
+    );
+    assert_eq!(
+        error(
+            |mut p| {
+                p.retain(|(n, _)| *n != "NormalLOD");
+                p
+            },
+            &Default::default(),
+            ObjectRef::Null
+        ),
+        "Engine.Texture has no property NormalLOD"
+    );
+    assert_eq!(
+        error(
+            |mut p| {
+                p.retain(|(n, _)| *n != "Palette");
+                p
+            },
+            &Default::default(),
+            ObjectRef::Export(0)
+        ),
+        "Engine.Texture has no property Palette"
+    );
+    // A struct that isn't a `Color` isn't written as a tag.
+    let dir = tempfile::tempdir().unwrap();
+    engine(dir.path(), &["=Pixel", "A", "R", "G", "B"], |p, _| p);
+    let classes = CompiledClasses::new(Arc::new(Packages::new(vec![SearchPath::from_pattern(
+        dir.path(),
+        "*.u",
+    )])));
+    let error =
+        usagi_io::editor_texture_tags(&classes, &made, &Default::default(), ObjectRef::Null)
+            .unwrap_err();
+    assert!(
+        error.to_string().contains("isn't written as a tag"),
+        "{error}"
+    );
+    // No `Engine.Texture`, or one whose defaults can't be worked out.
+    let none = CompiledClasses::new(Arc::new(Packages::new(Vec::new())));
+    let error = usagi_io::editor_texture_tags(&none, &made, &Default::default(), ObjectRef::Null)
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Engine.Texture isn't in the game's packages"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let mut b = Builder::new();
+    let nowhere = b.package("Nowhere");
+    let lost = b.import("Core", "Class", nowhere, "Lost");
+    let texture = b.export(0, 0, "Texture");
+    b.set_class(texture, lost, 0, Vec::new());
+    b.write(dir.path(), "Engine.u");
+    let classes = CompiledClasses::new(Arc::new(Packages::new(vec![SearchPath::from_pattern(
+        dir.path(),
+        "*.u",
+    )])));
+    let error =
+        usagi_io::editor_texture_tags(&classes, &made, &Default::default(), ObjectRef::Null)
+            .unwrap_err();
+    assert!(
+        error.to_string().contains("defaults can't be worked out"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_font_pages_tags_are_its_size_format_and_lod_set_none() {
+    let page = |alpha: bool| usagi_io::FontPage {
+        name: "F_PageA".into(),
+        image: rgba(4, 2, |_| [0; 4]),
+        alpha,
+    };
+    let world = world();
+    let tags = usagi_io::font_page_tags(&world.classes, &page(true)).unwrap();
+    let tags: Vec<_> = tags.into_iter().map(|t| (t.name, t.value)).collect();
+    let names: Vec<_> = tags.iter().map(|(n, _)| n.as_str()).collect();
+    // `LODSet` is 0 (`LODSET_None`), not the default 1; no `MipZero`.
+    // `MaxColor` is white, which this game's default (none) isn't.
+    assert_eq!(
+        names,
+        [
+            "Format",
+            "LODSet",
+            "UBits",
+            "VBits",
+            "USize",
+            "VSize",
+            "UClamp",
+            "VClamp",
+            "bAlphaTexture",
+            "MaxColor"
+        ]
+    );
+    assert_eq!(tag(&tags, "LODSet"), Some(&Value::Byte(0)));
+    let tags = usagi_io::font_page_tags(&world.classes, &page(false)).unwrap();
+    assert!(tags.iter().any(|t| t.name == "bMasked"));
+    // No `Engine.Texture`, or no `LODSet`.
+    let none = CompiledClasses::new(Arc::new(Packages::new(Vec::new())));
+    let error = usagi_io::font_page_tags(&none, &page(true)).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Engine.Texture isn't in the game's packages"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    engine(dir.path(), &["A", "R", "G", "B"], |mut p, _| {
+        p.retain(|(n, _)| *n != "LODSet");
+        p
+    });
+    let classes = CompiledClasses::new(Arc::new(Packages::new(vec![SearchPath::from_pattern(
+        dir.path(),
+        "*.u",
+    )])));
+    let error = usagi_io::font_page_tags(&classes, &page(true)).unwrap_err();
+    assert_eq!(error.to_string(), "Engine.Texture has no property LODSet");
 }

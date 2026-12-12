@@ -117,6 +117,138 @@ the dependencies' `ScriptTextCRC`, and when `EX_DebugInfo` is written.
 Where it doesn't, the compiler can differ, but the closer it is, the easier
 it is to test.
 
+### 7. `#exec` commands
+
+A class's `#exec`, `#AlwaysExec` and `#ForceExec` lines are commands to
+UCC's editor, which it runs as it parses the class when it makes the
+package from scratch, as `ucc make` does (`FScriptCompiler::CompileDirective`,
+`Editor/Src/UnScrCom.cpp:3730`). Most import an asset into the package being
+compiled. `src/exec.rs` reads them as UCC does:
+
+- A line is a directive the lexer finds, so one in a comment or a string
+  isn't taken. Its command runs to a `//` or `/*` comment (`GetRawToken`).
+- The command is the one `UEditorEngine::SafeExec` (`Editor/Src/UnEdSrv.cpp:387`)
+  would run, with its aliases: `OBJ LOAD` is `LOAD`; `AUDIO IMPORT` is the
+  `NEW SOUND` line it builds (the file written back unquoted, `GROUP=`
+  appended to the package); `FONT IMPORT` is `NEW FONTFACTORY`; `OBJ IMPORT
+  TYPE=` is `NEW STANDALONE`; `DECAANIM` and `DECAMESH` are `ANIM` and `MESH`
+  (`NODECA` is 1).
+- Arguments are found as `Parse` finds them (`Core/Src/UnMisc.cpp`): a key
+  in any case, anywhere in the line but only at the start of a word
+  (`FILE=` isn't found in `ANIVFILE=`); a quoted value runs to the closing
+  quote, with `\\` and `\"` escaped, any other to a space, tab or comma.
+  `NEW` takes the object's name from the file's when it has no `NAME=`.
+
+A class's commands run in order, after its superclass's declarations and
+before its own (`Builder::run_execs`, `src/build/execs.rs`), as UCC's
+first pass meets them, so the code and defaults of the package can name what
+they make. A file is found from the package's folder (`<game>/<Package>`,
+UCC's current folder as it compiles the class, `UnScrCom.cpp:6638`), each
+part of its path in any case, as Windows finds it.
+
+- `NEW SOUND` (and `AUDIO IMPORT`) makes a `Sound`, as `USoundFactory`
+  does (`Editor/Src/UnEdFact.cpp:1754`): its data is the `.wav` or `.mp3`
+  file's bytes and its file type the file's extension, spelled as the first
+  package loaded that has the name spells it (UCC wrote `WAV` for Darkest
+  Hour's `.wav`). From licensee version 2, its `Likelihood` is 1, as in
+  Darkest Hour's packages (Red Orchestra's `USound` isn't in the engine's
+  source). Its flags are the command's (`RF_Public|RF_Standalone` unless it
+  says `PUBLIC` or `PRIVATE`) and `RF_LoadForClient|RF_LoadForServer|
+  RF_LoadForEdit`. `GROUP=` makes the group in the package. Built this way,
+  `DH_AdminMenuMutator.Klaxon` is the same as UCC's.
+- A command that `SafeExec` runs nothing for (`STATICMESH SETPROJECTION`,
+  `MESHMAP NEW`, or `OBJ LOAD` with no `FILE=`) is ignored with a warning,
+  as UCC ignores it.
+- `OBJ LOAD FILE=... PACKAGE=<this package>` puts every object of the file
+  in this package, as `LoadPackage` loads a file into a package of another
+  name (`UnEdSrv.cpp:501`; see `PackageEditor::merge` in
+  [PACKAGE_FORMAT.md](PACKAGE_FORMAT.md#changing-a-package)): each keeps
+  its path (`Group.Name`) and its data, and a group that's here already is
+  used. The file is found as `appFindPackageFile` finds it
+  (`Core/Src/UnMisc.cpp:1868`): as named, from the package's folder, and
+  else by its name among the game's packages. Killing Floor's KFTurbo
+  merges its textures and meshes this way. A package of one class that
+  merges `KFTurboHUD.utx` has all 1,183 of its objects, each the same as in
+  the file (`pkg diff` shows only the class's own objects added). Loading
+  into a group (`PACKAGE=<this package>.Group`) is an error, as not yet
+  supported.
+- Any other `OBJ LOAD FILE=` is ignored with a warning, as packages are
+  found without it, but the package it loads is noted: a bare name in code
+  finds objects in it.
+- `TEXTURE IMPORT` (`UnEdSrv.cpp:532`) makes a `Texture` as UnrealEd
+  does, with `usagi_io::texture_factory` and `editor_texture` (see
+  [ASSET_PIPELINE.md](ASSET_PIPELINE.md)): from a PCX, BMP or TGA file, a
+  power of two on each side. Its options are read as `Parse` reads them:
+  `MIPS=` (on unless off), `MASKED=`, `ALPHA=`/`ALPHATEXTURE=`,
+  `MODULATED=`, `ADDITIVE=`, `LODSET=` (set whenever the key is there, as a
+  number), `NORMALLOD=`, `DXT=` (1, 3, or else 5), `UCLAMPMODE=` and
+  `VCLAMPMODE=` (`CLAMP` or `WRAP`, else left), `GROUP=` and `NAME=` (else
+  the file's name, to its first dot); `TexFlags=` is read and unused, as
+  in UCC. With no `FILE=`, or a package of `None`, UCC warns "Missing file
+  or name" and makes nothing; so does usagi, with a warning. Its saved
+  properties are those that differ from `Engine.Texture`'s defaults, the
+  enum values taken from the game's declarations by name (`TEXF_DXT5`,
+  `TC_Clamp`). Its flags are `RF_Public|RF_Standalone` and the package's.
+  A `P8` texture (an 8-bit PCX or BMP) has a `Palette` export in the same
+  place, with `RF_Public` only, named as `MakeUniqueObjectName` names it,
+  `Palette` and a count kept for the whole run (UCC's `ClassUnique`):
+  each `P8` import takes two numbers, as the texture's `PostLoad` makes a
+  grey palette that nothing keeps, a PCX's after its own (so its palette
+  has the second number, as all of Killing Floor's `Engine` palettes are
+  odd) and a BMP's before (the first); a number whose name is taken there
+  is passed over. The count goes on from package to package in the order
+  they're compiled (`Make` works out how many each package's lines make
+  from their files, whether the package is built or taken from the cache,
+  and the count it starts at is part of its key), so it's UCC's for the
+  same set of packages rebuilt. A palette with the same colours as one
+  made before in the same place is that one (`ReplaceWithExisting`): no
+  new export. Imported again this way from UT2004's files, Killing
+  Floor's `Engine` textures `S_Camera`, `S_Actor`, `S_Interp`,
+  `DefaultTexture` (`P8`, 8 mipmaps), `LargeVertex` and
+  `WhiteSquareTexture` have the same mipmaps, palettes, `MipZero` and
+  `MaxColor` as in its `Engine.u`; a DXT one's blocks differ, as the
+  encoder isn't nvDXT (see ASSET_PIPELINE.md). Errors, as not yet
+  supported: `NEXT=`, `ALPHATRICK=`, a name that makes animation frames
+  (`Name_A01` next to `Name_A00` or `Name_A02`, which the factory links
+  through `AnimNext`), an 8-bit BMP with alpha in its palette (which the
+  factory marks in the texture's object flags), `DXT=` with `MODULATED=`
+  or `ADDITIVE=` (nvDXT's border and fade), and importing over a texture
+  already there (UCC keeps some of the old one's properties).
+- `NEW TrueTypeFontFactory` (`Editor/Src/TTFontImport.cpp`) makes a
+  `Font`, with `usagi_io::true_type_font`. The factory's properties are
+  set from the rest of the line as `UObject::ParseParms` sets them: each
+  `Name=` found as `Parse` finds it, read by the property's type (an int
+  only from a sign or digit, a bool only from `1`/`True`/`0`/`False`), with
+  the factory's defaults otherwise (`MS Sans Serif`, `Height=16`,
+  `USize`/`VSize` 256, `XPad`/`YPad` 1, `Style=400`, `Compression=5`).
+  The font file is found by `FontName`, as a family or full name, nearest
+  the `Style` weight and `Italic`, first in `build.fonts` and then the
+  system's fonts (see [CLI.md](CLI.md)); a variable font's named instances
+  are families of their own, as GDI lists them. A font that isn't found is
+  an error, and so is one with no fonts given (`Builder::with_fonts`).
+  The characters (`Chars`, or `UnicodeRange` as hex ranges with anything
+  else skipped, so an en dash in `3000–303F` adds nothing, as in UCC; or
+  all 256), the case remap of a letter missing its other case, the
+  `CharRemap` of characters past 255, the row and page layout, the boxes
+  (`XPad`, `YPad`, `ExtendBox*`, `Kerning`) and the pixels (anti-aliased
+  white with the drop shadow in alpha, or masked) are the factory's,
+  including its quirks: a character that starts a new page doesn't count
+  towards that row's height, and a page taller than `VSize` reads white
+  below GDI's bitmap (`CLR_INVALID`). The glyphs are drawn by usagi
+  (skrifa's hinting, zeno's rasterizer), the same on every system, at
+  `Height*96/72` pixels: their shapes aren't bit for bit GDI's. The `Font`
+  has the line's flags (`RF_Public|RF_Standalone`) and the package's; its
+  pages, `<Font>_PageA` on (`_PageAA` from the 27th), are `Texture`s
+  inside it with the package's flags only, as in the fonts UCC saved
+  (`ROFontsTwo.utx`), `RGBA8` (or `DXT` by `Compression`), one mipmap,
+  `LODSET_None` by name. The package's key includes the bytes of each font
+  file drawn from. Errors, as not yet supported: `Underline`, characters
+  from files (`Path` with `Wildcard`), and sizes that aren't powers of two.
+- Any other command is an error naming it (`MESH IMPORT`,
+  `NEW StaticMesh`): the package would be missing what it makes.
+  So is an object made in another package (`PACKAGE=Other`), which UCC
+  makes but doesn't save, a file that isn't there, and a name used twice.
+
 ### Trying the compiler: `usagi-compile`
 
 `cargo run -p usagi-compiler --bin usagi-compile -- <mod dir> --out <dir>
@@ -124,9 +256,8 @@ it is to test.
 instead of UCC, in `EditPackages` order, those with a `Classes` folder in the
 game's folder and no compiled `.u` on the game's paths yet (`--package`
 forces one). It writes only to `--out` (never the game's `System` folder),
-and packages it wrote there are what later ones see. `OBJ LOAD FILE`
-directives are ignored with a warning (packages are found without them);
-any other `#exec` is an error. `--global-order`, `--global-names` and
+and packages it wrote there are what later ones see. `#exec` lines are
+read as [above](#7-exec-commands). `--global-order`, `--global-names` and
 `--global-objects` take dumps of UCC's tables (see above); without them the
 tables' order differs from UCC's, though the exports' content is the same.
 `--cache DIR` keeps compiled packages in `DIR` and uses them again (see
@@ -201,8 +332,8 @@ again, rather than compiling it, when nothing it was made from has changed.
 A compiled package is kept under a key, a digest of everything it was made
 from that's known before compiling it: the compiler's file (its size and
 time), the package's name and where it's written, the game's paths, the
-`.ini` files, the packages that are visible and loaded, and its sources,
-with their names. Along with it, its entry says what else it was made from:
+`.ini` files, the packages that are visible and loaded, its sources,
+with their names, and the files its `#exec` lines import or load into it. Along with it, its entry says what else it was made from:
 each package it asked `Packages` for, in order (`Packages::record_requests`,
 `Request`), and what each one was then:
 - a package of the build (one in the session, or an `EditPackages` package
@@ -279,8 +410,9 @@ UCC is a bug until shown otherwise.
 - It sits behind a flag of `usagi build`, next to the UCC path, until it
   matches UCC.
 - The language is what `usagi-core` parses: a straight port, with none of
-  the extensions below for now. `#exec` imports and debug info
-  (`EX_DebugInfo`) can wait.
+  the extensions below for now. Most `#exec` imports (all but sounds,
+  textures and packages loaded into it) and
+  debug info (`EX_DebugInfo`) can wait.
 - Comparison packages built by UCC stay local to the machine.
 
 ## Extending the language
@@ -619,8 +751,8 @@ What whole-package parity needs, from reading `UObject::SavePackage`
   `Rotator` and `Color` are written whole, each member and element, since
   `UStructProperty::SerializeItem` gives them no defaults to leave any out.
   Not yet built: subobjects of compiled superclasses named by a bare name,
-  and objects the package makes with `#exec` (a class whose defaults name
-  one is left out, as a lenient build says).
+  and objects the package makes with an `#exec` command that isn't
+  supported yet (see [`#exec` commands](#7-exec-commands)).
 - `ignores` stubs take the net flags of the function they ignore (as the
   second pass visits them, so the order of the class's children matters), and
   a function of this package only passes its own flags on once the second
@@ -645,5 +777,6 @@ What whole-package parity needs, from reading `UObject::SavePackage`
 
 Not yet: the tables' order without dumps of UCC's global tables (deriving
 the native classes and names, and the order packages were loaded in),
-`#exec` imports, `EX_DebugInfo` and line numbers (`usagi build --debug`),
-making `--compiler=usagi` the default, and the extended syntax.
+`#exec` imports other than sounds, textures and packages, `EX_DebugInfo` and line numbers
+(`usagi build --debug`), making `--compiler=usagi` the default, and the
+extended syntax.

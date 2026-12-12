@@ -45,6 +45,14 @@ pub struct Make<'a> {
     /// keeps them loaded from one package to the next, and a bare name in
     /// code (`Font'SmallFont'`) finds objects in them.
     obj_loaded: std::sync::Mutex<Vec<String>>,
+    /// How many palettes `#exec TEXTURE IMPORT` has made in the packages
+    /// compiled so far, which names the next (see `Builder::with_palettes`).
+    palettes: std::sync::Mutex<u32>,
+    /// The font files and folders the project names, looked in before the
+    /// system's (`with_fonts`).
+    fonts: Vec<PathBuf>,
+    /// Those fonts and the system's, read when a package first needs them.
+    font_library: std::sync::OnceLock<Arc<usagi_io::FontLibrary>>,
     /// Packages' sources being parsed ahead of their turn
     /// (`parse_ahead`), by their `Classes` folder: none while they're still
     /// being parsed.
@@ -117,6 +125,9 @@ impl<'a> Make<'a> {
             global_objects: Vec::new(),
             loaded: std::sync::Mutex::default(),
             obj_loaded: std::sync::Mutex::default(),
+            palettes: std::sync::Mutex::default(),
+            fonts: Vec::new(),
+            font_library: std::sync::OnceLock::new(),
             ahead: Arc::default(),
             cache: None,
             interfaces: std::sync::Mutex::default(),
@@ -142,6 +153,23 @@ impl<'a> Make<'a> {
             self.crcs.lock().expect("lock").insert(key, (package, crc));
         }
         crc
+    }
+
+    /// Finds the fonts `#exec NEW TrueTypeFontFactory` asks for in `fonts`
+    /// (files, or folders of them) before the system's.
+    pub fn with_fonts(mut self, fonts: Vec<PathBuf>) -> Self {
+        self.fonts = fonts;
+        self
+    }
+
+    /// The fonts, read the first time they're needed.
+    fn font_library(&self) -> Arc<usagi_io::FontLibrary> {
+        Arc::clone(self.font_library.get_or_init(|| {
+            Arc::new(usagi_io::FontLibrary::new(
+                &self.fonts,
+                &usagi_io::FontLibrary::system_folders(),
+            ))
+        }))
     }
 
     /// Keeps the packages it compiles in `dir`, and uses one again instead
@@ -278,6 +306,14 @@ impl<'a> Make<'a> {
             sources.push(source?);
         }
         let obj_loaded = obj_loaded.clone();
+        // The palettes this package's textures make are counted on from
+        // those of the packages before it, as UCC counts them.
+        let first_palette = {
+            let mut palettes = self.palettes.lock().expect("lock");
+            let first = *palettes;
+            *palettes += palettes_made(&sources, name, &package_folder(classes));
+            first
+        };
         let visible: Vec<String> = self.edit_packages[..index].to_vec();
         let config_packages: Vec<String> = visible
             .iter()
@@ -289,8 +325,18 @@ impl<'a> Make<'a> {
         check_references(name, &references, &packages, self.strict, warn)?;
         let file = out.join(format!("{name}.u"));
         let cached = self.cache.as_ref();
-        let key = cached
-            .map(|cache| self.key(cache, name, classes, out, &sources, &obj_loaded, &visible));
+        let key = cached.map(|cache| {
+            self.key(
+                cache,
+                name,
+                classes,
+                out,
+                &sources,
+                &obj_loaded,
+                &visible,
+                first_palette,
+            )
+        });
         let reused = match (cached, key) {
             (Some(cache), Some(key)) => {
                 cache
@@ -322,6 +368,8 @@ impl<'a> Make<'a> {
             .with_global_order(self.global_order.clone())
             .with_global_tables(self.global_names.clone(), self.global_objects.clone())
             .with_obj_loaded(obj_loaded)
+            .with_folder(package_folder(classes))
+            .with_palettes(first_palette)
             .with_config(
                 Some(self.system_ini.clone()),
                 self.user_ini.cloned(),
@@ -331,6 +379,10 @@ impl<'a> Make<'a> {
             .with_progress(progress);
         if self.lenient {
             builder = builder.lenient();
+        }
+        // The system's fonts are read only for a package that draws one.
+        if !true_type_fonts(&sources, name).is_empty() {
+            builder = builder.with_fonts(self.font_library());
         }
         let built = builder.build(&sources);
         let requests = packages.requests();
@@ -482,8 +534,10 @@ impl<'a> Make<'a> {
         sources: &[Source],
         obj_loaded: &[String],
         visible: &[String],
+        first_palette: u32,
     ) -> Digest {
         let mut hasher = Hasher::new();
+        hasher.str(&format!("palette {first_palette}"));
         hasher.str(&cache.compiler);
         hasher.str(&name.to_lowercase());
         hasher.str(&out.display().to_string());
@@ -512,6 +566,29 @@ impl<'a> Make<'a> {
         for (file, source) in files.iter().zip(sources) {
             hasher.str(&file.strip_prefix(classes).unwrap_or(file).to_string_lossy());
             hasher.str(&source.text);
+        }
+        // The font files its fonts are drawn from.
+        for font in true_type_fonts(sources, name) {
+            hasher.str(&font.font_name);
+            match self
+                .font_library()
+                .find(&font.font_name, font.style, font.italic)
+            {
+                Ok(found) => {
+                    hasher.str(&found.path.display().to_string());
+                    hasher.bytes(&found.bytes);
+                }
+                Err(_) => hasher.str("no font"),
+            }
+        }
+        // What the `#exec` lines import.
+        let folder = package_folder(classes);
+        for file in imported_files(sources, name) {
+            hasher.str(&file);
+            match crate::exec::resolve(&folder, &file).and_then(|p| std::fs::read(p).ok()) {
+                Some(bytes) => hasher.bytes(&bytes),
+                None => hasher.str("no file"),
+            }
         }
         hasher.finish()
     }
@@ -596,6 +673,12 @@ fn parse_folder(classes: &Path) -> Parsed {
     let mut files = Vec::new();
     source_files(classes, &mut files);
     let precedences = usagi_core::Precedences::stock();
+    // The package is the folder the `Classes` folder is in.
+    let package = classes
+        .parent()
+        .and_then(Path::file_name)
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     use rayon::prelude::*;
     files
         .par_iter()
@@ -607,7 +690,7 @@ fn parse_folder(classes: &Path) -> Parsed {
             let source = (|| {
                 let bytes = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
                 let text = decode(&bytes);
-                check_execs(file, &text, &mut |w| warnings.push(w), &mut |p| {
+                check_execs(file, &text, &package, &mut |w| warnings.push(w), &mut |p| {
                     loads.push(p)
                 })?;
                 let parsed = usagi_core::parse_program_with_precedences(
@@ -643,24 +726,90 @@ fn parse_folder(classes: &Path) -> Parsed {
         .collect()
 }
 
-/// The package an `#exec OBJ LOAD` line loads: its `PACKAGE=`, or else the
-/// name of its `FILE=` (`FILE=..\Textures\Foo.utx` loads `Foo`), as
-/// `UEditorEngine::Exec` reads them (`Editor/Src/UnEdSrv.cpp`).
-fn obj_load_package(line: &str) -> Option<String> {
-    let value = |key: &str| {
-        let upper = line.to_ascii_uppercase();
-        let at = upper.find(key)? + key.len();
-        let rest = &line[at..];
-        let value = match rest.strip_prefix('"') {
-            Some(quoted) => quoted.split('"').next().unwrap_or_default(),
-            None => rest.split_whitespace().next().unwrap_or_default(),
-        };
-        Some(value.to_string()).filter(|v| !v.is_empty())
-    };
-    if let Some(package) = value("PACKAGE=") {
-        return Some(package);
+/// The folder of the package whose `Classes` folder is `classes`.
+fn package_folder(classes: &Path) -> PathBuf {
+    classes.parent().unwrap_or(classes).to_path_buf()
+}
+
+/// The files the `#exec` lines of package `package`'s sources import or
+/// load into it, as they name them, in order.
+fn imported_files(sources: &[Source], package: &str) -> Vec<String> {
+    use crate::exec::Command;
+    let mut files = Vec::new();
+    for source in sources {
+        for line in crate::exec::exec_lines(&source.text) {
+            let file = match crate::exec::command(&line.command, package) {
+                Command::New { file, .. } | Command::TextureImport { file, .. }
+                    if !file.is_empty() =>
+                {
+                    file
+                }
+                Command::Load {
+                    file,
+                    package: Some(into),
+                } if crate::exec::is_this_package(&into, package) => file,
+                _ => continue,
+            };
+            if !file.is_empty() {
+                files.push(file);
+            }
+        }
     }
-    let file = value("FILE=")?;
+    files
+}
+
+/// The factory properties of the `#exec NEW TrueTypeFontFactory` lines of
+/// package `package`'s sources, in order.
+fn true_type_fonts(sources: &[Source], package: &str) -> Vec<usagi_io::TrueTypeOptions> {
+    use crate::exec::Command;
+    let mut fonts = Vec::new();
+    for source in sources {
+        for line in crate::exec::exec_lines(&source.text) {
+            if let Command::New {
+                class, parameters, ..
+            } = crate::exec::command(&line.command, package)
+                && class.eq_ignore_ascii_case("TrueTypeFontFactory")
+            {
+                fonts.push(crate::exec::true_type_options(&parameters));
+            }
+        }
+    }
+    fonts
+}
+
+/// How many palettes the `#exec TEXTURE IMPORT` lines of package
+/// `package`'s sources make, which name those made after: two for each `P8`
+/// texture (one the texture makes when it's made, which isn't kept, and its
+/// own; see `Builder::import_texture`).
+fn palettes_made(sources: &[Source], package: &str, folder: &Path) -> u32 {
+    use crate::exec::Command;
+    let mut count = 0;
+    for source in sources {
+        for line in crate::exec::exec_lines(&source.text) {
+            if let Command::TextureImport {
+                package: into,
+                file,
+                ..
+            } = crate::exec::command(&line.command, package)
+                && crate::exec::is_this_package(&into, package)
+                && let Some(bytes) =
+                    crate::exec::resolve(folder, &file).and_then(|p| std::fs::read(p).ok())
+                && usagi_io::texture_factory(crate::exec::file_extension(&file), &bytes)
+                    .is_ok_and(|image| image.format == usagi_pkg::TextureFormat::P8)
+            {
+                count += 2;
+            }
+        }
+    }
+    count
+}
+
+/// The package an `OBJ LOAD` loads: its `PACKAGE=`, or else the name of
+/// its file (`FILE=..\Textures\Foo.utx` loads `Foo`).
+pub(crate) fn loaded_package(file: &str, package: Option<&str>) -> Option<String> {
+    if let Some(package) = package.filter(|p| !p.is_empty()) {
+        return Some(package.to_string());
+    }
     let name = file.rsplit(['\\', '/']).next().unwrap_or_default();
     let stem = name.split('.').next().unwrap_or_default();
     Some(stem.to_string()).filter(|s| !s.is_empty())
@@ -687,37 +836,58 @@ fn source_files(dir: &Path, out: &mut Vec<PathBuf>) {
     out.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_uppercase()));
 }
 
-/// Warns about `#exec OBJ LOAD FILE=...`, which isn't needed here to find
-/// packages, and gives `load` the package it loads; fails on any other
-/// `#exec`.
+/// Reads the `#exec` lines of `text`, a source file of package `package`,
+/// as UCC does (see `exec`): warns about those it ignores, and those that
+/// run nothing in UCC, and gives `load` the package each `OBJ LOAD` loads;
+/// fails on any other.
 fn check_execs(
     path: &Path,
     text: &str,
+    package: &str,
     warn: &mut dyn FnMut(String),
     load: &mut dyn FnMut(String),
 ) -> Result<(), String> {
-    for (number, line) in text.lines().enumerate() {
-        let line = line.trim_start();
-        let Some(exec) = line.get(..5).filter(|s| s.eq_ignore_ascii_case("#exec")) else {
-            continue;
-        };
-        let command = line[exec.len()..].trim().to_ascii_uppercase();
-        let line = line.trim_end();
-        if command.starts_with("OBJ LOAD FILE=") {
-            if let Some(package) = obj_load_package(line) {
-                load(package);
+    use crate::exec::Command;
+    for line in crate::exec::exec_lines(text) {
+        let at = format!("{}:{}", path.display(), line.line);
+        let text = &line.text;
+        match crate::exec::command(&line.command, package) {
+            // Merged into this package when the class is built; the file's
+            // package, if it isn't found by its path, is found by its name.
+            Command::Load {
+                file,
+                package: Some(into),
+            } if crate::exec::is_this_package(&into, package) => {
+                if let Some(package) = loaded_package(&file, None) {
+                    load(package);
+                }
             }
-            warn(format!(
-                "{}:{}: warning: ignoring `{line}`: packages are found without it",
-                path.display(),
-                number + 1
-            ));
-        } else {
-            return Err(format!(
-                "{}:{}: error: `{line}` isn't supported (only `#exec OBJ LOAD FILE=` is, and it's ignored)",
-                path.display(),
-                number + 1
-            ));
+            Command::Load { file, package } => {
+                if let Some(package) = loaded_package(&file, package.as_deref()) {
+                    load(package);
+                }
+                warn(format!(
+                    "{at}: warning: ignoring `{text}`: packages are found without it"
+                ));
+            }
+            Command::Nothing(why) => {
+                warn(format!("{at}: warning: ignoring `{text}`: {why}"));
+            }
+            // Made when the class is built.
+            Command::New { class, .. }
+                if class.eq_ignore_ascii_case("Sound")
+                    || class.eq_ignore_ascii_case("TrueTypeFontFactory") => {}
+            Command::TextureImport { .. } => {}
+            Command::New { class, .. } => {
+                return Err(format!(
+                    "{at}: error: `{text}` isn't supported yet (`NEW {class}`)"
+                ));
+            }
+            Command::Other(words) => {
+                return Err(format!(
+                    "{at}: error: `{text}` isn't supported yet (`{words}`)"
+                ));
+            }
         }
     }
     Ok(())
@@ -823,46 +993,151 @@ mod tests {
     }
 
     #[test]
-    fn obj_load_lines_name_their_package() {
-        for (line, package) in [
-            ("#exec OBJ LOAD FILE=UT2003Fonts.utx", Some("UT2003Fonts")),
-            (
-                "#exec obj load file=\"UT2003Fonts.utx\"",
-                Some("UT2003Fonts"),
-            ),
-            (
-                r"#exec OBJ LOAD FIlE=..\KFMod254\Textures\2K4Menus.utx",
-                Some("2K4Menus"),
-            ),
-            ("#exec OBJ LOAD FILE=../Sounds/A.uax PACKAGE=B", Some("B")),
-            ("#exec OBJ LOAD FILE=\"\"", None),
-            ("#exec OBJ LOAD FILE=", None),
-            ("#exec OBJ LOAD FILE=.utx", None),
+    fn obj_loads_name_their_package() {
+        for (file, package, loaded) in [
+            ("UT2003Fonts.utx", None, Some("UT2003Fonts")),
+            (r"..\KFMod254\Textures\2K4Menus.utx", None, Some("2K4Menus")),
+            ("../Sounds/A.uax", Some("B"), Some("B")),
+            ("A.uax", Some(""), Some("A")),
+            ("", None, None),
+            (".utx", None, None),
         ] {
-            assert_eq!(obj_load_package(line).as_deref(), package, "{line}");
+            assert_eq!(loaded_package(file, package).as_deref(), loaded, "{file}");
         }
     }
 
     #[test]
     fn execs_give_the_packages_they_load() {
-        let text = "class A extends Object;\n#exec OBJ LOAD FILE=Fonts.utx\n  #EXEC obj load file=\"Anims.ukx\"\n";
+        let text = "class A extends Object;\n#exec OBJ LOAD FILE=Fonts.utx\n  #EXEC obj load file=\"Anims.ukx\"\n\
+            #exec STATICMESH SETPROJECTION MESH=A AREAID=1\n";
         let (mut warnings, mut loads) = (Vec::new(), Vec::new());
         check_execs(
             Path::new("A.uc"),
             text,
+            "P",
             &mut |w| warnings.push(w),
             &mut |p| loads.push(p),
         )
         .unwrap();
         assert_eq!(loads, ["Fonts", "Anims"]);
-        assert_eq!(warnings.len(), 2);
-        let error = check_execs(
+        assert_eq!(warnings.len(), 3);
+        assert_eq!(
+            warnings[2],
+            "A.uc:4: warning: ignoring `#exec STATICMESH SETPROJECTION MESH=A AREAID=1`: \
+             UCC runs nothing for it"
+        );
+        for (line, error) in [
+            (
+                "#exec MESH IMPORT MESH=M ANIVFILE=a.3d\n",
+                "A.uc:1: error: `#exec MESH IMPORT MESH=M ANIVFILE=a.3d` isn't supported yet (`MESH IMPORT`)",
+            ),
+            (
+                "#exec NEW StaticMesh FILE=A.ase\n",
+                "A.uc:1: error: `#exec NEW StaticMesh FILE=A.ase` isn't supported yet (`NEW StaticMesh`)",
+            ),
+        ] {
+            let got = check_execs(Path::new("A.uc"), line, "P", &mut |_| {}, &mut |_| {
+                panic!("loads nothing")
+            });
+            assert_eq!(got.unwrap_err(), error);
+        }
+    }
+
+    #[test]
+    fn sounds_are_imported_and_their_files_listed() {
+        let text = "class A extends Object;\n#exec AUDIO IMPORT FILE=Sounds\\A.wav\n\
+            #exec OBJ LOAD FILE=B.uax\n#exec NEW SOUND NAME=Empty\n";
+        let mut warnings = Vec::new();
+        check_execs(
             Path::new("A.uc"),
-            "#exec TEXTURE IMPORT FILE=A.pcx\n",
+            text,
+            "P",
+            &mut |w| warnings.push(w),
             &mut |_| {},
-            &mut |_| panic!("loads nothing"),
         )
-        .unwrap_err();
-        assert!(error.contains("isn't supported"), "{error}");
+        .unwrap();
+        // Only the `OBJ LOAD` is ignored.
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        let source = Source {
+            text: text.to_string(),
+            program: usagi_core::parse_program(text).unwrap().program,
+        };
+        assert_eq!(imported_files(&[source], "P"), [r"Sounds\A.wav"]);
+        assert_eq!(
+            package_folder(&Path::new("Game").join("P").join("Classes")),
+            Path::new("Game").join("P")
+        );
+    }
+
+    #[test]
+    fn texture_imports_are_listed_and_their_palettes_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let textures = dir.path().join("Textures");
+        std::fs::create_dir_all(&textures).unwrap();
+        // A 1×1 PCX of 8 bits, which is P8, and a TGA, which isn't.
+        let mut pcx = vec![0; 128];
+        pcx[0] = 10;
+        pcx[3] = 8;
+        pcx[65] = 1;
+        pcx[66] = 1;
+        pcx.push(0);
+        pcx.extend([0; 768]);
+        std::fs::write(textures.join("A.pcx"), pcx).unwrap();
+        let mut tga = vec![0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 32, 0];
+        tga.extend([0; 4]);
+        std::fs::write(textures.join("B.tga"), tga).unwrap();
+        let text = "class A extends Object;\n#exec TEXTURE IMPORT FILE=Textures\\A.pcx\n\
+            #exec TEXTURE IMPORT FILE=Textures\\B.tga\n\
+            #exec TEXTURE IMPORT FILE=Textures\\A.pcx NAME=Again\n\
+            #exec TEXTURE IMPORT FILE=Textures\\Gone.pcx\n\
+            #exec TEXTURE IMPORT FILE=Textures\\A.pcx PACKAGE=Other\n";
+        check_execs(
+            Path::new("A.uc"),
+            text,
+            "P",
+            &mut |w| panic!("{w}"),
+            &mut |_| {},
+        )
+        .unwrap();
+        let source = Source {
+            text: text.to_string(),
+            program: usagi_core::parse_program(text).unwrap().program,
+        };
+        assert_eq!(
+            imported_files(std::slice::from_ref(&source), "P"),
+            [
+                r"Textures\A.pcx",
+                r"Textures\B.tga",
+                r"Textures\A.pcx",
+                r"Textures\Gone.pcx",
+                r"Textures\A.pcx"
+            ]
+        );
+        // Two for each P8 texture made in this package.
+        assert_eq!(palettes_made(&[source], "P", dir.path()), 4);
+    }
+
+    #[test]
+    fn files_loaded_into_this_package_are_merged() {
+        let text = "class A extends Object;\n#exec OBJ LOAD FILE=..\\Textures\\T.utx PACKAGE=p\n\
+            #exec OBJ LOAD FILE=U.utx PACKAGE=Other\n";
+        let (mut warnings, mut loads) = (Vec::new(), Vec::new());
+        check_execs(
+            Path::new("A.uc"),
+            text,
+            "P",
+            &mut |w| warnings.push(w),
+            &mut |p| loads.push(p),
+        )
+        .unwrap();
+        // The file's package is found by its name if not by its path; only
+        // the load into another package is ignored.
+        assert_eq!(loads, ["T", "Other"]);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        let source = Source {
+            text: text.to_string(),
+            program: usagi_core::parse_program(text).unwrap().program,
+        };
+        assert_eq!(imported_files(&[source], "P"), [r"..\Textures\T.utx"]);
     }
 }

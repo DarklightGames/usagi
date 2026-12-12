@@ -30,6 +30,10 @@ use crate::defaults::DefaultSlot;
 use crate::env::{Env, Field};
 use crate::{Result, bail};
 
+mod execs;
+mod fonts;
+mod textures;
+
 /// `RF_Public | RF_LoadForClient | RF_LoadForServer | RF_LoadForEdit`
 /// (`Core/Inc/UnObjBas.h`): the flags of most things a class declares.
 const CPF_NET: u32 = 0x0000_0020;
@@ -400,6 +404,16 @@ pub struct Builder<'a> {
     /// Packages `#exec OBJ LOAD` loaded: a bare name in code finds objects
     /// in them too, as in `visible` (see `with_obj_loaded`).
     obj_loaded: Vec<String>,
+    /// The package's folder, which the files `#exec` lines import are found
+    /// in (see `with_folder`).
+    folder: Option<std::path::PathBuf>,
+    /// The number the next palette `TEXTURE IMPORT` makes is named with
+    /// (see `with_palettes`).
+    palettes: u32,
+    /// The palettes `TEXTURE IMPORT` made: their outer, colours and object.
+    made_palettes: Vec<(ObjectRef, Vec<usagi_pkg::Color>, ObjectRef)>,
+    /// The fonts `NEW TrueTypeFontFactory` draws with.
+    fonts: Option<Arc<usagi_io::FontLibrary>>,
     classes: std::collections::HashSet<String>,
     /// The classes' second passes, in the order they were declared.
     work: Vec<ClassWork<'a>>,
@@ -482,6 +496,10 @@ impl<'a> Builder<'a> {
             replicated: Default::default(),
             visible,
             obj_loaded: Vec::new(),
+            folder: None,
+            palettes: 0,
+            made_palettes: Vec::new(),
+            fonts: None,
             classes: std::collections::HashSet::new(),
             work: Vec::new(),
             sources: HashMap::new(),
@@ -506,6 +524,31 @@ impl<'a> Builder<'a> {
     /// they were loaded after the packages the package can see.
     pub fn with_obj_loaded(mut self, packages: Vec<String>) -> Self {
         self.obj_loaded = packages;
+        self
+    }
+
+    /// The number the first palette `#exec TEXTURE IMPORT` makes is named
+    /// with (`Palette<N>`): UCC names a new palette by a count of the
+    /// palettes made since it started, those of the packages compiled
+    /// before this one included (`MakeUniqueObjectName`'s `ClassUnique`).
+    pub fn with_palettes(mut self, first: u32) -> Self {
+        self.palettes = first;
+        self
+    }
+
+    /// The fonts `#exec NEW TrueTypeFontFactory` finds its `FontName` in
+    /// (without them, it's an error).
+    pub fn with_fonts(mut self, fonts: Arc<usagi_io::FontLibrary>) -> Self {
+        self.fonts = Some(fonts);
+        self
+    }
+
+    /// The package's folder (`<game>/<Package>`, which `Classes` is in): a
+    /// file an `#exec` line imports is found from it, as UCC compiles a
+    /// class in `..\<Package>` (`UnScrCom.cpp:6638`). Without it, a line
+    /// that imports a file is an error.
+    pub fn with_folder(mut self, folder: std::path::PathBuf) -> Self {
+        self.folder = Some(folder);
         self
     }
 
@@ -2074,6 +2117,9 @@ impl<'a> Builder<'a> {
                 self.declarations(parent_source, parent_object, &parent_record)?;
             }
         }
+        // Its `#exec` lines run as UCC's first pass meets them, before what
+        // it declares can name what they make.
+        self.run_execs(source)?;
         let class_path = self.editor_path(object);
         let class_name = class_path.rsplit('.').next().unwrap_or("").to_string();
         // The class's fields, first first: a new field goes to the front,
