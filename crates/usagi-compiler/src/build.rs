@@ -31,6 +31,7 @@ use crate::env::{Env, Field};
 use crate::{Result, bail};
 
 mod execs;
+mod fonts;
 mod textures;
 
 /// `RF_Public | RF_LoadForClient | RF_LoadForServer | RF_LoadForEdit`
@@ -411,6 +412,8 @@ pub struct Builder<'a> {
     palettes: u32,
     /// The palettes `TEXTURE IMPORT` made: their outer, colours and object.
     made_palettes: Vec<(ObjectRef, Vec<usagi_pkg::Color>, ObjectRef)>,
+    /// The fonts `NEW TrueTypeFontFactory` draws with.
+    fonts: Option<Arc<usagi_io::FontLibrary>>,
     classes: std::collections::HashSet<String>,
     /// The classes' second passes, in the order they were declared.
     work: Vec<ClassWork<'a>>,
@@ -496,6 +499,7 @@ impl<'a> Builder<'a> {
             folder: None,
             palettes: 0,
             made_palettes: Vec::new(),
+            fonts: None,
             classes: std::collections::HashSet::new(),
             work: Vec::new(),
             sources: HashMap::new(),
@@ -529,6 +533,13 @@ impl<'a> Builder<'a> {
     /// before this one included (`MakeUniqueObjectName`'s `ClassUnique`).
     pub fn with_palettes(mut self, first: u32) -> Self {
         self.palettes = first;
+        self
+    }
+
+    /// The fonts `#exec NEW TrueTypeFontFactory` finds its `FontName` in
+    /// (without them, it's an error).
+    pub fn with_fonts(mut self, fonts: Arc<usagi_io::FontLibrary>) -> Self {
+        self.fonts = Some(fonts);
         self
     }
 

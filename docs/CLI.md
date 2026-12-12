@@ -446,6 +446,28 @@ so `locked = ["*"]` protects everything in `<root>/System` without stopping
 the mod from building. A mod's own package left in `<root>/System` is always
 removed (step 3), even if it matches `locked`. Nothing is locked by default.
 
+#### Fonts
+
+With `--compiler usagi`, `#exec NEW TrueTypeFontFactory` draws its font
+from a TrueType or OpenType file (`.ttf`, `.otf`, `.ttc`, `.otc`). It
+looks in `build.fonts` first, files or folders (searched through) relative
+to the game directory, then in the system's font folders (on Windows
+`%WINDIR%\Fonts` and the user's; on macOS `/Library/Fonts`,
+`/System/Library/Fonts` and `~/Library/Fonts`; elsewhere
+`/usr/share/fonts`, `/usr/local/share/fonts`, `$XDG_DATA_HOME/fonts` and
+`~/.fonts`). Naming the files a mod draws with keeps its build the same on
+every machine, whatever fonts each has installed:
+
+```toml
+[build]
+fonts = ["Fonts"]   # <root>/Fonts, e.g. Bahnschrift.ttf
+```
+
+A font that isn't found in any of them fails the build, naming the font
+and the folders looked in. The fonts are drawn by usagi, the same on every
+system, so their pages aren't bit for bit what UCC draws with Windows'
+GDI (see `docs/COMPILER.md`).
+
 | Flag | Meaning |
 |---|---|
 | `--mod NAME` | The mod to build. Overrides `build.mod`. |
@@ -1898,6 +1920,7 @@ root = "."                # the game directory. Default: this file's directory
 wine = "wine"             # runs UCC.exe, except on Windows. Default: wine
 ini = "MyGame.ini"        # without a mod: the INI in System whose EditPackages are built
 locked = ["Core", "Engine"]  # globs of packages never to delete or rebuild; ["*"] for all
+fonts = ["Fonts"]         # TrueType files or folders for #exec NEW TrueTypeFontFactory (--compiler usagi)
 progress = "auto"         # live progress bars: auto (on a terminal), always or never
 # Without a mod, the version class is set here (with a mod, in the mod's file):
 # version = "1.2.3"
@@ -1954,7 +1977,7 @@ mod = "MyMod"
 
 `include`, `exclude`, `strict`, `jobs`, `lint.select`, the `format` settings, `build.wine` and
 `build.progress` in the mod's file replace the game directory's; `lint.extend-select`, `lint.ignore`,
-`lint.per-path` and `build.locked` are added to them. Globs in both files are
+`lint.per-path`, `build.locked` and `build.fonts` are added to them. Globs in both files are
 relative to the game directory. When building a mod, `version` and
 `version-class` can only be set in its file, and `mod`, `root` and `ini` only
 in the game directory's; either mistake is an error. Run `usagi` from the game

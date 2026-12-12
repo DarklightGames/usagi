@@ -20,3 +20,5 @@ rayon = "1"
 [dev-dependencies]
 flate2 = "1"
 tempfile = "3"
+write-fonts = "0.56.0"
+kurbo = "0.13"

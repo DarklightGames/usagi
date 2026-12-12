@@ -133,19 +133,8 @@ impl<'a> Builder<'a> {
             palette_ref,
         )
         .map_err(|e| CompileError(e.to_string()))?;
-        let mut names = HashMap::new();
-        for name in tags
-            .iter()
-            .flat_map(|tag| [Some(tag.name.clone()), tag.struct_name.clone()])
-            .flatten()
-            .chain(["None".to_string()])
-        {
-            let index = NameRef(self.editor.name(&name) as i32);
-            names.insert(name.to_lowercase(), index);
-        }
-        let tags = Arc::new(DefaultTags { tags, names });
         let none = NameRef(self.editor.name("None") as i32);
-        let texture = editor_texture_data(&made).texture;
+        let write_texture = self.tagged_writer(tags, editor_texture_data(&made).texture);
         let (version, licensee) = (
             self.editor.summary.version(),
             self.editor.summary.licensee_version(),
@@ -182,22 +171,12 @@ impl<'a> Builder<'a> {
         if bmp {
             add_palette(self);
         }
-        let hooks = Arc::clone(&self.hooks);
         let object = self.editor.add(
             texture_class,
             outer,
             name,
             ObjectFlags(RF_PUBLIC | RF_STANDALONE | OBJECT_FLAGS),
-            move |offset| {
-                let hooks = hooks.lock().expect("the hooks").clone();
-                let mut data = crate::defaults::serialize(&tags, hooks.as_ref())?;
-                let mut saver = Saver::new(version, licensee)
-                    .at(offset + data.len())
-                    .hooked(hooks);
-                texture.clone().serialize(&mut saver)?;
-                data.extend(saver.into_bytes());
-                Ok(data)
-            },
+            write_texture,
         );
         debug_assert_eq!(object, ObjectRef::Export(texture_at));
         self.note_made(object);
@@ -205,6 +184,42 @@ impl<'a> Builder<'a> {
             add_palette(self);
         }
         Ok(())
+    }
+
+    /// What an export of these tags, then this native data, is saved as:
+    /// the tags' names are added now (as adding a name moves the data), and
+    /// both are written through the hooks.
+    pub(super) fn tagged_writer<T: Serialize + Clone + Send + Sync + 'static>(
+        &mut self,
+        tags: Vec<usagi_pkg::Property>,
+        native: T,
+    ) -> impl Fn(usize) -> usagi_pkg::Result<Vec<u8>> + Send + Sync + 'static {
+        let mut names = HashMap::new();
+        for name in tags
+            .iter()
+            .flat_map(|tag| [Some(tag.name.clone()), tag.struct_name.clone()])
+            .flatten()
+            .chain(["None".to_string()])
+        {
+            let index = NameRef(self.editor.name(&name) as i32);
+            names.insert(name.to_lowercase(), index);
+        }
+        let tags = Arc::new(DefaultTags { tags, names });
+        let (version, licensee) = (
+            self.editor.summary.version(),
+            self.editor.summary.licensee_version(),
+        );
+        let hooks = Arc::clone(&self.hooks);
+        move |offset| {
+            let hooks = hooks.lock().expect("the hooks").clone();
+            let mut data = crate::defaults::serialize(&tags, hooks.as_ref())?;
+            let mut saver = Saver::new(version, licensee)
+                .at(offset + data.len())
+                .hooked(hooks);
+            native.clone().serialize(&mut saver)?;
+            data.extend(saver.into_bytes());
+            Ok(data)
+        }
     }
 
     /// The name of the next palette made in `outer`, as
@@ -247,6 +262,10 @@ fn animation_frame(name: &str) -> Option<u32> {
 #[cfg(test)]
 #[path = "../../../usagi-pkg/tests/common/mod.rs"]
 mod test_packages;
+
+#[cfg(test)]
+#[path = "../../../usagi-io/tests/support/font.rs"]
+mod test_fonts;
 
 #[cfg(test)]
 mod tests {
@@ -383,6 +402,8 @@ mod tests {
         b.set_class(texture, 0, next, defaults);
         let palette = b.export(0, 0, "Palette");
         b.set_class(palette, 0, 0, Vec::new());
+        let font = b.export(0, 0, "Font");
+        b.set_class(font, 0, 0, Vec::new());
         b.write(dir.path(), "Engine.u");
         let packages = Packages::new(vec![SearchPath::from_pattern(dir.path(), "*.u")]);
         let mut core = PackageEditor::create("Core", 0x9E2A_83C1, 128, 29).unwrap();
@@ -466,6 +487,16 @@ mod tests {
         lines: &str,
         folder: Option<&Path>,
     ) -> Result<Package, String> {
+        run_with(packages, first, lines, folder, None)
+    }
+
+    fn run_with(
+        packages: &Arc<Packages>,
+        first: u32,
+        lines: &str,
+        folder: Option<&Path>,
+        fonts: Option<Arc<usagi_io::FontLibrary>>,
+    ) -> Result<Package, String> {
         let mut builder = super::super::Builder::new(
             Arc::clone(packages),
             "Mod",
@@ -473,6 +504,9 @@ mod tests {
         )
         .unwrap()
         .with_palettes(first);
+        if let Some(fonts) = fonts {
+            builder = builder.with_fonts(fonts);
+        }
         if let Some(folder) = folder {
             builder = builder.with_folder(folder.to_path_buf());
         }
@@ -757,6 +791,80 @@ mod tests {
         assert_eq!(animation_frame("x_a42"), Some(42));
         for name in ["A07", "Fire_B07", "Fire-A07", "Fire_A7x", "Fire_Ax7"] {
             assert_eq!(animation_frame(name), None, "{name}");
+        }
+    }
+
+    /// Fonts of the test font, `Test`, in a folder.
+    fn fonts() -> (tempfile::TempDir, Arc<usagi_io::FontLibrary>) {
+        let dir = tempfile::tempdir().unwrap();
+        super::test_fonts::write(dir.path(), "Test.ttf", &Default::default());
+        let library = usagi_io::FontLibrary::new(&[dir.path().to_path_buf()], &[]);
+        (dir, Arc::new(library))
+    }
+
+    #[test]
+    fn a_true_type_font_is_made_with_its_pages_inside_it() {
+        let (_game, packages) = game();
+        let (_fonts, library) = fonts();
+        let package = run_with(
+            &packages,
+            0,
+            "#exec new TrueTypeFontFactory Name=F FontName=\"Test\" Height=12 Chars=\"Aa\" USize=16 VSize=16 AntiAlias=1",
+            None,
+            Some(library),
+        )
+        .unwrap();
+        let names = exports(&package);
+        assert_eq!(names[0], "Engine.Font F");
+        assert!(names.len() > 1);
+        for (i, name) in names.iter().enumerate().skip(1) {
+            assert!(name.starts_with("Engine.Texture F.F_Page"), "{name}");
+            assert_eq!(package.exports()[i].flags.0, 0x0007_0000, "{name}");
+        }
+        assert_eq!(package.exports()[0].flags.0, 0x000F_0004);
+        let (font, end) = package.read_native::<usagi_pkg::Font>(0, 1).unwrap();
+        assert_eq!(end, package.export_data(0).len());
+        assert_eq!(font.textures.len(), names.len() - 1);
+        assert_eq!(font.textures[0], ObjectRef::Export(1));
+        assert!(font.characters[usize::from(b'A')].u_size > 0);
+        let (tags, native) = texture(&packages, &package, "F.F_PageA");
+        // `LODSET_None`, though the class's default is `LODSET_World`.
+        assert_eq!(tag(&tags, "LODSet"), Some(&Value::Byte(0)));
+        assert_eq!(tag(&tags, "bAlphaTexture"), Some(&Value::Bool(true)));
+        // Taller than `VSize`: a cell of 12 points is 16 pixels, and more.
+        assert_eq!(native.mips[0].data.items.len(), 16 * 32 * 4);
+    }
+
+    #[test]
+    fn fonts_that_cant_be_made() {
+        let (_game, packages) = game();
+        let (_fonts, library) = fonts();
+        for (line, fonts, error) in [
+            (
+                "Name=F",
+                None,
+                "there are no fonts to find \"MS Sans Serif\" in",
+            ),
+            (
+                "Name=F FontName=Nope",
+                Some(&library),
+                "there's no font \"Nope\"",
+            ),
+            ("FontName=Test", Some(&library), "the font has no name"),
+            (
+                "Name=F FontName=Test Underline=1",
+                Some(&library),
+                "Test.ttf:",
+            ),
+            (
+                "Name=F FontName=Test Chars=A\n#exec new TrueTypeFontFactory Name=F FontName=Test Chars=A",
+                Some(&library),
+                "there's an object `F` in `Mod` already",
+            ),
+        ] {
+            let lines = format!("#exec new TrueTypeFontFactory {line}");
+            let got = run_with(&packages, 0, &lines, None, fonts.cloned()).unwrap_err();
+            assert!(got.contains(error), "{line}: {got}");
         }
     }
 }

@@ -48,6 +48,11 @@ pub struct Make<'a> {
     /// How many palettes `#exec TEXTURE IMPORT` has made in the packages
     /// compiled so far, which names the next (see `Builder::with_palettes`).
     palettes: std::sync::Mutex<u32>,
+    /// The font files and folders the project names, looked in before the
+    /// system's (`with_fonts`).
+    fonts: Vec<PathBuf>,
+    /// Those fonts and the system's, read when a package first needs them.
+    font_library: std::sync::OnceLock<Arc<usagi_io::FontLibrary>>,
     /// Packages' sources being parsed ahead of their turn
     /// (`parse_ahead`), by their `Classes` folder: none while they're still
     /// being parsed.
@@ -121,6 +126,8 @@ impl<'a> Make<'a> {
             loaded: std::sync::Mutex::default(),
             obj_loaded: std::sync::Mutex::default(),
             palettes: std::sync::Mutex::default(),
+            fonts: Vec::new(),
+            font_library: std::sync::OnceLock::new(),
             ahead: Arc::default(),
             cache: None,
             interfaces: std::sync::Mutex::default(),
@@ -146,6 +153,23 @@ impl<'a> Make<'a> {
             self.crcs.lock().expect("lock").insert(key, (package, crc));
         }
         crc
+    }
+
+    /// Finds the fonts `#exec NEW TrueTypeFontFactory` asks for in `fonts`
+    /// (files, or folders of them) before the system's.
+    pub fn with_fonts(mut self, fonts: Vec<PathBuf>) -> Self {
+        self.fonts = fonts;
+        self
+    }
+
+    /// The fonts, read the first time they're needed.
+    fn font_library(&self) -> Arc<usagi_io::FontLibrary> {
+        Arc::clone(self.font_library.get_or_init(|| {
+            Arc::new(usagi_io::FontLibrary::new(
+                &self.fonts,
+                &usagi_io::FontLibrary::system_folders(),
+            ))
+        }))
     }
 
     /// Keeps the packages it compiles in `dir`, and uses one again instead
@@ -356,6 +380,10 @@ impl<'a> Make<'a> {
         if self.lenient {
             builder = builder.lenient();
         }
+        // The system's fonts are read only for a package that draws one.
+        if !true_type_fonts(&sources, name).is_empty() {
+            builder = builder.with_fonts(self.font_library());
+        }
         let built = builder.build(&sources);
         let requests = packages.requests();
         packages.stop_recording();
@@ -539,6 +567,20 @@ impl<'a> Make<'a> {
             hasher.str(&file.strip_prefix(classes).unwrap_or(file).to_string_lossy());
             hasher.str(&source.text);
         }
+        // The font files its fonts are drawn from.
+        for font in true_type_fonts(sources, name) {
+            hasher.str(&font.font_name);
+            match self
+                .font_library()
+                .find(&font.font_name, font.style, font.italic)
+            {
+                Ok(found) => {
+                    hasher.str(&found.path.display().to_string());
+                    hasher.bytes(&found.bytes);
+                }
+                Err(_) => hasher.str("no font"),
+            }
+        }
         // What the `#exec` lines import.
         let folder = package_folder(classes);
         for file in imported_files(sources, name) {
@@ -697,7 +739,11 @@ fn imported_files(sources: &[Source], package: &str) -> Vec<String> {
     for source in sources {
         for line in crate::exec::exec_lines(&source.text) {
             let file = match crate::exec::command(&line.command, package) {
-                Command::New { file, .. } | Command::TextureImport { file, .. } => file,
+                Command::New { file, .. } | Command::TextureImport { file, .. }
+                    if !file.is_empty() =>
+                {
+                    file
+                }
                 Command::Load {
                     file,
                     package: Some(into),
@@ -710,6 +756,25 @@ fn imported_files(sources: &[Source], package: &str) -> Vec<String> {
         }
     }
     files
+}
+
+/// The factory properties of the `#exec NEW TrueTypeFontFactory` lines of
+/// package `package`'s sources, in order.
+fn true_type_fonts(sources: &[Source], package: &str) -> Vec<usagi_io::TrueTypeOptions> {
+    use crate::exec::Command;
+    let mut fonts = Vec::new();
+    for source in sources {
+        for line in crate::exec::exec_lines(&source.text) {
+            if let Command::New {
+                class, parameters, ..
+            } = crate::exec::command(&line.command, package)
+                && class.eq_ignore_ascii_case("TrueTypeFontFactory")
+            {
+                fonts.push(crate::exec::true_type_options(&parameters));
+            }
+        }
+    }
+    fonts
 }
 
 /// How many palettes the `#exec TEXTURE IMPORT` lines of package
@@ -809,7 +874,9 @@ fn check_execs(
                 warn(format!("{at}: warning: ignoring `{text}`: {why}"));
             }
             // Made when the class is built.
-            Command::New { class, .. } if class.eq_ignore_ascii_case("Sound") => {}
+            Command::New { class, .. }
+                if class.eq_ignore_ascii_case("Sound")
+                    || class.eq_ignore_ascii_case("TrueTypeFontFactory") => {}
             Command::TextureImport { .. } => {}
             Command::New { class, .. } => {
                 return Err(format!(

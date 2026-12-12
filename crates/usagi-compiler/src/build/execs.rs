@@ -35,6 +35,7 @@ impl<'a> Builder<'a> {
                     package,
                     file,
                     name,
+                    ..
                 } if class.eq_ignore_ascii_case("Sound") => {
                     self.import_sound(&line.text, flags, &package, &file, &name)
                         .map_err(|e| crate::CompileError(format!("`{}`: {e}", line.text)))?;
@@ -46,6 +47,17 @@ impl<'a> Builder<'a> {
                     options,
                 } => {
                     self.import_texture(&package, &file, &name, &options)
+                        .map_err(|e| crate::CompileError(format!("`{}`: {e}", line.text)))?;
+                }
+                Command::New {
+                    class,
+                    flags,
+                    package,
+                    name,
+                    parameters,
+                    ..
+                } if class.eq_ignore_ascii_case("TrueTypeFontFactory") => {
+                    self.import_font(flags, &package, &name, &parameters)
                         .map_err(|e| crate::CompileError(format!("`{}`: {e}", line.text)))?;
                 }
                 Command::New { class, .. } => {
@@ -381,7 +393,7 @@ mod tests {
             ),
             (
                 "#exec new TrueTypeFontFactory Name=F",
-                "`#exec new TrueTypeFontFactory Name=F` isn't supported yet (`NEW TrueTypeFontFactory`)",
+                "there are no fonts to find \"MS Sans Serif\" in",
             ),
         ] {
             let text = format!("class A extends Object;\n{line}\n");

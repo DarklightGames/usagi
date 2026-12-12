@@ -50,6 +50,9 @@ pub enum Command {
         package: String,
         file: String,
         name: String,
+        /// The rest of the line after the class, which a factory reads its
+        /// properties from (`UObject::ParseParms`).
+        parameters: String,
     },
     /// `TEXTURE IMPORT` (`UnEdSrv.cpp:532`): a texture named `name`, made
     /// from `file`, in `package` (a path: `Pkg.Group`), with `GROUP=`
@@ -257,7 +260,22 @@ fn new(mut s: &str, parent: &str) -> Command {
         package,
         file,
         name,
+        parameters: s.to_string(),
     }
+}
+
+/// The properties of a `TrueTypeFontFactory` that a `NEW` line's
+/// `parameters` set, as `UObject::ParseParms` sets a factory's: each
+/// property's `Name=` found as `Parse` finds it, its text read by the
+/// property's type.
+pub(crate) fn true_type_options(parameters: &str) -> usagi_io::TrueTypeOptions {
+    let mut options = usagi_io::TrueTypeOptions::default();
+    for name in usagi_io::TrueTypeOptions::property_names() {
+        if let Some(text) = parse(parameters, &format!("{name}="), 4096) {
+            options.import_text(name, &text);
+        }
+    }
+    options
 }
 
 /// `TEXTURE IMPORT` (`UnEdSrv.cpp:532`). Its package, file and group are
@@ -496,6 +514,53 @@ pub(crate) fn is_this_package(package: &str, name: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// `super::command`, without the parameters a `NEW` keeps (which
+    /// `new_keeps_its_parameters_for_the_factory` checks).
+    fn command(line: &str, parent: &str) -> Command {
+        match super::command(line, parent) {
+            Command::New {
+                class,
+                flags,
+                package,
+                file,
+                name,
+                ..
+            } => Command::New {
+                class,
+                flags,
+                package,
+                file,
+                name,
+                parameters: String::new(),
+            },
+            other => other,
+        }
+    }
+
+    #[test]
+    fn new_keeps_its_parameters_for_the_factory() {
+        let line = r#"new TrueTypeFontFactory Name=Bahn72 FontName="Bahnschrift SemiLight Condensed" Height=72 AntiAlias=1 XPad=2 Kerning=0 UnicodeRange="2100-214F,25A0-26FF" Style=700 Chars="0123456789:/|-+£""#;
+        let Command::New { parameters, .. } = super::command(line, "P") else {
+            panic!("not NEW");
+        };
+        assert!(parameters.starts_with(" Name=Bahn72"), "{parameters}");
+        let options = true_type_options(&parameters);
+        assert_eq!(options.font_name, "Bahnschrift SemiLight Condensed");
+        assert_eq!(
+            (options.height, options.x_pad, options.style),
+            (72.0, 2, 700)
+        );
+        assert!(options.anti_alias);
+        assert_eq!(options.unicode_range, "2100-214F,25A0-26FF");
+        assert_eq!(options.chars, "0123456789:/|-+£");
+        // What isn't given is the factory's default.
+        assert_eq!((options.u_size, options.y_pad), (256, 1));
+        // `Name=` is the object's, not a property; `FontName=` isn't found
+        // in `XFontName=`.
+        let options = true_type_options(" XFontName=A Height=9");
+        assert_eq!(options.font_name, "MS Sans Serif");
+    }
+
     fn new(class: &str, flags: u32, package: &str, file: &str, name: &str) -> Command {
         Command::New {
             class: class.into(),
@@ -503,6 +568,7 @@ mod tests {
             package: package.into(),
             file: file.into(),
             name: name.into(),
+            parameters: String::new(),
         }
     }
 

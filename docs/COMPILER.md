@@ -214,8 +214,38 @@ part of its path in any case, as Windows finds it.
   factory marks in the texture's object flags), `DXT=` with `MODULATED=`
   or `ADDITIVE=` (nvDXT's border and fade), and importing over a texture
   already there (UCC keeps some of the old one's properties).
+- `NEW TrueTypeFontFactory` (`Editor/Src/TTFontImport.cpp`) makes a
+  `Font`, with `usagi_io::true_type_font`. The factory's properties are
+  set from the rest of the line as `UObject::ParseParms` sets them: each
+  `Name=` found as `Parse` finds it, read by the property's type (an int
+  only from a sign or digit, a bool only from `1`/`True`/`0`/`False`), with
+  the factory's defaults otherwise (`MS Sans Serif`, `Height=16`,
+  `USize`/`VSize` 256, `XPad`/`YPad` 1, `Style=400`, `Compression=5`).
+  The font file is found by `FontName`, as a family or full name, nearest
+  the `Style` weight and `Italic`, first in `build.fonts` and then the
+  system's fonts (see [CLI.md](CLI.md)); a variable font's named instances
+  are families of their own, as GDI lists them. A font that isn't found is
+  an error, and so is one with no fonts given (`Builder::with_fonts`).
+  The characters (`Chars`, or `UnicodeRange` as hex ranges with anything
+  else skipped, so an en dash in `3000–303F` adds nothing, as in UCC; or
+  all 256), the case remap of a letter missing its other case, the
+  `CharRemap` of characters past 255, the row and page layout, the boxes
+  (`XPad`, `YPad`, `ExtendBox*`, `Kerning`) and the pixels (anti-aliased
+  white with the drop shadow in alpha, or masked) are the factory's,
+  including its quirks: a character that starts a new page doesn't count
+  towards that row's height, and a page taller than `VSize` reads white
+  below GDI's bitmap (`CLR_INVALID`). The glyphs are drawn by usagi
+  (skrifa's hinting, zeno's rasterizer), the same on every system, at
+  `Height*96/72` pixels: their shapes aren't bit for bit GDI's. The `Font`
+  has the line's flags (`RF_Public|RF_Standalone`) and the package's; its
+  pages, `<Font>_PageA` on (`_PageAA` from the 27th), are `Texture`s
+  inside it with the package's flags only, as in the fonts UCC saved
+  (`ROFontsTwo.utx`), `RGBA8` (or `DXT` by `Compression`), one mipmap,
+  `LODSET_None` by name. The package's key includes the bytes of each font
+  file drawn from. Errors, as not yet supported: `Underline`, characters
+  from files (`Path` with `Wildcard`), and sizes that aren't powers of two.
 - Any other command is an error naming it (`MESH IMPORT`,
-  `NEW TrueTypeFontFactory`): the package would be missing what it makes.
+  `NEW StaticMesh`): the package would be missing what it makes.
   So is an object made in another package (`PACKAGE=Other`), which UCC
   makes but doesn't save, a file that isn't there, and a name used twice.
 

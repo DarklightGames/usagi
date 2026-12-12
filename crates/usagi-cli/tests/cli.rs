@@ -6397,6 +6397,42 @@ fn build_with_usagis_compiler_reads_execs() {
     assert!(!out.contains("OBJ LOAD"), "{out}");
 }
 
+/// `#exec NEW TrueTypeFontFactory` finds its font in `build.fonts` before
+/// the system's fonts, and a font it can't find fails the build.
+#[cfg(unix)]
+#[test]
+fn build_with_usagis_compiler_needs_the_fonts_it_draws() {
+    let dir = game();
+    let root = dir.path();
+    fs::write(
+        root.join("usagi.toml"),
+        "[build]\nmod = \"Mod\"\nwine = \"sh\"\nfonts = [\"Fonts\"]\n",
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("Fonts")).unwrap();
+    // A package to take the file format from.
+    fs::write(root.join("System/Core.u"), flagged_package(0)).unwrap();
+    fs::write(
+        root.join("Mod/System/Mod.ini"),
+        "[Editor.EditorEngine]\nEditPackages=Core\nEditPackages=A\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("A/Classes/A.uc"),
+        "class A;\n\
+         #exec new TrueTypeFontFactory Name=F FontName=\"No Such Font\" Height=12\n",
+    )
+    .unwrap();
+    let (code, out) = build(root, &["--compiler", "usagi", "--no-cache"]);
+    assert_eq!(code, 1, "{out}");
+    // The configured folder is looked in first.
+    let folders = format!(
+        "there's no font \"No Such Font\" in {}",
+        root.join("Fonts").display()
+    );
+    assert!(out.contains(&folders), "{out}");
+}
+
 #[test]
 fn build_compiler_must_be_ucc_or_usagi() {
     let dir = tempfile::tempdir().unwrap();
