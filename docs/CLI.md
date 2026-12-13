@@ -454,7 +454,7 @@ removed (step 3), even if it matches `locked`. Nothing is locked by default.
 | `--clean` | Rebuild every package and export localization. |
 | `--break-lock` | Build even if another build holds the build lock, rather than waiting for it. |
 | `--dumpint` | Export localization for the packages that changed. |
-| `--compiler <ucc\|usagi>` | What compiles the packages: `ucc` (the default; UCC under Wine) or `usagi`, usagi's own compiler. `usagi` is experimental: no Wine, but not every UnrealScript feature works yet. A package with an `#exec` other than `OBJ LOAD FILE=` (which is ignored, with a warning) fails to compile. The packages it writes aren't byte-for-byte UCC's (the order of their name, import and export tables can differ), though their contents are the same. It reports the same progress messages as UCC (`Parsing`, `Compiling`, `Importing Defaults for`), so the output and progress bars are the same. |
+| `--compiler <ucc\|usagi>` | What compiles the packages: `ucc` (UCC under Wine) or `usagi`, usagi's own compiler (default: `build.compiler`, or `ucc`). `usagi` is experimental: no Wine, but not every UnrealScript feature works yet. A package with an `#exec` other than `OBJ LOAD FILE=` (which is ignored, with a warning) fails to compile. The packages it writes aren't byte-for-byte UCC's (the order of their name, import and export tables can differ), though their contents are the same. It reports the same progress messages as UCC (`Parsing`, `Compiling`, `Importing Defaults for`), so the output and progress bars are the same. |
 | `--ucc-dumpint` | Export localization with UCC's DumpInt commandlet, one UCC for each package, rather than in-process. |
 | `--debug` | Compile debug packages, for UDebugger. |
 | `--ignore-dependencies` | Don't rebuild the packages after one that changed. |
@@ -1898,6 +1898,7 @@ root = "."                # the game directory. Default: this file's directory
 wine = "wine"             # runs UCC.exe, except on Windows. Default: wine
 ini = "MyGame.ini"        # without a mod: the INI in System whose EditPackages are built
 locked = ["Core", "Engine"]  # globs of packages never to delete or rebuild; ["*"] for all
+compiler = "ucc"          # what compiles the packages: ucc or usagi (experimental). Default: ucc
 progress = "auto"         # live progress bars: auto (on a terminal), always or never
 # Without a mod, the version class is set here (with a mod, in the mod's file):
 # version = "1.2.3"
@@ -1916,6 +1917,7 @@ Flags take precedence over the file:
 - `--select`, `--include` and `--exclude` replace the configured lists.
 - `--extend-select` and `--ignore` add to them.
 - `--strict` overrides `strict`.
+- `--compiler` overrides `build.compiler`.
 
 An unknown key, an invalid glob or an unknown lint selector is an error
 (exit code 2), reported with the file and the key.
@@ -1952,8 +1954,8 @@ The game directory's file then needs only:
 mod = "MyMod"
 ```
 
-`include`, `exclude`, `strict`, `jobs`, `lint.select`, the `format` settings, `build.wine` and
-`build.progress` in the mod's file replace the game directory's; `lint.extend-select`, `lint.ignore`,
+`include`, `exclude`, `strict`, `jobs`, `lint.select`, the `format` settings, `build.wine`,
+`build.compiler` and `build.progress` in the mod's file replace the game directory's; `lint.extend-select`, `lint.ignore`,
 `lint.per-path` and `build.locked` are added to them. Globs in both files are
 relative to the game directory. When building a mod, `version` and
 `version-class` can only be set in its file, and `mod`, `root` and `ini` only

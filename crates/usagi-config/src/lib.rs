@@ -96,8 +96,8 @@ pub fn format_options_with(
 /// Settings for `usagi build`. `mod`, `root` and `ini` are read from the
 /// configuration found as usual. `version` and `version-class` are read from
 /// the mod's own configuration file, `<root>/<Mod>/usagi.toml`, when building
-/// a mod, and from the usual one otherwise. `wine`, `progress` and `locked` can be in
-/// either.
+/// a mod, and from the usual one otherwise. `wine`, `compiler`, `progress` and
+/// `locked` can be in either.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct BuildConfig {
@@ -122,8 +122,23 @@ pub struct BuildConfig {
     /// Globs of package names that are never deleted or rebuilt.
     #[serde(default)]
     pub locked: Vec<String>,
+    /// What compiles the packages. Default: UCC.
+    pub compiler: Option<Compiler>,
     /// When to show live progress bars. Default: auto, on a terminal.
     pub progress: Option<ProgressChoice>,
+}
+
+/// What `usagi build` compiles packages with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[cfg_attr(feature = "clap", derive(clap::ValueEnum))]
+#[serde(rename_all = "lowercase")]
+pub enum Compiler {
+    /// `UCC.exe make`, run with Wine where needed.
+    #[default]
+    Ucc,
+    /// usagi's compiler (experimental): no Wine, but not every UnrealScript
+    /// feature is supported yet.
+    Usagi,
 }
 
 /// When `usagi build` shows live progress bars.
@@ -209,7 +224,7 @@ pub fn game_precedences(dir: &Path) -> Precedences {
 
 /// The configuration for a mod: `config` with the settings of the mod's own
 /// file, `<game_root>/<mod_name>/usagi.toml`, if it has one, on top.
-/// `include`, `exclude`, `strict`, `jobs`, `lint.select`, `build.wine` and `build.progress` in the
+/// `include`, `exclude`, `strict`, `jobs`, `lint.select`, `build.wine`, `build.compiler` and `build.progress` in the
 /// mod's file replace `config`'s; `lint.extend-select`, `lint.ignore` and
 /// `lint.per-path` are added to them. Globs in both files are then relative
 /// to the game directory.
@@ -256,6 +271,7 @@ pub fn merge_mod(
             version_class: modded.build.version_class,
             ini: root.build.ini,
             locked: concat(root.build.locked, modded.build.locked),
+            compiler: modded.build.compiler.or(root.build.compiler),
             progress: modded.build.progress.or(root.build.progress),
         },
     };
