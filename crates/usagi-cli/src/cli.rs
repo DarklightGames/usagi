@@ -675,9 +675,10 @@ pub struct BuildArgs {
     pub ucc_dumpint: bool,
 
     /// What compiles the packages: UCC (under Wine), or usagi's own
-    /// compiler, which is experimental.
-    #[arg(long, value_enum, default_value_t = Compiler::Ucc)]
-    pub compiler: Compiler,
+    /// compiler, which is experimental (overrides `build.compiler`).
+    /// Default: ucc.
+    #[arg(long, value_enum)]
+    pub compiler: Option<Compiler>,
 
     /// Compile debug packages, for UDebugger.
     #[arg(long)]
@@ -895,16 +896,7 @@ pub enum OutputFormat {
     Quiet,
 }
 
-/// What `usagi build` compiles packages with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
-pub enum Compiler {
-    /// `UCC.exe make`, run with Wine where needed.
-    #[default]
-    Ucc,
-    /// usagi's compiler (experimental): no Wine, but not every UnrealScript
-    /// feature is supported yet.
-    Usagi,
-}
+pub use usagi_config::Compiler;
 
 pub use usagi_config::ProgressChoice;
 

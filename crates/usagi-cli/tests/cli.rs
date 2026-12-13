@@ -6433,6 +6433,43 @@ fn build_with_usagis_compiler_needs_the_fonts_it_draws() {
     assert!(out.contains(&folders), "{out}");
 }
 
+/// `build.compiler` chooses the compiler, a mod's file over the game
+/// directory's, and `--compiler` overrides it.
+#[cfg(unix)]
+#[test]
+fn build_compiler_setting() {
+    let dir = game();
+    let root = dir.path();
+    let cache = root.join("Mod").join(".usagi-cache");
+    fs::write(
+        root.join("usagi.toml"),
+        "[build]\nmod = \"Mod\"\nwine = \"sh\"\ncompiler = \"usagi\"\n",
+    )
+    .unwrap();
+    fs::write(root.join("Mod/usagi.toml"), "[build]\ncompiler = \"ucc\"\n").unwrap();
+    let (code, out) = build(root, &[]);
+    assert_eq!(code, 0, "{}", out);
+    assert_eq!(made(root), "A\nB\nC\n");
+    assert!(!cache.exists());
+    // Without the mod's setting, the game directory's applies.
+    // (Whether or not the packages compile: Core here isn't a package.)
+    fs::remove_file(root.join("Mod/usagi.toml")).unwrap();
+    fs::write(
+        root.join("Mod/System/Mod.ini"),
+        "[Editor.EditorEngine]\nEditPackages=Core\nEditPackages=A\nEditPackages=B\nEditPackages=C\n",
+    )
+    .unwrap();
+    fs::write(root.join("C/Classes/C.uc"), "class C extends B; // 1\n").unwrap();
+    build(root, &[]);
+    assert_eq!(made(root), "");
+    assert!(cache.exists());
+    // The flag overrides both.
+    fs::write(root.join("C/Classes/C.uc"), "class C extends B; // 2\n").unwrap();
+    let (code, out) = build(root, &["--compiler", "ucc"]);
+    assert_eq!(code, 0, "{}", out);
+    assert_eq!(made(root), "C\n");
+}
+
 #[test]
 fn build_compiler_must_be_ucc_or_usagi() {
     let dir = tempfile::tempdir().unwrap();

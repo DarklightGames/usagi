@@ -476,7 +476,7 @@ GDI (see `docs/COMPILER.md`).
 | `--clean` | Rebuild every package and export localization. |
 | `--break-lock` | Build even if another build holds the build lock, rather than waiting for it. |
 | `--dumpint` | Export localization for the packages that changed. |
-| `--compiler <ucc\|usagi>` | What compiles the packages: `ucc` (the default; UCC under Wine) or `usagi`, usagi's own compiler. `usagi` is experimental: no Wine, but not every UnrealScript feature works yet. `#exec AUDIO IMPORT` makes its sound, `#exec TEXTURE IMPORT` its texture (from a PCX, BMP or TGA file, with a palette for an 8-bit one), and `#exec OBJ LOAD FILE=... PACKAGE=<the package>` puts the file's objects in the package; a package with an `#exec` that imports anything else (see [COMPILER.md](COMPILER.md#7-exec-commands)) fails to compile; any other `OBJ LOAD FILE=`, and commands UCC itself runs nothing for (or warns about and skips, as a `TEXTURE IMPORT` with no `FILE=`), are ignored with a warning. The packages it writes aren't byte-for-byte UCC's (the order of their name, import and export tables can differ), though their contents are the same. It reports the same progress messages as UCC (`Parsing`, `Compiling`, `Importing Defaults for`), so the output and progress bars are the same. |
+| `--compiler <ucc\|usagi>` | What compiles the packages: `ucc` (UCC under Wine) or `usagi`, usagi's own compiler (default: `build.compiler`, or `ucc`). `usagi` is experimental: no Wine, but not every UnrealScript feature works yet. `#exec AUDIO IMPORT` makes its sound, `#exec TEXTURE IMPORT` its texture (from a PCX, BMP or TGA file, with a palette for an 8-bit one), and `#exec OBJ LOAD FILE=... PACKAGE=<the package>` puts the file's objects in the package; a package with an `#exec` that imports anything else (see [COMPILER.md](COMPILER.md#7-exec-commands)) fails to compile; any other `OBJ LOAD FILE=`, and commands UCC itself runs nothing for (or warns about and skips, as a `TEXTURE IMPORT` with no `FILE=`), are ignored with a warning. The packages it writes aren't byte-for-byte UCC's (the order of their name, import and export tables can differ), though their contents are the same. It reports the same progress messages as UCC (`Parsing`, `Compiling`, `Importing Defaults for`), so the output and progress bars are the same. |
 | `--ucc-dumpint` | Export localization with UCC's DumpInt commandlet, one UCC for each package, rather than in-process. |
 | `--debug` | Compile debug packages, for UDebugger. |
 | `--ignore-dependencies` | Don't rebuild the packages after one that changed. |
@@ -1921,6 +1921,7 @@ wine = "wine"             # runs UCC.exe, except on Windows. Default: wine
 ini = "MyGame.ini"        # without a mod: the INI in System whose EditPackages are built
 locked = ["Core", "Engine"]  # globs of packages never to delete or rebuild; ["*"] for all
 fonts = ["Fonts"]         # TrueType files or folders for #exec NEW TrueTypeFontFactory (--compiler usagi)
+compiler = "ucc"          # what compiles the packages: ucc or usagi (experimental). Default: ucc
 progress = "auto"         # live progress bars: auto (on a terminal), always or never
 # Without a mod, the version class is set here (with a mod, in the mod's file):
 # version = "1.2.3"
@@ -1939,6 +1940,7 @@ Flags take precedence over the file:
 - `--select`, `--include` and `--exclude` replace the configured lists.
 - `--extend-select` and `--ignore` add to them.
 - `--strict` overrides `strict`.
+- `--compiler` overrides `build.compiler`.
 
 An unknown key, an invalid glob or an unknown lint selector is an error
 (exit code 2), reported with the file and the key.
@@ -1975,8 +1977,8 @@ The game directory's file then needs only:
 mod = "MyMod"
 ```
 
-`include`, `exclude`, `strict`, `jobs`, `lint.select`, the `format` settings, `build.wine` and
-`build.progress` in the mod's file replace the game directory's; `lint.extend-select`, `lint.ignore`,
+`include`, `exclude`, `strict`, `jobs`, `lint.select`, the `format` settings, `build.wine`,
+`build.compiler` and `build.progress` in the mod's file replace the game directory's; `lint.extend-select`, `lint.ignore`,
 `lint.per-path`, `build.locked` and `build.fonts` are added to them. Globs in both files are
 relative to the game directory. When building a mod, `version` and
 `version-class` can only be set in its file, and `mod`, `root` and `ini` only
