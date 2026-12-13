@@ -443,9 +443,29 @@ runtime types, closures that capture locals, new property types) can't run
 on the shipped engine. Lambdas without captures could be lowered to
 delegates on generated functions.
 
-The extended syntax should be opt-in (a file extension, or a directive at
-the top of the file) so that plain UnrealScript still compiles exactly as
-UCC compiles it, and the linter and formatter need to understand both.
+The extended syntax is not separated by file. There is one grammar, with the
+new rules added to `UnrealScript.pest`, and the project chooses the compiler:
+`usagi build --compiler=usagi` accepts the extended syntax, and the UCC path
+doesn't. A build with UCC that meets a construct from the extension fails
+with a message naming the construct and the file, not a UCC parse error. The
+editor takes the dialect from the project's configuration, not the file name.
+The linter and formatter need to understand the extended syntax.
+
+Plain UnrealScript must still compile exactly as UCC compiles it. This is a
+property of the grammar, not of the file, so it's checked by a test rather
+than by structure:
+
+- New alternatives are ordered so that they match only where the plain
+  grammar fails. PEG takes the first alternative that matches, so an
+  alternative placed before an existing one can change how existing code
+  parses. For example, a `?.` rule placed before the ternary would take
+  `a ?.5 : b` if ordered wrongly.
+- Permissive recovery (see [`PERMISSIVE_PARSING.md`](PERMISSIVE_PARSING.md))
+  runs on the same grammar, so the new rules must not change what it
+  recovers in a file UCC accepts.
+- A corpus test parses every `.uc` file with the extended grammar and
+  compares each tree with the one from the plain grammar, failing on any
+  difference.
 
 ## Limits
 
