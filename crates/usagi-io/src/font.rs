@@ -702,12 +702,14 @@ struct Canvas {
 }
 
 impl Canvas {
-    /// `GetRValue( GetPixel( dc, x, y ) )`. A shadow's pixel is up and
-    /// left of the one it's for, so it's always in the bitmap; but a page
-    /// can be taller than it (a character taller than `VSize`), and below
-    /// it `GetPixel` gives `CLR_INVALID`, whose red is `0xFF`.
+    /// `GetRValue( GetPixel( dc, x, y ) )`. Outside the bitmap `GetPixel`
+    /// gives `CLR_INVALID`, whose red is `0xFF`: below it, as a page can be
+    /// taller than it (a character taller than `VSize`), and right of it,
+    /// where a negative `DropShadowX` reads a shadow's pixel. (`x` and `y`
+    /// are never negative: the factory reads a shadow only from `i >= dx`
+    /// and `j >= dy`.)
     fn get(&self, x: i64, y: i64) -> u8 {
-        if y as usize >= self.height {
+        if y as usize >= self.height || x as usize >= self.width {
             return 0xFF;
         }
         self.pixels[y as usize * self.width + x as usize]

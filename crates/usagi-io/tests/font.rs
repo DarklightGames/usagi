@@ -453,6 +453,21 @@ fn anti_aliased_pages_have_alpha_and_shadows() {
     let made = true_type_font("F", &found, &options).unwrap();
     let level = &made.pages[0].image.levels[0];
     assert!(level.data.chunks(4).all(|p| p == [0; 4] || p == [255; 4]));
+    // Left and down, the right column's shadow is read from outside the
+    // bitmap, where `GetPixel` gives `CLR_INVALID`: there's a shadow all
+    // down it, below the first row.
+    let options = TrueTypeOptions {
+        drop_shadow_x: -1,
+        drop_shadow_y: 1,
+        ..options
+    };
+    let made = true_type_font("F", &found, &options).unwrap();
+    let level = &made.pages[0].image.levels[0];
+    let pixel = |x: usize, y: usize| &level.data[(y * 32 + x) * 4..(y * 32 + x) * 4 + 4];
+    assert_eq!(pixel(31, 0), [0; 4]);
+    for y in 1..32 {
+        assert_eq!(pixel(31, y), [255, 255, 255, 0x7F], "{y}");
+    }
 }
 
 #[test]

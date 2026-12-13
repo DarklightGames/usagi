@@ -170,6 +170,11 @@ part of its path in any case, as Windows finds it.
   merges its textures and meshes this way. A package of one class that
   merges `KFTurboHUD.utx` has all 1,183 of its objects, each the same as in
   the file (`pkg diff` shows only the class's own objects added). Loading
+  the same file again, as several classes of a mod may, does nothing (UCC
+  resets the loader after each load, so it loads the same objects back in
+  place); a different file with an object already here is an error. The
+  file's own package isn't loaded as a package of its own, so a bare name in
+  code finds its objects only in this package. Loading
   into a group (`PACKAGE=<this package>.Group`) is an error, as not yet
   supported.
 - Any other `OBJ LOAD FILE=` is ignored with a warning, as packages are
@@ -237,7 +242,8 @@ part of its path in any case, as Windows finds it.
   white with the drop shadow in alpha, or masked) are the factory's,
   including its quirks: a character that starts a new page doesn't count
   towards that row's height, and a page taller than `VSize` reads white
-  below GDI's bitmap (`CLR_INVALID`). The glyphs are drawn by usagi
+  below GDI's bitmap (`CLR_INVALID`), as a negative `DropShadowX` reads
+  the shadow of the page's right column from right of it. The glyphs are drawn by usagi
   (skrifa's hinting, zeno's rasterizer), the same on every system, at
   `Height*96/72` pixels: their shapes aren't bit for bit GDI's. The `Font`
   has the line's flags (`RF_Public|RF_Standalone`) and the package's; its
