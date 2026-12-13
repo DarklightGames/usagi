@@ -484,6 +484,11 @@ pub fn file_extension(file: &str) -> &str {
 /// from `folder`, as Windows finds it: each part in any case. `None` if
 /// there's no such file.
 pub fn resolve(folder: &Path, file: &str) -> Option<PathBuf> {
+    walk(folder, file).filter(|p| p.is_file())
+}
+
+/// What `file` names from `folder`, each part in any case, if it's there.
+fn walk(folder: &Path, file: &str) -> Option<PathBuf> {
     let mut at = folder.to_path_buf();
     for part in file.split(['\\', '/']) {
         match part {
@@ -500,7 +505,52 @@ pub fn resolve(folder: &Path, file: &str) -> Option<PathBuf> {
             }
         }
     }
-    at.is_file().then_some(at)
+    Some(at)
+}
+
+/// The files whose characters a `TrueTypeFontFactory` draws: those in
+/// folder `path` (from `folder`, as [`resolve`] finds it) that `wildcard`
+/// matches (`*` and `?`, in any case), in name order. None if either is
+/// empty or the folder isn't there.
+pub fn character_files(folder: &Path, path: &str, wildcard: &str) -> Vec<PathBuf> {
+    if path.is_empty() || wildcard.is_empty() {
+        return Vec::new();
+    }
+    let Some(dir) = walk(folder, path).filter(|p| p.is_dir()) else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let pattern: Vec<char> = wildcard.to_lowercase().chars().collect();
+    let mut files: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|e| e.path().is_file())
+        .filter(|e| {
+            let name: Vec<char> = e
+                .file_name()
+                .to_string_lossy()
+                .to_lowercase()
+                .chars()
+                .collect();
+            wildcard_matches(&pattern, &name)
+        })
+        .map(|e| e.path())
+        .collect();
+    files.sort();
+    files
+}
+
+/// Whether `name` matches `pattern`, with `*` any run of characters and
+/// `?` any one.
+fn wildcard_matches(pattern: &[char], name: &[char]) -> bool {
+    match pattern.split_first() {
+        None => name.is_empty(),
+        Some(('*', rest)) => (0..=name.len()).any(|i| wildcard_matches(rest, &name[i..])),
+        Some((&p, rest)) => name
+            .split_first()
+            .is_some_and(|(&n, tail)| (p == '?' || p == n) && wildcard_matches(rest, tail)),
+    }
 }
 
 /// Whether `package` (`PACKAGE=` of an `OBJ LOAD`: `Pkg`, or `Pkg.Group`)
@@ -513,6 +563,31 @@ pub(crate) fn is_this_package(package: &str, name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn character_files_are_matched_by_wildcard_in_any_case() {
+        let dir = tempfile::tempdir().unwrap();
+        let chars = dir.path().join("Chars");
+        std::fs::create_dir(&chars).unwrap();
+        for name in ["b.TXT", "a.txt", "c.int", "ab"] {
+            std::fs::write(chars.join(name), "x").unwrap();
+        }
+        let package = dir.path().join("Pkg");
+        std::fs::create_dir(&package).unwrap();
+        let names = |path: &str, wildcard: &str| -> Vec<String> {
+            character_files(&package, path, wildcard)
+                .iter()
+                .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+                .collect()
+        };
+        assert_eq!(names("..\\chars", "*.txt"), ["a.txt", "b.TXT"]);
+        assert_eq!(names("../Chars", "a?"), ["ab"]);
+        assert_eq!(names("../Chars", "*"), ["a.txt", "ab", "b.TXT", "c.int"]);
+        assert!(names("../Missing", "*").is_empty());
+        assert!(names("../Chars", "").is_empty());
+        // A file is not a folder.
+        assert!(names("../Chars/a.txt", "*").is_empty());
+    }
 
     /// `super::command`, without the parameters a `NEW` keeps (which
     /// `new_keeps_its_parameters_for_the_factory` checks).

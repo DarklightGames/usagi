@@ -4,12 +4,12 @@
 
 use std::sync::Arc;
 
-use usagi_io::{editor_texture_data, font_page_tags, true_type_font};
+use usagi_io::{editor_texture_data, font_page_tags, load_file_to_string, true_type_font};
 use usagi_pkg::{ObjectFlags, ObjectRef};
 use usagi_runtime::CompiledClasses;
 
 use super::{Builder, OBJECT_FLAGS, RF_PUBLIC};
-use crate::exec::true_type_options;
+use crate::exec::{character_files, true_type_options};
 use crate::{CompileError, Result, bail};
 
 impl<'a> Builder<'a> {
@@ -27,7 +27,26 @@ impl<'a> Builder<'a> {
         if name.is_empty() {
             bail!("the font has no name");
         }
-        let options = true_type_options(parameters);
+        let mut options = true_type_options(parameters);
+        if !options.path.is_empty() && !options.wildcard.is_empty() {
+            let Some(folder) = &self.folder else {
+                bail!("there's no folder to find `{}` in", options.path);
+            };
+            let files = character_files(folder, &options.path, &options.wildcard);
+            if files.is_empty() {
+                bail!(
+                    "there are no files `{}` in `{}`, from {}",
+                    options.wildcard,
+                    options.path,
+                    folder.display()
+                );
+            }
+            for file in files {
+                let bytes = std::fs::read(&file)
+                    .map_err(|e| CompileError(format!("{}: {e}", file.display())))?;
+                options.file_text.extend(load_file_to_string(&bytes));
+            }
+        }
         let Some(fonts) = &self.fonts else {
             bail!("there are no fonts to find \"{}\" in", options.font_name);
         };

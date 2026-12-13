@@ -836,6 +836,48 @@ mod tests {
     }
 
     #[test]
+    fn a_true_type_font_draws_the_characters_of_its_files() {
+        let (_game, packages) = game();
+        let (_fonts, library) = fonts();
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("Mod");
+        std::fs::create_dir_all(dir.path().join("Chars")).unwrap();
+        std::fs::create_dir_all(&folder).unwrap();
+        // UTF-16 with a byte-order mark: А (0x410) and A.
+        std::fs::write(
+            dir.path().join("Chars/ru.txt"),
+            [0xff, 0xfe, 0x10, 0x04, 0x41, 0x00],
+        )
+        .unwrap();
+        let line = "#exec new TrueTypeFontFactory Name=F FontName=Test Height=12 \
+                    Path=..\\Chars Wildcard=*.txt USize=64 VSize=64";
+        let package = run_with(
+            &packages,
+            0,
+            line,
+            Some(&folder),
+            Some(Arc::clone(&library)),
+        )
+        .unwrap();
+        let (font, _) = package.read_native::<usagi_pkg::Font>(0, 1).unwrap();
+        assert_eq!(font.is_remapped, 1);
+        let extra: Vec<_> = font
+            .remap
+            .iter()
+            .filter(|r| r.character >= 256)
+            .map(|r| r.character)
+            .collect();
+        assert_eq!(extra, [0x410]);
+        // Files it doesn't find fail it.
+        let line = line.replace("*.txt", "*.int");
+        let got = run_with(&packages, 0, &line, Some(&folder), Some(library)).unwrap_err();
+        assert!(
+            got.contains("there are no files `*.int` in `..\\Chars`"),
+            "{got}"
+        );
+    }
+
+    #[test]
     fn fonts_that_cant_be_made() {
         let (_game, packages) = game();
         let (_fonts, library) = fonts();

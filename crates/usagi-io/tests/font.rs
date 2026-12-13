@@ -6,7 +6,9 @@ mod support;
 use std::path::{Path, PathBuf};
 
 use support::{Spec, collection, font, write};
-use usagi_io::{FontLibrary, TrueTypeOptions, Unusable, page_name, true_type_font};
+use usagi_io::{
+    FontLibrary, TrueTypeOptions, Unusable, load_file_to_string, page_name, true_type_font,
+};
 use usagi_pkg::{FontCharacter, RemappedCharacter, TextureFormat};
 use write_fonts::types::NameId;
 
@@ -532,14 +534,6 @@ fn what_the_factory_refuses() {
         }),
         Unusable::Unsupported("Underline isn't supported yet".into())
     );
-    assert!(matches!(
-        error(TrueTypeOptions {
-            path: "Text".into(),
-            wildcard: "*.txt".into(),
-            ..Default::default()
-        }),
-        Unusable::Unsupported(m) if m.contains("Path and Wildcard")
-    ));
     for (u, v) in [(100, 256), (256, 0)] {
         assert!(matches!(
             error(TrueTypeOptions {
@@ -679,6 +673,57 @@ fn unicode_ranges_skip_what_isnt_hex_a_dash_or_a_comma() {
         .map(|r| r.character)
         .collect();
     assert_eq!(extra, [0x412]);
+}
+
+#[test]
+fn characters_from_files_follow_on_with_the_ranges() {
+    let (_dir, library) = library();
+    let found = library.find("Test", 400, false).unwrap();
+    let extra = |options: &TrueTypeOptions| -> Vec<u16> {
+        let made = true_type_font("F", &found, options).unwrap();
+        assert!(made.is_remapped);
+        made.remap
+            .iter()
+            .filter(|r| r.character >= 256)
+            .map(|r| r.character)
+            .collect()
+    };
+    // The files' characters below 256 add nothing; the rest join the
+    // range's, in order.
+    let options = TrueTypeOptions {
+        path: "Text".into(),
+        wildcard: "*.txt".into(),
+        file_text: vec![0x41, 0x413, 0x410, 0x413],
+        unicode_range: "0411-0411".into(),
+        ..Default::default()
+    };
+    assert_eq!(extra(&options), [0x410, 0x411, 0x413]);
+    // Without both `Path` and `Wildcard` the text is ignored.
+    let options = TrueTypeOptions {
+        wildcard: String::new(),
+        ..options
+    };
+    assert_eq!(extra(&options), [0x411]);
+    // Files with no characters past 255 still remap the font.
+    let options = TrueTypeOptions {
+        path: "Text".into(),
+        wildcard: "*.txt".into(),
+        file_text: vec![0x41],
+        ..Default::default()
+    };
+    assert_eq!(extra(&options), Vec::<u16>::new());
+}
+
+#[test]
+fn files_are_read_as_app_load_file_to_string_reads_them() {
+    assert_eq!(
+        load_file_to_string(&[0xff, 0xfe, 0x10, 0x04, 0x41, 0x00]),
+        [0x410, 0x41]
+    );
+    assert_eq!(load_file_to_string(&[0xfe, 0xff, 0x04, 0x10]), [0x410]);
+    // An odd size, or no mark, is a byte for each character.
+    assert_eq!(load_file_to_string(&[0xff, 0xfe, 0x41]), [0xff, 0xfe, 0x41]);
+    assert_eq!(load_file_to_string(b"Ab"), [0x41, 0x62]);
 }
 
 #[test]

@@ -228,7 +228,10 @@ part of its path in any case, as Windows finds it.
   an error, and so is one with no fonts given (`Builder::with_fonts`).
   The characters (`Chars`, or `UnicodeRange` as hex ranges with anything
   else skipped, so an en dash in `3000–303F` adds nothing, as in UCC; or
-  all 256), the case remap of a letter missing its other case, the
+  all 256; and with `Path` and `Wildcard`, every character of the files in
+  folder `Path`, found from the package's folder as `#exec` files are, that
+  `Wildcard` matches, read as `appLoadFileToString` reads them: UTF-16
+  after a byte-order mark, otherwise a byte each), the case remap of a letter missing its other case, the
   `CharRemap` of characters past 255, the row and page layout, the boxes
   (`XPad`, `YPad`, `ExtendBox*`, `Kerning`) and the pixels (anti-aliased
   white with the drop shadow in alpha, or masked) are the factory's,
@@ -242,8 +245,10 @@ part of its path in any case, as Windows finds it.
   inside it with the package's flags only, as in the fonts UCC saved
   (`ROFontsTwo.utx`), `RGBA8` (or `DXT` by `Compression`), one mipmap,
   `LODSET_None` by name. The package's key includes the bytes of each font
-  file drawn from. Errors, as not yet supported: `Underline`, characters
-  from files (`Path` with `Wildcard`), and sizes that aren't powers of two.
+  file drawn from, and of each file its characters are read from. A `Path`
+  and `Wildcard` that match no files are an error (UCC draws the font
+  without them). Errors, as not yet supported: `Underline`, and sizes that
+  aren't powers of two.
 - Any other command is an error naming it (`MESH IMPORT`,
   `NEW StaticMesh`): the package would be missing what it makes.
   So is an object made in another package (`PACKAGE=Other`), which UCC

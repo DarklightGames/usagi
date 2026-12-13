@@ -580,6 +580,16 @@ impl<'a> Make<'a> {
                 }
                 Err(_) => hasher.str("no font"),
             }
+            // The files its characters are read from.
+            for file in
+                crate::exec::character_files(&package_folder(classes), &font.path, &font.wildcard)
+            {
+                hasher.str(&file.display().to_string());
+                match std::fs::read(&file) {
+                    Ok(bytes) => hasher.bytes(&bytes),
+                    Err(_) => hasher.str("no file"),
+                }
+            }
         }
         // What the `#exec` lines import.
         let folder = package_folder(classes);

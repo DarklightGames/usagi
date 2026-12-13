@@ -53,8 +53,12 @@ pub struct TrueTypeOptions {
     pub chars: String,
     /// Ranges of characters from 256 to draw, in hexadecimal: `0400-052F,2100-214F`.
     pub unicode_range: String,
+    /// With `Wildcard`, the folder of the files whose characters are drawn.
     pub path: String,
     pub wildcard: String,
+    /// The text of the files `Path` and `Wildcard` name, as
+    /// [`load_file_to_string`] reads each; the caller finds and reads them.
+    pub file_text: Vec<u16>,
     /// The weight, as GDI's (`FW_BOLD` is 700).
     pub style: i32,
     pub italic: bool,
@@ -86,6 +90,7 @@ impl Default for TrueTypeOptions {
             unicode_range: String::new(),
             path: String::new(),
             wildcard: String::new(),
+            file_text: Vec::new(),
             style: FW_NORMAL,
             italic: false,
             underline: false,
@@ -622,6 +627,24 @@ fn unicode_range(range: &str) -> Vec<bool> {
     chars
 }
 
+/// A file's text as `appLoadFileToString` reads it (`Core/Src/UnMisc.cpp`):
+/// UTF-16 after a byte-order mark (in either order) when the size is even,
+/// otherwise each byte as a character.
+pub fn load_file_to_string(bytes: &[u8]) -> Vec<u16> {
+    let even = bytes.len() >= 2 && bytes.len().is_multiple_of(2);
+    match bytes {
+        [0xff, 0xfe, rest @ ..] if even => rest
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect(),
+        [0xfe, 0xff, rest @ ..] if even => rest
+            .chunks_exact(2)
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect(),
+        _ => bytes.iter().map(|&b| u16::from(b)).collect(),
+    }
+}
+
 fn is_alpha(c: u16) -> bool {
     (u16::from(b'a')..=u16::from(b'z')).contains(&c)
         || (u16::from(b'A')..=u16::from(b'Z')).contains(&c)
@@ -778,8 +801,7 @@ fn ceil_log_two(n: u32) -> u32 {
 ///
 /// # Errors
 ///
-/// [`Unusable::Unsupported`] for `Underline`, `Path` with `Wildcard`
-/// (characters from files), a page size that isn't a power of two (which
+/// [`Unusable::Unsupported`] for `Underline`, a page size that isn't a power of two (which
 /// UnrealEd asserts on), and a font skrifa can't read or hint.
 pub fn true_type_font(
     name: &str,
@@ -789,10 +811,6 @@ pub fn true_type_font(
     let unsupported = |m: &str| Err(Unusable::Unsupported(m.to_string()));
     if options.underline {
         return unsupported("Underline isn't supported yet");
-    }
-    let use_files = !options.wildcard.is_empty() && !options.path.is_empty();
-    if use_files {
-        return unsupported("characters from files (Path and Wildcard) aren't supported yet");
     }
     let (u_size, v_size) = (options.u_size, options.v_size);
     let power = |n: i32| n > 0 && (n & (n - 1)) == 0;
@@ -808,19 +826,29 @@ pub fn true_type_font(
         None => Location::default(),
     };
 
-    // The characters: 256, and with `UnicodeRange`, those it asks for
-    // after them, remapped to follow on.
+    // The characters: 256, and with `UnicodeRange` or files (`Path` and
+    // `Wildcard`), those they ask for after them, remapped to follow on.
     let mut remap = CharMap::default();
     let mut inverse = CharMap::default();
+    let use_files = !options.wildcard.is_empty() && !options.path.is_empty();
     let use_range = !options.unicode_range.is_empty();
     let mut is_remapped = false;
-    let count = if use_range {
+    let count = if use_files || use_range {
         is_remapped = true;
         for c in 0..256u16 {
             remap.set(c, c);
             inverse.set(c, c);
         }
-        let wanted = unicode_range(&options.unicode_range);
+        let mut wanted = if use_range {
+            unicode_range(&options.unicode_range)
+        } else {
+            vec![false; 65536]
+        };
+        if use_files {
+            for &c in &options.file_text {
+                wanted[usize::from(c)] = true;
+            }
+        }
         let mut j = 256u16;
         for (i, _) in wanted.iter().enumerate().skip(256).filter(|(_, w)| **w) {
             remap.set(i as u16, j);
