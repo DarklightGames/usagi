@@ -862,16 +862,13 @@ fn check_execs(
         let at = format!("{}:{}", path.display(), line.line);
         let text = &line.text;
         match crate::exec::command(&line.command, package) {
-            // Merged into this package when the class is built; the file's
-            // package, if it isn't found by its path, is found by its name.
+            // Merged into this package when the class is built. The file's
+            // package isn't loaded as one of its own (its objects become
+            // this package's), so a bare name doesn't find them there.
             Command::Load {
-                file,
                 package: Some(into),
-            } if crate::exec::is_this_package(&into, package) => {
-                if let Some(package) = loaded_package(&file, None) {
-                    load(package);
-                }
-            }
+                ..
+            } if crate::exec::is_this_package(&into, package) => {}
             Command::Load { file, package } => {
                 if let Some(package) = loaded_package(&file, package.as_deref()) {
                     load(package);
@@ -1140,9 +1137,9 @@ mod tests {
             &mut |p| loads.push(p),
         )
         .unwrap();
-        // The file's package is found by its name if not by its path; only
-        // the load into another package is ignored.
-        assert_eq!(loads, ["T", "Other"]);
+        // Only the load into another package loads a package of its own,
+        // and only it is ignored.
+        assert_eq!(loads, ["Other"]);
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         let source = Source {
             text: text.to_string(),
