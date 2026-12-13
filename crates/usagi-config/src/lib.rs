@@ -96,8 +96,8 @@ pub fn format_options_with(
 /// Settings for `usagi build`. `mod`, `root` and `ini` are read from the
 /// configuration found as usual. `version` and `version-class` are read from
 /// the mod's own configuration file, `<root>/<Mod>/usagi.toml`, when building
-/// a mod, and from the usual one otherwise. `wine`, `compiler`, `progress` and
-/// `locked` can be in either.
+/// a mod, and from the usual one otherwise. `wine`, `compiler`, `progress`,
+/// `locked` and `fonts` can be in either.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct BuildConfig {
@@ -122,6 +122,11 @@ pub struct BuildConfig {
     /// Globs of package names that are never deleted or rebuilt.
     #[serde(default)]
     pub locked: Vec<String>,
+    /// TrueType font files, or folders of them, relative to the game
+    /// directory, that `#exec NEW TrueTypeFontFactory` looks in before the
+    /// system's fonts.
+    #[serde(default)]
+    pub fonts: Vec<PathBuf>,
     /// What compiles the packages. Default: UCC.
     pub compiler: Option<Compiler>,
     /// When to show live progress bars. Default: auto, on a terminal.
@@ -271,6 +276,7 @@ pub fn merge_mod(
             version_class: modded.build.version_class,
             ini: root.build.ini,
             locked: concat(root.build.locked, modded.build.locked),
+            fonts: [root.build.fonts, modded.build.fonts].concat(),
             compiler: modded.build.compiler.or(root.build.compiler),
             progress: modded.build.progress.or(root.build.progress),
         },

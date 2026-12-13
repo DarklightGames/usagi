@@ -215,6 +215,7 @@ fn built_package_is_the_same_as_uccs() {
             read_lines("USAGI_BUILD_GLOBAL_OBJECTS"),
         )
         .with_config(system_ini, user_ini, loaded)
+        .with_folder(Path::new(&source).join(&name))
         .lenient()
         .build(&sources)
         .unwrap_or_else(|e| panic!("building failed: {e}"));

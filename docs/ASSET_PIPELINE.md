@@ -146,6 +146,62 @@ reading of a 16-bit TGA (an option, or a reader of its own), and `G16`
 from other formats too, such as 16-bit greyscale PNG, which `PngWriter`
 already writes.
 
+`PcxReader` and `BmpReader` read PCX and BMP files exactly as UnrealEd's
+texture factory does (`UTextureFactory::FactoryCreateBinary`,
+`Editor/Src/UnEdFact.cpp:2074`), as they're only ever imported for
+`TEXTURE IMPORT`:
+
+- PCX (manufacturer 10): 8 bits in one plane is `P8`, one run-length
+  stream for the whole image, its palette the file's last 768 bytes, every
+  colour opaque. 8 bits in 3 planes is `RGBA8` with alpha 0, read a line at
+  a time, red, green then blue, each `min(BytesPerLine, width)` bytes long;
+  a run that goes past a plane's end goes on into the next plane of the
+  line.
+- BMP (`BM`, uncompressed, rows from the bottom): 8 bits is `P8`, its
+  palette's alpha kept only when some colour's alpha isn't 0 (else all
+  255), the palette made up to 256 with opaque black; 24 bits is opaque
+  `RGBA8`; 16 bits is `G16`, its rows not padded to 4 bytes.
+- Both refuse a size that isn't a power of two, as the factory does.
+
+`texture_factory(extension, bytes)` is the factory as a whole: `bmp` and
+`pcx` to those readers (when the file is one), `tga` read as the factory
+reads it (types 2 and 10; 16 bits as `G16`, 24 as opaque `RGBA8`, 32 as it
+is; rows always from the bottom, whatever the descriptor says, unlike
+`TgaReader`), and anything else "Bad image format for texture import".
+
+`editor_texture` is what `TEXTURE IMPORT` (`Editor/Src/UnEdSrv.cpp:532`)
+does to the image next, with its options (`EditorOptions`):
+`UTexture::CreateMips`, `CreateColorRange` and `Compress`.
+
+- `P8`: `MipZero` is the average of the palette's colours the pixels use.
+  Mipmaps (with `MIPS`) are averaged in true colour from the level before
+  and matched to the palette (`FColor::BestMatch`: green weighed 8, red 4,
+  blue 1, the first of equals); a masked texture's average only the pixels
+  that aren't colour 0, and are colour 0 where fewer than 2 are.
+- `RGBA8`: `bMasked` is cleared; `MipZero` is a quarter of the average, or,
+  for `MODULATED` (grey, alpha 0) and `ADDITIVE` (black) textures, the
+  border colour, which is then the edge of every mipmap but the first, and
+  those always get mipmaps.
+- `G16` is left as it is, with no `MipZero`.
+- `MaxColor` is the largest of each channel over every mipmap's palette
+  colours, or white without a palette.
+- With `DXT=`, the first mipmap is compressed (`Image::compress`), with
+  mipmaps if asked for, colour 0 transparent for a masked `P8` texture; the
+  palette is kept. Not for `MODULATED` or `ADDITIVE` textures, whose
+  border and fade options aren't supported.
+
+The mipmaps' arithmetic is the engine's: each channel scaled by `1/255` in
+`f32` (as `FPlane(FColor)` does), summed in `f32`, multiplied by the
+reciprocal of the count, and turned back into a byte as `FColor(FPlane)`
+does, `appFloor(x * 255)`, with no rounding. That gives every byte of Darkest Hour's
+`RGBA8` mipmaps (21,030,236 of them, in 239 textures) and of Killing
+Floor's `Engine.u` textures imported from UT2004's source files (`P8`
+`DefaultTexture` with 8 mipmaps, masked `S_Camera`, `S_Actor`, `S_Interp`,
+`RGBA8` `LargeVertex` and `WhiteSquareTexture`). `editor_texture_tags`
+gives its tags (those that differ from `Engine.Texture`'s defaults, in
+the properties' order, with `Palette` as an object reference the caller
+gives) and `editor_texture_data` its native data.
+
 `DdsReader` keeps a DDS's blocks and mipmaps exactly as they are (it
 refuses cubemaps, volumes and files with no linear size), so that
 importing it adds no compression artifacts: `import_texture` writes them
@@ -154,12 +210,12 @@ into the texture unchanged.
 `import_texture` (`usagi-io`, `texture.rs`) adds a `Texture` to a
 `PackageEditor` at a path (`Walls.Brick`: groups are made as needed). The
 image is `RGBA8`, `DXT1`, `DXT3` or `DXT5`, a power of two on each side
-(`P8`, `L8` and `G16` are refused: no source makes a `P8` with the palette
-a texture needs, `L8` can't be drawn, `G16` is for terrains). An `RGBA8`
+(`P8`, `L8` and `G16` are refused: a `P8` texture needs a palette export,
+which only `TEXTURE IMPORT` in the compiler makes, `L8` can't be drawn,
+`G16` is for terrains). An `RGBA8`
 image with one mipmap gets a chain from `Image::with_mipmaps`, as
-`UTexture::CreateMips` makes it: 2×2 box filter in floating point, which
-gives Darkest Hour's own mipmaps' bytes but for about 1 in 6,000 (off by
-one, from the compiler's precision). A compressed image with one mipmap
+`UTexture::CreateMips` makes it, with the engine's arithmetic (see
+`editor_texture` above). A compressed image with one mipmap
 isn't given more, as that would decode and compress it again. `MipZero`
 is the engine's, a quarter of the average (`Image::mip_zero`, exact on all
 of Darkest Hour's `RGBA8` textures). The saved properties are those that
@@ -189,7 +245,19 @@ source as a compiled library, so the encoder is usagi's own (a
 principal-axis fit refined by least squares, exact for solid colours),
 and its blocks aren't bit for bit UnrealEd's. `Compress`'s border and
 fade options, which `TEXTURE IMPORT` sets for modulated and additive
-textures, aren't supported.
+textures, aren't supported (`editor_texture` refuses them).
+
+`true_type_font` (`usagi-io`, `font.rs`) is UnrealEd's TrueType font
+factory (`Editor/Src/TTFontImport.cpp`) without Windows: a `Font`'s
+characters, kerning, remap and page images from a font file and the
+factory's properties (`TrueTypeOptions`, read as `ImportText` reads them).
+`FontLibrary` finds the file by family or full name and weight, in given
+files and folders before the system's; `skrifa` hints and outlines the
+glyphs and `zeno` fills them, so a page is the same on every system but
+not bit for bit what GDI draws. The layout and pixels follow the factory
+line by line, quirks included (see COMPILER.md). `font_page_tags` is a
+page's tags: `editor_texture_tags` with `LODSET_None` by its name in the
+game's `ELODSet`.
 
 They're in a crate of their own, `usagi-io`, so that `usagi-pkg` stays a
 reader of the package format without image or audio dependencies.

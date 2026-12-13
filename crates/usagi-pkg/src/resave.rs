@@ -12,7 +12,7 @@ use crate::archive::{Archive, Loader, Saver, Serialize};
 use crate::class::{
     Const, Enum, Function, PropertyDecl, PropertyKind, State, StateFrame, Struct, TextBuffer,
 };
-use crate::{ConvexVolume, properties};
+use crate::{ConvexVolume, Property, Value, properties};
 use crate::{
     Error, KMeshProps, MeshAnimation, Model, ObjectRef, Package, Packages, Palette, Polys, Result,
     SkeletalMesh, Sound, SoundGroup, StaticMesh, StaticMeshInstance, TerrainSector, VertMesh,
@@ -24,7 +24,7 @@ use crate::{Font, Level, ProceduralSound, StructRef, TerrainInfo};
 type Schema<'a> = Option<(&'a Packages, &'a Arc<Package>)>;
 
 /// Reads an export's native data, from where it starts, and writes it.
-type Native = fn(&Package, &mut Saver, usize, usize) -> Result<()>;
+pub(crate) type Native = fn(&Package, &mut Saver, usize, usize) -> Result<()>;
 
 /// What an export's data was written from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -213,6 +213,20 @@ impl Package {
     }
 }
 
+/// What a value is if it's bytes read without knowing what's in them
+/// (a struct stored in binary, an array whose elements' type isn't
+/// known), anywhere in it.
+fn raw_value(value: &Value) -> Option<&'static str> {
+    match value {
+        Value::Raw(_) => Some("value"),
+        Value::Array { .. } => Some("array"),
+        Value::Struct(properties) => properties.iter().find_map(|p| raw_value(&p.value)),
+        Value::StructArray(elements) => elements.iter().flatten().find_map(|p| raw_value(&p.value)),
+        Value::List(values) => values.iter().find_map(raw_value),
+        _ => None,
+    }
+}
+
 /// The type that writes the native data of a class (`Engine.Texture`, in any
 /// case), and its name, if there is one.
 fn native_type(class: &str) -> Option<(&'static str, Native)> {
@@ -263,7 +277,89 @@ fn native_type(class: &str) -> Option<(&'static str, Native)> {
     }
 }
 
+/// What an export's data is made of, read so that it can be written into
+/// another package (see [`PackageEditor::merge`](crate::PackageEditor::merge)):
+/// its tagged properties, read by their declarations, and the type that
+/// writes its native data, with where that starts. Both have been read
+/// once, so writing them can't fail.
+pub(crate) struct Parts {
+    /// Whether it has no data at all.
+    pub(crate) empty: bool,
+    pub(crate) tags: Vec<Property>,
+    pub(crate) native: Option<(Native, usize)>,
+}
+
 impl Packages {
+    /// Export `export` of `package`, read as [`Parts`].
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidData`] if the data is malformed, and
+    /// [`Error::Unwritable`] if it's what can't be moved to another package
+    /// this way: a class, an object with a state frame, a property
+    /// declaration, data after its tags that no type reads, or a tag whose
+    /// value is bytes that may hold names or objects.
+    pub(crate) fn parts(&self, package: &Arc<Package>, export: usize) -> Result<Parts> {
+        let what = || package.reference(ObjectRef::Export(export));
+        let unwritable = |why: &str| Error::Unwritable(format!("{} {why}", what()));
+        if package.export_data(export).is_empty() {
+            return Ok(Parts {
+                empty: true,
+                tags: Vec::new(),
+                native: None,
+            });
+        }
+        if package.exports()[export].class == ObjectRef::Null {
+            return Err(unwritable("is a class"));
+        }
+        if package.state_frame(export)?.0.is_some() {
+            return Err(unwritable("has a state frame"));
+        }
+        let mut properties = self
+            .properties(package, export)
+            .expect("the state frame they start after was read above");
+        let mut tags = Vec::new();
+        for property in properties.by_ref() {
+            let property = property?;
+            if let Some(raw) = raw_value(&property.value) {
+                return Err(unwritable(&format!(
+                    "has a {} {raw} whose bytes may hold names or objects",
+                    property.name
+                )));
+            }
+            tags.push(property);
+        }
+        let end = properties.offset();
+        let chain = package.class_chain(Some((self, package)), export);
+        let native = chain.iter().find_map(|class| native_type(class));
+        if native.is_none() {
+            let class = package.reference_class(export);
+            if class
+                .get(..5)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("core."))
+                && PropertyKind::of_class(&class[5..]).is_some()
+            {
+                return Err(unwritable("is a property declaration"));
+            }
+            package.check_end(export, "its tagged properties", end)?;
+        }
+        // Read once now, so that writing it can't fail.
+        if let Some((_, write)) = native {
+            let summary = &package.summary;
+            write(
+                package,
+                &mut Saver::new(summary.version(), summary.licensee_version()),
+                export,
+                end,
+            )?;
+        }
+        Ok(Parts {
+            empty: false,
+            tags,
+            native: native.map(|(_, write)| (write, end)),
+        })
+    }
+
     /// As [`Package::resave`], with the end of the tagged properties found
     /// by reading them by their declarations (see
     /// [`Packages::properties`]), as the engine does, rather than guessed.

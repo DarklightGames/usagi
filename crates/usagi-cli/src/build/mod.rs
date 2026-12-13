@@ -88,6 +88,9 @@ pub struct Options {
     pub wine: String,
     pub version: Option<String>,
     pub version_class: Option<PathBuf>,
+    /// Font files and folders, relative to the root, looked in before the
+    /// system's (`build.fonts`).
+    pub fonts: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -551,6 +554,7 @@ fn usagi_make(
         usagi_compiler::Make::new(&game, &target.packages, &system_ini, user_ini.as_ref());
     // Strict: an object reference that several objects match is an error.
     make.strict = options.strict;
+    make = make.with_fonts(options.fonts.iter().map(|f| root.join(f)).collect());
     if options.cache {
         let dir = target.manifest_path.with_file_name(CACHE_DIR_NAME);
         // A clean build compiles everything again.

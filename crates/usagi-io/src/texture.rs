@@ -27,21 +27,20 @@ use crate::{Image, Level, Unusable};
 pub const TEXTURE_FLAGS: ObjectFlags = ObjectFlags(0x000F_0004);
 
 /// The class that textures are of.
-const TEXTURE_CLASS: &str = "Engine.Texture";
+pub(crate) const TEXTURE_CLASS: &str = "Engine.Texture";
 
 impl Image {
     /// The image with a whole chain of mipmaps, as `UTexture::CreateMips`
     /// makes them for `TEXF_RGBA8`: each pixel of a mipmap is the average of
     /// 2×2 of the one before it, down to 1×1, worked out in
-    /// floating point and truncated, as the engine does. It gives the engine's
-    /// bytes, but for about 1 in 1,000, which are 1 more or less (the
-    /// engine's floating point is the compiler's; see the code). An image with more than one mipmap has its smaller
-    /// ones replaced.
+    /// floating point and truncated, as the engine's compiled code does,
+    /// which gives the engine's bytes (every one of Darkest Hour's). An
+    /// image with more than one mipmap has its smaller ones replaced.
+    /// [`editor_texture`](crate::editor_texture) makes `P8` ones.
     ///
     /// # Errors
     ///
-    /// [`Unusable::Unsupported`] for an image that isn't `RGBA8` (the engine
-    /// makes P8 mipmaps by matching its palette, which isn't done; compressed
+    /// [`Unusable::Unsupported`] for an image that isn't `RGBA8` (compressed
     /// ones aren't made, since decoding them and compressing again would
     /// add to their artifacts), and for a size that isn't a power of two.
     pub fn with_mipmaps(&self) -> Result<Image, Unusable> {
@@ -58,44 +57,24 @@ impl Image {
                 first.width, first.height
             )));
         }
-        let count = first.width.max(first.height).ilog2() as usize + 1;
-        let mut levels = vec![first.clone()];
-        while levels.len() < count {
-            let source = levels.last().expect("there's a first");
-            let (width, height) = ((source.width / 2).max(1), (source.height / 2).max(1));
-            // Which of the 2×2 pixels are different pixels: where a side
-            // is 1, the pixel is its own neighbour.
-            let across = usize::from(source.width > 1);
-            let down = usize::from(source.height > 1) * source.width;
-            let mut data = Vec::with_capacity(width * height * 4);
-            for v in 0..height {
-                for u in 0..width {
-                    let at = u * 2 + v * 2 * source.width;
-                    let pixels = [at, at + across, at + down, at + across + down];
-                    for channel in 0..4 {
-                        // The sum of `FColor::Plane`s (a channel over 255 as a
-                        // `FLOAT`), a quarter of it, and `FColor(FPlane)`.
-                        // The sum is kept in more bits than a `FLOAT`
-                        // has, as the engine's compiler keeps it in a
-                        // register: of Darkest Hour's textures' mipmaps,
-                        // that gives the bytes in all but about 1 in 1,000
-                        // (off by one), and plain `f32`s all but 1 in 300.
-                        let sum: f64 = pixels
-                            .iter()
-                            .map(|&pixel| {
-                                f64::from(f32::from(source.data[pixel * 4 + channel]) / 255.0)
-                            })
-                            .sum();
-                        data.push(to_byte((sum * 0.25) as f32));
-                    }
-                }
-            }
-            levels.push(Level {
+        let colors: Vec<Color> = first
+            .data
+            .chunks_exact(4)
+            .map(|p| Color {
+                r: p[2],
+                g: p[1],
+                b: p[0],
+                a: p[3],
+            })
+            .collect();
+        let levels = crate::editor::cascade(&colors, first.width, first.height, None)
+            .into_iter()
+            .map(|(width, height, colors)| Level {
                 width,
                 height,
-                data,
-            });
-        }
+                data: colors.iter().flat_map(|c| [c.b, c.g, c.r, c.a]).collect(),
+            })
+            .collect();
         Ok(Image {
             format: self.format,
             levels,
@@ -152,10 +131,15 @@ impl Image {
     }
 }
 
-/// `MipZero`'s value: a `Color`'s members in the order the layout has them
-/// (blue first), if that's what `MipZero` is.
-fn color_value(layout: &usagi_runtime::Layout, color: Color) -> Option<Value> {
-    let property = layout.find("MipZero")?;
+/// The value of `property`, a `Color`: its members in the order the layout
+/// has them (blue first); [`Value::Unknown`] if it isn't a struct with
+/// them.
+pub(crate) fn color_value(layout: &usagi_runtime::Layout, property: &str, color: Color) -> Value {
+    color_slots(layout, property, color).unwrap_or(Value::Unknown)
+}
+
+fn color_slots(layout: &usagi_runtime::Layout, property: &str, color: Color) -> Option<Value> {
+    let property = layout.find(property)?;
     let usagi_runtime::Type::Struct(members) = &layout.properties()[property].ty else {
         return None;
     };
@@ -174,7 +158,7 @@ fn color_value(layout: &usagi_runtime::Layout, color: Color) -> Option<Value> {
 
 /// `FColor(FPlane)`'s conversion of a channel: `Clamp(appFloor(x*255), 0,
 /// 255)`.
-fn to_byte(fraction: f32) -> u8 {
+pub(crate) fn to_byte(fraction: f32) -> u8 {
     (f64::from(fraction) * 255.0).floor().clamp(0.0, 255.0) as u8
 }
 
@@ -208,6 +192,18 @@ pub fn texture_from_image(image: &Image) -> Result<NewTexture, Unusable> {
             image.format.name()
         )));
     }
+    let NewTexture { spec, texture } = texture_parts(image);
+    let problems = texture.problems(&spec);
+    if problems.is_empty() {
+        Ok(NewTexture { spec, texture })
+    } else {
+        Err(Unusable::Malformed(problems.join("; ")))
+    }
+}
+
+/// An image's mipmaps as a texture's, and the properties that describe
+/// them, whatever its format; a `P8` image has a palette.
+pub(crate) fn texture_parts(image: &Image) -> NewTexture {
     let first = &image.levels[0];
     // A size that doesn't fit isn't a power of two that does, so it's one of
     // the problems below.
@@ -236,14 +232,11 @@ pub fn texture_from_image(image: &Image) -> Result<NewTexture, Unusable> {
         v_bits: bits(first.height),
         u_clamp: u_size,
         v_clamp: v_size,
-        has_palette: false,
+        has_palette: image.format == TextureFormat::P8,
     };
-    let texture = Texture { mips };
-    let problems = texture.problems(&spec);
-    if problems.is_empty() {
-        Ok(NewTexture { spec, texture })
-    } else {
-        Err(Unusable::Malformed(problems.join("; ")))
+    NewTexture {
+        spec,
+        texture: Texture { mips },
     }
 }
 
@@ -399,10 +392,7 @@ pub fn import_texture(
         ("VBits", Value::Byte(spec.v_bits)),
         ("UClamp", Value::Int(spec.u_clamp)),
         ("VClamp", Value::Int(spec.v_clamp)),
-        (
-            "MipZero",
-            color_value(&layout, mip_zero).unwrap_or(Value::Unknown),
-        ),
+        ("MipZero", color_value(&layout, "MipZero", mip_zero)),
         (
             "bAlphaTexture",
             Value::Bool(transparency == Transparency::Alpha),
@@ -457,7 +447,7 @@ pub fn import_texture(
 
 /// The value of the enum property `property` that `text` means (see
 /// [`usagi_runtime::Enum::find`]), by the game's own declaration of it.
-fn enumerated(
+pub(crate) fn enumerated(
     layout: &usagi_runtime::Layout,
     property: &str,
     text: &str,
