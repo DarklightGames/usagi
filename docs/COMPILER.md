@@ -254,6 +254,35 @@ part of its path in any case, as Windows finds it.
   So is an object made in another package (`PACKAGE=Other`), which UCC
   makes but doesn't save, a file that isn't there, and a name used twice.
 
+#### Commands left to do
+
+What `SafeExec` runs that usagi doesn't yet, with how many lines of
+UT2004's source use each. The mods checked so far (Darkest Hour, Red
+Orchestra, KFTurbo) need none of them, since they import meshes in UnrealEd
+and load the package; these matter for building packages like UT2004's own.
+
+| Command | Makes / does | File | UT2004 lines |
+|---|---|---|---|
+| `NEW STATICMESH` | `StaticMesh`, through `UStaticMeshFactory` (`Editor/Src/UnStaticMesh.cpp:409`) | `.ase` or `.t3d` | 2 |
+| `STATICMESH IMPORT` | `StaticMesh`, through `CreateStaticMeshFromLWO` (`Editor/Src/UnEdSrvExecImporters.cpp:385`) | `.lwo` only; UCC warns on anything else | 43 |
+| `MESH MODELIMPORT` | `SkeletalMesh` | `.psk` | 1 (+1 `DECAMESH`) |
+| `ANIM IMPORT` | `MeshAnimation` | `.psa` | 1 (+1 `DECAANIM`) |
+| `ANIM SEQUENCE`, `NOTIFY`, `DIGEST` | the animation's sequences and their compression | | some of the `SEQUENCE`/`NOTIFY` lines below |
+| `MESH IMPORT` | `VertMesh` | `_a.3d` and `_d.3d` | 24 |
+| `MESH SEQUENCE`, `NOTIFY`, `ORIGIN`, `SCALE`, `SETTEXTURE`, `LODPARAMS`, `DEFAULTANIM`, `LODMODEL`, `FLIPFACES`, `DROPFRAMES`, `ATTACHNAME`, `BOUNDINGBOX` | change a mesh made before; `LODMODEL` can import a `.psk` | | `SEQUENCE` 230, `NOTIFY` 94, `ORIGIN` 24, `LODPARAMS` 7, the rest 1 or none |
+| `MESHMAP SCALE`, `SETTEXTURE` | as `MESH SCALE` and `SETTEXTURE` (`Editor/Src/UnEdSrv.cpp:790`) | | 24, 13 |
+| `FONT IMPORT` (`NEW FONTFACTORY`) | a bitmap `Font` | a texture | 1 |
+| `PREFAB IMPORT` (`NEW Prefab`) | `Prefab` | `.t3d` | 0 |
+| `NEW` with `Model`, `Polys` or `Level` factories | a brush, model or level | `.t3d` | 0 |
+| `MACRO` / `EXEC` | runs a file of commands | | 0 |
+
+The order they'd be worth doing in: skeletal meshes and animations
+together with the commands that change them (an import alone has the wrong
+scale, materials and sequences; `DIGEST`'s compression is the hardest to
+match), then `.ase` static meshes (which means porting the static mesh
+build: triangle sorting, collision and the kDOP tree), then the older
+`.3d` and `.lwo` formats, and the rest as a mod needs them.
+
 ### Trying the compiler: `usagi-compile`
 
 `cargo run -p usagi-compiler --bin usagi-compile -- <mod dir> --out <dir>
