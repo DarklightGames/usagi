@@ -161,7 +161,9 @@ impl<'a> Builder<'a> {
     /// (`Editor/Src/UnEdSrv.cpp:501`). The file is found as
     /// `appFindPackageFile` finds it (`Core/Src/UnMisc.cpp:1868`): as named,
     /// from the package's folder, and else by its name in the packages'
-    /// folders.
+    /// folders. Loading a file again does nothing: UCC's loader, reset
+    /// after the first load (`ResetLoaders`), loads the same objects back
+    /// in place (`Core/Src/UnObj.cpp:3530`).
     fn merge_file(&mut self, package: &str, file: &str) -> Result<()> {
         if package.contains('.') {
             bail!("loading a file into a group isn't supported yet");
@@ -173,6 +175,13 @@ impl<'a> Builder<'a> {
             .folder
             .as_deref()
             .and_then(|folder| resolve(folder, file));
+        let key = match &found {
+            Some(path) => path.to_string_lossy().to_lowercase(),
+            None => name.to_lowercase(),
+        };
+        if self.merged.contains(&key) {
+            return Ok(());
+        }
         let source = match found {
             Some(path) => {
                 let mut source = usagi_pkg::Package::open(&path)
@@ -198,6 +207,7 @@ impl<'a> Builder<'a> {
             self.paths.insert(path.to_lowercase(), ObjectRef::Export(i));
         }
         self.synced = false;
+        self.merged.insert(key);
         Ok(())
     }
 
@@ -457,6 +467,9 @@ mod tests {
         assert_eq!(paths(&package), ["Snd", "Snd.walk", "Grp", "Grp.Klaxon"]);
         // By its name, among the packages.
         packages.add(moo(0));
+        let mut cow = moo(0);
+        cow.name = "Cow".into();
+        packages.add(cow);
         let run = |text: &str| {
             let mut builder = Builder::new(Arc::clone(&packages), "Mod", Vec::new()).unwrap();
             let source = Box::leak(Box::new(source(text)));
@@ -466,6 +479,15 @@ mod tests {
         };
         assert_eq!(
             run("class A extends Object;\n#exec OBJ LOAD FILE=Moo.uax PACKAGE=Mod\n").unwrap(),
+            3
+        );
+        // Loaded again, as several classes of a mod do: nothing more.
+        assert_eq!(
+            run(
+                "class A extends Object;\n#exec OBJ LOAD FILE=Moo.uax PACKAGE=Mod\n\
+                 #exec OBJ LOAD FILE=moo.uax PACKAGE=Mod\n"
+            )
+            .unwrap(),
             3
         );
         for (line, error) in [
@@ -478,11 +500,11 @@ mod tests {
                 "there's no file to load",
             ),
             (
-                "#exec OBJ LOAD FILE=Cow.uax PACKAGE=Mod",
-                "there's no package `Cow` to load",
+                "#exec OBJ LOAD FILE=Pig.uax PACKAGE=Mod",
+                "there's no package `Pig` to load",
             ),
             (
-                "#exec OBJ LOAD FILE=Moo.uax PACKAGE=Mod\n#exec OBJ LOAD FILE=Moo.uax PACKAGE=Mod",
+                "#exec OBJ LOAD FILE=Moo.uax PACKAGE=Mod\n#exec OBJ LOAD FILE=Cow.uax PACKAGE=Mod",
                 "Grp.Klaxon is in Mod already",
             ),
         ] {

@@ -10,7 +10,7 @@
 //! each record is kept in a [`Slot`] that is filled in when what it refers
 //! to exists (a class's children, the next field in a list).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use usagi_core::ast::{Program, ProgramStatement, Type};
@@ -323,6 +323,8 @@ pub struct Builder<'a> {
     paths: HashMap<String, ObjectRef>,
     /// Whether what's in the editor is what `packages` has for the package.
     synced: bool,
+    /// The files `OBJ LOAD` has merged into the package (see `merge_file`).
+    merged: HashSet<String>,
     /// What UCC was doing when each export was made: the pass (0 for the
     /// classes, 1 for what they declare, 2 for the code) and the class.
     context: (u8, String),
@@ -463,6 +465,7 @@ impl<'a> Builder<'a> {
             editor,
             paths: HashMap::new(),
             synced: false,
+            merged: HashSet::new(),
             context: (0, String::new()),
             made: Vec::new(),
             file_order: HashMap::new(),
