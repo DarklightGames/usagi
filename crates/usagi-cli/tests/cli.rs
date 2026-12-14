@@ -6490,6 +6490,17 @@ fn build_compiler_must_be_ucc_or_usagi() {
 #[test]
 fn build_target_must_be_3369_or_3374() {
     let dir = tempfile::tempdir().unwrap();
+    // `build` without its Unix-only helper: neither run gets as far as UCC.
+    let build = |args: &[&str]| {
+        let output = usagi(dir.path())
+            .args(["build", "--color", "never"])
+            .args(args)
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&output.stdout).to_string()
+            + &String::from_utf8_lossy(&output.stderr);
+        (output.status.code().unwrap(), out)
+    };
     let output = usagi(dir.path())
         .args(["build", "--target", "3370"])
         .output()
@@ -6505,7 +6516,7 @@ fn build_target_must_be_3369_or_3374() {
         "[build]\ntarget = \"3370\"\n",
     )
     .unwrap();
-    let (code, out) = build(dir.path(), &[]);
+    let (code, out) = build(&[]);
     assert_eq!(code, 2, "{out}");
     assert!(out.contains("3370"), "{out}");
     // Both are read: this build gets as far as looking for the game.
@@ -6514,7 +6525,7 @@ fn build_target_must_be_3369_or_3374() {
         "[build]\ntarget = \"3374\"\n",
     )
     .unwrap();
-    let (_, out) = build(dir.path(), &["--target", "3369"]);
+    let (_, out) = build(&["--target", "3369"]);
     assert!(out.contains("System directory not found"), "{out}");
 }
 
