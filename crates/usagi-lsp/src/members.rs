@@ -551,7 +551,7 @@ pub(crate) fn resolve(classes: &Classes, id: RequestId, mut item: CompletionItem
 fn scope_at(table: &SymbolTable, offset: usize) -> ScopeId {
     let functions = table.scopes().filter_map(|(id, scope)| match scope.kind {
         ScopeKind::Function(function) => {
-            let span = table.function_span(function)?;
+            let span = table.declaration_span(function)?;
             (span.start <= offset && offset < span.end).then_some((span.end - span.start, id))
         }
         _ => None,

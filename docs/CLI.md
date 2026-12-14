@@ -99,7 +99,7 @@ The index is also built when a lint that looks at other classes is selected
 `S020 unassigned-out-argument`, `S023 default-as-out-argument`,
 `S024 implicit-narrowing`, `R019 redundant-default-property`,
 `R020 unused-function`, `R021 unused-variable`,
-`R022 variable-set-but-never-read`, and `C022 undeclared-name`,
+`R022 variable-set-but-never-read`, `R023 unused-const`, and `C022 undeclared-name`,
 `C023 missing-argument`, `C024 too-many-arguments`,
 `C025 type-mismatch`, `C026 unresolved-object-reference` and
 `S025 ambiguous-object-reference`, which are selected by default, so the index
@@ -150,7 +150,7 @@ the encoding they were read in, with their line endings unchanged. A fix whose
 text that encoding can't store (e.g. a character above U+00FF in a Latin-1
 file) is not applied.
 
-Fixes from lints that look at other classes (R019, R020) are applied once, after
+Fixes from lints that look at other classes (R019, R020, R023) are applied once, after
 those lints have run on every class, on top of the file's own fixes. When
 any is applied, `--fix` lints the files again to report what's left where it
 now is.
