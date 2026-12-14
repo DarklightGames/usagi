@@ -5,12 +5,32 @@ use crate::{Error, Result};
 #[derive(Debug, Clone)]
 pub struct Reader<'a> {
     bytes: &'a [u8],
+    /// Where `bytes` start: positions are counted from before them.
+    base: usize,
     pos: usize,
 }
 
 impl<'a> Reader<'a> {
     pub fn new(bytes: &'a [u8]) -> Self {
-        Reader { bytes, pos: 0 }
+        Reader::at(bytes, 0)
+    }
+
+    /// A cursor over part of a file, `bytes`, which starts at `base` in it:
+    /// positions are the file's, and before `base` there's nothing.
+    pub fn at(bytes: &'a [u8], base: usize) -> Self {
+        Reader {
+            bytes,
+            base,
+            pos: base,
+        }
+    }
+
+    /// The bytes from `start` to `end`, if they're in the part read. A
+    /// position before it wraps around to one past its end, so it's
+    /// nothing too.
+    fn range(&self, start: usize, end: usize) -> Option<&'a [u8]> {
+        self.bytes
+            .get(start.wrapping_sub(self.base)..end.wrapping_sub(self.base))
     }
 
     pub fn pos(&self) -> usize {
@@ -24,11 +44,11 @@ impl<'a> Reader<'a> {
     /// The next `len` bytes, without moving past them; `None` if there are
     /// fewer.
     pub fn peek(&self, len: usize) -> Option<&'a [u8]> {
-        self.bytes.get(self.pos..self.pos.checked_add(len)?)
+        self.range(self.pos, self.pos.checked_add(len)?)
     }
 
     pub fn at_end(&self) -> bool {
-        self.pos >= self.bytes.len()
+        self.pos >= self.base + self.bytes.len()
     }
 
     /// The next `len` bytes. `what` names them in the error if the input
@@ -36,7 +56,7 @@ impl<'a> Reader<'a> {
     pub fn bytes(&mut self, len: usize, what: &'static str) -> Result<&'a [u8]> {
         // Saturating: a length that overflows can't fit in the input either.
         let end = self.pos.saturating_add(len);
-        let bytes = self.bytes.get(self.pos..end).ok_or(Error::UnexpectedEof {
+        let bytes = self.range(self.pos, end).ok_or(Error::UnexpectedEof {
             offset: self.pos,
             what,
         })?;

@@ -349,6 +349,41 @@ const PAWN: &str = "class Pawn extends Object;\nvar int Own;\n\
     defaultproperties\n{\n    Own=1\n    flags=2\n    OnTick=Foo.Bar\n    Typo=3\n}\n";
 
 #[test]
+fn undeclared_names_are_reported_by_default() {
+    let pawn = "class Pawn extends Object;\nfunction F() {\n    A = Flags;\n    Missing();\n}\n";
+    let dir = project(&[
+        ("Core/Classes/Object.uc", BASE),
+        ("Mod/Classes/Pawn.uc", pawn),
+    ]);
+    let run = || {
+        let output = usagi(dir.path())
+            .args(["lint", "--format", "concise", "--select", "C022"])
+            .output()
+            .unwrap();
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let assigned =
+        "Mod/Classes/Pawn.uc:3:5: C022 `A` isn't declared in `Pawn` or any class it extends\n";
+    let called = "Mod/Classes/Pawn.uc:4:5: C022 `Missing` isn't declared in `Pawn` or any class it extends\n";
+    // Without the game's packages, a call may be a cast to a class only
+    // they declare.
+    assert_eq!(run(), assigned);
+    // With them (here, none), calls are checked too.
+    std::fs::create_dir(dir.path().join("System")).unwrap();
+    std::fs::write(
+        dir.path().join("System").join("Default.ini"),
+        "[Core.System]\nPaths=../System/*.u\n",
+    )
+    .unwrap();
+    assert_eq!(run(), format!("{assigned}{called}"));
+    // On by default.
+    usagi(dir.path())
+        .args(["lint", "--format", "concise"])
+        .assert()
+        .stdout(predicate::str::contains("C022 `A`"));
+}
+
+#[test]
 fn undeclared_default_properties_are_opt_in() {
     let dir = project(&[
         ("Core/Classes/Object.uc", BASE),
@@ -1666,7 +1701,7 @@ fn build_live(dir: &Path, args: &[&str], lang: &str) -> (i32, String) {
 fn build_shows_live_progress() {
     let dir = game();
     let root = dir.path();
-    let (code, out) = build_live(root, &[], "C.UTF-8");
+    let (code, out) = build_live(root, &["--check"], "C.UTF-8");
     assert_eq!(code, 0, "{}", out);
     assert!(out.contains("usagi build mod: Mod"), "{}", out);
     assert!(out.contains("(3 of 3 packages out of date)"), "{}", out);
@@ -1692,6 +1727,8 @@ fn build_shows_live_progress() {
     assert_eq!(code, 0, "{}", out);
     assert!(out.contains("Compiling C"), "{}", out);
     assert!(out.contains("1 compiled · 2 up to date"), "{}", out);
+    // The sources aren't checked without --check.
+    assert!(!out.contains("Checked sources"), "{}", out);
 
     let (code, out) = build_live(root, &[], "C.UTF-8");
     assert_eq!(code, 0, "{}", out);
@@ -1734,7 +1771,7 @@ fn build_live_progress_collects_errors() {
         "class B extends A;\nfunction {\n",
     )
     .unwrap();
-    let (code, out) = build_live(root, &[], "C");
+    let (code, out) = build_live(root, &["--check"], "C");
     assert_eq!(code, 1, "{}", out);
     assert!(out.contains("x Checked sources"), "{}", out);
     assert!(out.contains("1 of 4 files didn't parse"), "{}", out);
@@ -1784,7 +1821,7 @@ fn build_progress_setting() {
 
 #[cfg(unix)]
 #[test]
-fn build_stops_on_syntax_errors() {
+fn build_with_check_stops_on_syntax_errors() {
     let dir = game();
     let root = dir.path();
     fs::write(
@@ -1792,13 +1829,16 @@ fn build_stops_on_syntax_errors() {
         "class B extends A;\nfunction {\n",
     )
     .unwrap();
-    let (code, out) = build(root, &[]);
+    let (code, out) = build(root, &["--check"]);
     assert_eq!(code, 1, "{}", out);
     assert!(out.contains("1 file didn't parse"), "{}", out);
+    assert!(out.contains("leave out --check"), "{}", out);
     assert!(out.contains("B.uc"), "{}", out);
     assert_eq!(made(root), "");
-    let (code, out) = build(root, &["--no-check"]);
+    // Without it, the sources go to the compiler as they are.
+    let (code, out) = build(root, &[]);
     assert_eq!(code, 0, "{}", out);
+    assert!(!out.contains("didn't parse"), "{}", out);
     assert_eq!(made(root), "A\nB\nC\n");
 }
 
@@ -6330,4 +6370,217 @@ defaultproperties
 }
 "
     );
+}
+
+/// usagi's compiler keeps what it compiles in `.usagi-cache`, next to the
+/// manifest, unless told not to; UCC keeps nothing.
+#[cfg(unix)]
+#[test]
+fn build_with_usagis_compiler_keeps_a_cache() {
+    let dir = game();
+    let root = dir.path();
+    let cache = root.join("Mod").join(".usagi-cache");
+    let (code, out) = build(root, &[]);
+    assert_eq!(code, 0, "{}", out);
+    assert!(!cache.exists());
+    // Whether or not the packages compile (Core here isn't a package).
+    fs::write(
+        root.join("Mod/System/Mod.ini"),
+        "[Editor.EditorEngine]\nEditPackages=Core\nEditPackages=A\nEditPackages=B\nEditPackages=C\n",
+    )
+    .unwrap();
+    fs::write(root.join("C/Classes/C.uc"), "class C extends B; // 1\n").unwrap();
+    build(root, &["--compiler", "usagi", "--no-cache"]);
+    assert!(!cache.exists());
+    fs::write(root.join("C/Classes/C.uc"), "class C extends B; // 2\n").unwrap();
+    build(root, &["--compiler", "usagi"]);
+    assert_eq!(fs::read_to_string(cache.join(".gitignore")).unwrap(), "*\n");
+}
+
+/// usagi's compiler reads `#exec` lines as UCC does: it ignores those UCC
+/// runs nothing for, with a warning, and fails on one that imports what it
+/// can't yet.
+#[cfg(unix)]
+#[test]
+fn build_with_usagis_compiler_reads_execs() {
+    let dir = game();
+    let root = dir.path();
+    fs::write(
+        root.join("Mod/System/Mod.ini"),
+        "[Editor.EditorEngine]\nEditPackages=Core\nEditPackages=A\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("A/Classes/A.uc"),
+        "class A extends Object;\n\
+         #exec OBJ LOAD FILE=..\\Textures\\T.utx PACKAGE=A\n\
+         #exec STATICMESH SETPROJECTION MESH=M AREAID=1\n\
+         #exec MESH IMPORT MESH=M ANIVFILE=Models\\M_a.3d\n",
+    )
+    .unwrap();
+    let (code, out) = build(root, &["--compiler", "usagi", "--no-cache"]);
+    assert_eq!(code, 1, "{out}");
+    let at = Path::new("A").join("Classes").join("A.uc");
+    assert!(
+        out.contains(&format!(
+            "{}:3: warning: ignoring `#exec STATICMESH SETPROJECTION MESH=M AREAID=1`: \
+             UCC runs nothing for it",
+            at.display()
+        )),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!(
+            "{}:4: error: `#exec MESH IMPORT MESH=M ANIVFILE=Models\\M_a.3d` isn't supported \
+             yet (`MESH IMPORT`)",
+            at.display()
+        )),
+        "{out}"
+    );
+    // A file loaded into the package itself is merged into it, not ignored.
+    assert!(!out.contains("OBJ LOAD"), "{out}");
+}
+
+/// `#exec NEW TrueTypeFontFactory` finds its font in `build.fonts` before
+/// the system's fonts, and a font it can't find fails the build.
+#[cfg(unix)]
+#[test]
+fn build_with_usagis_compiler_needs_the_fonts_it_draws() {
+    let dir = game();
+    let root = dir.path();
+    fs::write(
+        root.join("usagi.toml"),
+        "[build]\nmod = \"Mod\"\nwine = \"sh\"\nfonts = [\"Fonts\"]\n",
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("Fonts")).unwrap();
+    // A package to take the file format from.
+    fs::write(root.join("System/Core.u"), flagged_package(0)).unwrap();
+    fs::write(
+        root.join("Mod/System/Mod.ini"),
+        "[Editor.EditorEngine]\nEditPackages=Core\nEditPackages=A\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("A/Classes/A.uc"),
+        "class A;\n\
+         #exec new TrueTypeFontFactory Name=F FontName=\"No Such Font\" Height=12\n",
+    )
+    .unwrap();
+    let (code, out) = build(root, &["--compiler", "usagi", "--no-cache"]);
+    assert_eq!(code, 1, "{out}");
+    // The configured folder is looked in first.
+    let folders = format!(
+        "there's no font \"No Such Font\" in {}",
+        root.join("Fonts").display()
+    );
+    assert!(out.contains(&folders), "{out}");
+}
+
+/// `build.compiler` chooses the compiler, a mod's file over the game
+/// directory's, and `--compiler` overrides it.
+#[cfg(unix)]
+#[test]
+fn build_compiler_setting() {
+    let dir = game();
+    let root = dir.path();
+    let cache = root.join("Mod").join(".usagi-cache");
+    fs::write(
+        root.join("usagi.toml"),
+        "[build]\nmod = \"Mod\"\nwine = \"sh\"\ncompiler = \"usagi\"\n",
+    )
+    .unwrap();
+    fs::write(root.join("Mod/usagi.toml"), "[build]\ncompiler = \"ucc\"\n").unwrap();
+    let (code, out) = build(root, &[]);
+    assert_eq!(code, 0, "{}", out);
+    assert_eq!(made(root), "A\nB\nC\n");
+    assert!(!cache.exists());
+    // Without the mod's setting, the game directory's applies.
+    // (Whether or not the packages compile: Core here isn't a package.)
+    fs::remove_file(root.join("Mod/usagi.toml")).unwrap();
+    fs::write(
+        root.join("Mod/System/Mod.ini"),
+        "[Editor.EditorEngine]\nEditPackages=Core\nEditPackages=A\nEditPackages=B\nEditPackages=C\n",
+    )
+    .unwrap();
+    fs::write(root.join("C/Classes/C.uc"), "class C extends B; // 1\n").unwrap();
+    build(root, &[]);
+    assert_eq!(made(root), "");
+    assert!(cache.exists());
+    // The flag overrides both.
+    fs::write(root.join("C/Classes/C.uc"), "class C extends B; // 2\n").unwrap();
+    let (code, out) = build(root, &["--compiler", "ucc"]);
+    assert_eq!(code, 0, "{}", out);
+    assert_eq!(made(root), "C\n");
+}
+
+#[test]
+fn build_compiler_must_be_ucc_or_usagi() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = usagi(dir.path())
+        .args(["build", "--compiler", "gcc"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("ucc") && stderr.contains("usagi"),
+        "{stderr}"
+    );
+}
+
+/// `usagi lsp` speaks the language server protocol on standard input and
+/// output, and exits when the editor shuts it down.
+#[test]
+fn lsp_answers_on_stdio() {
+    let message = |body: &str| format!("Content-Length: {}\r\n\r\n{}", body.len(), body);
+    let input = [
+        message(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}"#),
+        message(r#"{"jsonrpc":"2.0","method":"initialized","params":{}}"#),
+        message(r#"{"jsonrpc":"2.0","id":2,"method":"shutdown"}"#),
+        message(r#"{"jsonrpc":"2.0","method":"exit"}"#),
+    ]
+    .concat();
+    // Language clients pass `--stdio`.
+    let output = Command::cargo_bin("usagi")
+        .unwrap()
+        .args(["lsp", "--stdio"])
+        .write_stdin(input)
+        .timeout(std::time::Duration::from_secs(60))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        stdout.contains(r#""serverInfo":{"name":"usagi""#),
+        "{stdout}"
+    );
+    assert!(stdout.contains(r#""textDocumentSync":2"#), "{stdout}");
+    assert!(stdout.contains(r#""id":2,"result":null"#), "{stdout}");
+}
+
+#[cfg(unix)]
+#[test]
+fn build_strict_overrides_the_setting() {
+    let dir = game();
+    let root = dir.path();
+    // A problem permissive parsing recovers from.
+    fs::write(
+        root.join("B/Classes/B.uc"),
+        "class B extends A;\ndefaultproperties\n{\n    0.905471\n}\n",
+    )
+    .unwrap();
+    let (code, out) = build(root, &["--check", "--strict"]);
+    assert_eq!(code, 1, "{}", out);
+    assert!(out.contains("1 file didn't parse"), "{}", out);
+    assert_eq!(made(root), "");
+    // `strict = true`, and `--no-strict` over it.
+    let config = root.join("usagi.toml");
+    let text = fs::read_to_string(&config).unwrap();
+    fs::write(&config, format!("strict = true\n{text}")).unwrap();
+    let (code, out) = build(root, &["--check"]);
+    assert_eq!(code, 1, "{}", out);
+    let (code, out) = build(root, &["--check", "--no-strict"]);
+    assert_eq!(code, 0, "{}", out);
+    assert_eq!(made(root), "A\nB\nC\n");
 }

@@ -6,7 +6,8 @@
 use std::path::Path;
 
 use usagi_pkg::archive::{NameRef, Saver, Serialize};
-use usagi_pkg::{Class, Field, ObjectRef, PropertyDecl, PropertyKind, State, Struct};
+use usagi_pkg::script::{Expr, Script};
+use usagi_pkg::{Class, Field, Function, ObjectRef, PropertyDecl, PropertyKind, State, Struct};
 
 use super::{ExportBytes, ImportBytes, PackageBytes, SummaryBytes, index, name};
 
@@ -171,6 +172,110 @@ impl Builder {
         let class = self.core_class(class_name);
         let export = self.export(class, outer, name);
         let data = [vec![0], self.saved(decl)].concat();
+        self.set_data(export, data);
+        export
+    }
+
+    /// A function in `outer`, named `name` and called `friendly` (an
+    /// operator's symbol), whose first parameter or local is `children`,
+    /// followed by `next`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn function(
+        &mut self,
+        outer: i32,
+        name: &str,
+        friendly: &str,
+        children: i32,
+        next: i32,
+        flags: u32,
+        native: u16,
+        precedence: u8,
+    ) -> i32 {
+        let class = self.core_class("Function");
+        let export = self.export(class, outer, name);
+        let mut structure = self.structure(friendly, 0, children);
+        structure.field.next = ObjectRef::from_raw(next);
+        self.set_function(
+            export,
+            Function {
+                structure,
+                native,
+                operator_precedence: precedence,
+                flags,
+                ..Function::default()
+            },
+        );
+        export
+    }
+
+    /// Sets a function's data.
+    pub fn set_function(&mut self, export: i32, function: Function) {
+        let data = [vec![0], self.saved(function)].concat();
+        self.set_data(export, data);
+    }
+
+    /// A function in `outer` with code, and no parameters or locals yet
+    /// (see [`set_function`](Builder::set_function)).
+    pub fn function_with_code(&mut self, outer: i32, name: &str, exprs: Vec<Expr>) -> i32 {
+        let class = self.core_class("Function");
+        let export = self.export(class, outer, name);
+        let mut structure = self.structure(name, 0, 0);
+        structure.script = Script { size: 0, exprs };
+        self.set_function(
+            export,
+            Function {
+                structure,
+                ..Function::default()
+            },
+        );
+        export
+    }
+
+    /// A state in `outer` with code.
+    pub fn state_with_code(&mut self, outer: i32, name: &str, exprs: Vec<Expr>) -> i32 {
+        let class = self.core_class("State");
+        let export = self.export(class, outer, name);
+        let mut structure = self.structure(name, 0, 0);
+        structure.script = Script { size: 0, exprs };
+        let data = [
+            vec![0],
+            self.saved(State {
+                structure,
+                ..State::default()
+            }),
+        ]
+        .concat();
+        self.set_data(export, data);
+        export
+    }
+
+    /// A state in `outer`, whose first function is `children`, followed by
+    /// `next`.
+    pub fn state(&mut self, outer: i32, name: &str, children: i32, next: i32) -> i32 {
+        self.state_extending(outer, name, 0, children, next)
+    }
+
+    /// A state that extends another (`state_super`).
+    pub fn state_extending(
+        &mut self,
+        outer: i32,
+        name: &str,
+        state_super: i32,
+        children: i32,
+        next: i32,
+    ) -> i32 {
+        let class = self.core_class("State");
+        let export = self.export(class, outer, name);
+        let mut structure = self.structure(name, state_super, children);
+        structure.field.next = ObjectRef::from_raw(next);
+        let data = [
+            vec![0],
+            self.saved(State {
+                structure,
+                ..State::default()
+            }),
+        ]
+        .concat();
         self.set_data(export, data);
         export
     }

@@ -1,7 +1,12 @@
 //! Textures: the [`Image`] model, compressing it to DXT, writing it as
-//! PNG, TGA or DDS, and reading it from TGA.
+//! PNG, TGA or DDS, and reading it from TGA or DDS.
 
-use usagi_pkg::{Color, Palette, Texture, TextureFormat};
+use std::sync::Arc;
+
+use usagi_pkg::{
+    Color, ObjectRef, Package, Packages, Palette, TEXTURE_MIPS_VERSION, Texture, TextureFormat,
+    Value,
+};
 
 use crate::{Reader, Refused, Unusable, Writer};
 
@@ -131,6 +136,113 @@ impl Image {
         })
     }
 
+    /// The image of a texture object, export `export` of `package`, whose
+    /// class must be `Engine.Texture` itself (a subclass's native data
+    /// doesn't start with a texture's alone). Its format, mask and palette
+    /// are from its tagged properties, read by their declarations in
+    /// `packages`; one that isn't stored has the type's default, as
+    /// `Engine.Texture` declares none of them: `TEXF_P8`, not masked, no
+    /// palette. A palette in another package is found in `packages`.
+    ///
+    /// # Errors
+    ///
+    /// [`Unusable::Unsupported`] for an object that isn't a texture, a
+    /// package older than [`TEXTURE_MIPS_VERSION`], a palette that can't
+    /// be found, and what [`Image::from_texture`] doesn't support.
+    /// [`Unusable::Malformed`] for tags or native data the engine would fail
+    /// on (the texture's or its palette's), and a palette that isn't one.
+    pub fn from_texture_object(
+        packages: &Packages,
+        package: &Arc<Package>,
+        export: usize,
+    ) -> Result<Image, Unusable> {
+        if !is_class(package, export, "Engine.Texture") {
+            return Err(Unusable::Unsupported(format!(
+                "it's a {}, not a Texture",
+                package.class_name(&package.exports()[export])
+            )));
+        }
+        if package.summary.version() < TEXTURE_MIPS_VERSION {
+            return Err(Unusable::Unsupported(format!(
+                "textures before version {} aren't read",
+                TEXTURE_MIPS_VERSION
+            )));
+        }
+        let malformed = |e: usagi_pkg::Error| Unusable::Malformed(e.to_string());
+        let mut format = TextureFormat::P8;
+        let mut masked = false;
+        let mut palette = ObjectRef::Null;
+        let mut properties = packages.properties(package, export).map_err(malformed)?;
+        for property in properties.by_ref() {
+            let property = property.map_err(malformed)?;
+            match (property.name.to_lowercase().as_str(), property.value) {
+                ("format", Value::Byte(value)) => format = TextureFormat::from_byte(value),
+                ("bmasked", Value::Bool(value)) => masked = value,
+                ("palette", Value::Object(value)) => palette = value,
+                _ => {}
+            }
+        }
+        let start = properties.offset();
+        let palette = if palette == ObjectRef::Null || format != TextureFormat::P8 {
+            None
+        } else {
+            Some(read_palette(packages, package, palette)?)
+        };
+        let (texture, _) = package.texture(export, start).map_err(malformed)?;
+        Image::from_texture(&texture, format, palette.as_ref(), masked)
+    }
+
+    /// Of its mipmaps, the largest no taller than `height`; if none is,
+    /// its largest scaled down by a whole factor until it is, keeping its
+    /// shape, as `RGBA8` (each pixel the average of those it covers): an
+    /// image to show, not to save.
+    pub fn thumbnail(&self, height: usize) -> Image {
+        let max_height = height.max(1);
+        if let Some(level) = (self.levels.iter()).position(|level| level.height <= max_height) {
+            return self.level(level);
+        }
+        let rgba: Vec<u8> = match self.pixels() {
+            Pixels::Rgba(rgba) => rgba,
+            Pixels::Gray(gray) => gray.iter().flat_map(|&g| [g, g, g, 255]).collect(),
+            Pixels::Gray16(gray) => (gray.iter())
+                .flat_map(|&g| {
+                    let g = (g >> 8) as u8;
+                    [g, g, g, 255]
+                })
+                .collect(),
+        };
+        let (width, height) = self.size();
+        let scale = height.div_ceil(max_height);
+        let (w, h) = (width.div_ceil(scale), height.div_ceil(scale));
+        let mut data = Vec::with_capacity(w * h * 4);
+        for y in 0..h {
+            for x in 0..w {
+                let (mut sum, mut count) = ([0u32; 4], 0);
+                for sy in y * scale..((y + 1) * scale).min(height) {
+                    for sx in x * scale..((x + 1) * scale).min(width) {
+                        let at = (sy * width + sx) * 4;
+                        for (k, total) in sum.iter_mut().enumerate() {
+                            *total += u32::from(rgba[at + k]);
+                        }
+                        count += 1;
+                    }
+                }
+                // RGBA8 is stored as blue, green, red, alpha.
+                let [r, g, b, a] = sum.map(|total| (total / count) as u8);
+                data.extend([b, g, r, a]);
+            }
+        }
+        Image {
+            format: TextureFormat::Rgba8,
+            levels: vec![Level {
+                width: w,
+                height: h,
+                data,
+            }],
+            palette: Vec::new(),
+        }
+    }
+
     /// The image with only mipmap `level`.
     ///
     /// # Panics
@@ -236,6 +348,41 @@ impl Image {
     fn size(&self) -> (usize, usize) {
         (self.levels[0].width, self.levels[0].height)
     }
+}
+
+/// Whether export `export`'s class is `class` (`Engine.Texture`), in any
+/// case.
+fn is_class(package: &Package, export: usize, class: &str) -> bool {
+    (package.full_path(package.exports()[export].class))
+        .is_some_and(|path| path.eq_ignore_ascii_case(class))
+}
+
+/// The palette `palette`, a reference in `package`, of a texture.
+fn read_palette(
+    packages: &Packages,
+    package: &Arc<Package>,
+    palette: ObjectRef,
+) -> Result<Palette, Unusable> {
+    let reference = package.reference(palette);
+    let scope = packages.resolve(package, palette).ok_or_else(|| {
+        Unusable::Unsupported(format!("its palette, {}, can't be found", reference))
+    })?;
+    if !is_class(&scope.package, scope.export, "Engine.Palette") {
+        return Err(Unusable::Malformed(format!(
+            "its palette, {}, isn't a palette",
+            reference
+        )));
+    }
+    let malformed =
+        |e: usagi_pkg::Error| Unusable::Malformed(format!("its palette, {}: {}", reference, e));
+    let start = scope
+        .package
+        .native_start(scope.export)
+        .map_err(malformed)?;
+    let (palette, _) = (scope.package)
+        .read_native::<Palette>(scope.export, start)
+        .map_err(malformed)?;
+    Ok(palette)
 }
 
 /// A `width`×`height` RGBA image halved in each dimension that's more
@@ -623,5 +770,107 @@ impl Writer<Image> for DdsWriter {
             out.extend(&level.data);
         }
         Ok(())
+    }
+}
+
+/// Reads DDS files of DXT1, DXT3 and DXT5 textures, as UnrealEd's texture
+/// factory does (`UTextureFactory::FactoryCreateBinary` in
+/// `Editor/Src/UnEdFact.cpp`): the file must have `DDSD_LINEARSIZE`, and a
+/// `DXT1`, `DXT3` or `DXT5` four-character code; each mipmap follows the
+/// one before, `max(width, 4) × max(height, 4)` pixels at 4 bits (DXT1) or
+/// 8, with `dwMipMapCount` of them (1 if it's 0). The blocks are kept as
+/// they are: nothing is decoded, so none of it is compressed twice.
+///
+/// Unlike UnrealEd, it refuses what it would misread: cubemaps and volume
+/// textures (whose faces and slices UnrealEd drops without saying), more
+/// mipmaps than a size has, and sizes of 0. Whether a size is a power of two
+/// is for whoever makes a texture of it to say.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DdsReader;
+
+impl Reader<Image> for DdsReader {
+    fn extension(&self) -> &'static str {
+        "dds"
+    }
+
+    /// # Errors
+    ///
+    /// [`Unusable::Unsupported`] for a file that isn't a DDS file, one
+    /// without `DDSD_LINEARSIZE`, a format that isn't `DXT1`, `DXT3` or
+    /// `DXT5`, or a cubemap or volume texture; [`Unusable::Malformed`] for a
+    /// size of 0, more mipmaps than the size has, or a file cut short.
+    fn read(&self, file: &[u8]) -> Result<Image, Unusable> {
+        const HEADER: usize = 128;
+        let Some(header) = file.get(..HEADER).filter(|h| h.starts_with(b"DDS ")) else {
+            return Err(Unusable::Unsupported(
+                "it isn't a DDS file (it has no 128-byte header starting `DDS `)".to_string(),
+            ));
+        };
+        let dword = |at: usize| {
+            u32::from_le_bytes([header[at], header[at + 1], header[at + 2], header[at + 3]])
+        };
+        // `DDS_HEADER`: size, flags, height, width, linear size, depth,
+        // mipmap count, 11 reserved, the pixel format (size, flags, four-
+        // character code, ...), then the caps.
+        let (flags, height, width, count) = (dword(8), dword(12), dword(16), dword(28));
+        if flags & 0x80000 == 0 {
+            return Err(Unusable::Unsupported(
+                "DDSD_LINEARSIZE isn't set, so it isn't compressed".to_string(),
+            ));
+        }
+        let format = match &header[84..88] {
+            b"DXT1" => TextureFormat::Dxt1,
+            b"DXT3" => TextureFormat::Dxt3,
+            b"DXT5" => TextureFormat::Dxt5,
+            other => {
+                return Err(Unusable::Unsupported(format!(
+                    "its format, {:?}, isn't DXT1, DXT3 or DXT5",
+                    String::from_utf8_lossy(other)
+                )));
+            }
+        };
+        // DDSCAPS2_CUBEMAP, and DDSCAPS2_VOLUME.
+        if dword(112) & (0x200 | 0x200000) != 0 {
+            return Err(Unusable::Unsupported(
+                "it's a cubemap or a volume texture".to_string(),
+            ));
+        }
+        let (Some(width), Some(height)) = (
+            usize::try_from(width).ok().filter(|&w| w > 0),
+            usize::try_from(height).ok().filter(|&h| h > 0),
+        ) else {
+            return Err(Unusable::Malformed(format!("it's {}×{}", width, height)));
+        };
+        let count = usize::try_from(count).unwrap_or(usize::MAX).max(1);
+        let most = width.max(height).ilog2() as usize + 1;
+        if count > most {
+            return Err(Unusable::Malformed(format!(
+                "it has {} mipmaps, but {}×{} has {}",
+                count, width, height, most
+            )));
+        }
+        let mut data = &file[HEADER..];
+        let mut levels = Vec::with_capacity(count);
+        for i in 0..count {
+            let (w, h) = ((width >> i).max(1), (height >> i).max(1));
+            let size = bytes_for(format, w, h).expect("a DXT format");
+            let Some(bytes) = data.get(..size) else {
+                return Err(Unusable::Malformed(format!(
+                    "it ends in mipmap {} ({}×{} takes {} bytes)",
+                    i, w, h, size
+                )));
+            };
+            levels.push(Level {
+                width: w,
+                height: h,
+                data: bytes.to_vec(),
+            });
+            data = &data[size..];
+        }
+        Ok(Image {
+            format,
+            levels,
+            palette: Vec::new(),
+        })
     }
 }

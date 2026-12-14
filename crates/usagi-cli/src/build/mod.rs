@@ -22,7 +22,7 @@
 //! lock (see `lock`) before it changes anything.
 
 mod diagnostic;
-pub mod ini;
+pub use usagi_runtime::ini;
 mod localization;
 mod lock;
 mod manifest;
@@ -49,6 +49,11 @@ use progress::Reporter;
 /// or the game directory.
 pub const MANIFEST_FILE_NAME: &str = ".usagi-build.toml";
 
+/// The folder, next to the manifest, where usagi's compiler keeps the
+/// packages it compiles, to use one again when nothing it was made from has
+/// changed (`usagi_compiler::Make::with_cache`).
+pub const CACHE_DIR_NAME: &str = ".usagi-cache";
+
 const EDITOR_SECTION: &str = "Editor.EditorEngine";
 
 pub struct Options {
@@ -66,8 +71,12 @@ pub struct Options {
     /// Export localization with UCC's DumpInt, one UCC per package, rather
     /// than in-process.
     pub ucc_dumpint: bool,
+    pub compiler: crate::cli::Compiler,
     pub debug: bool,
     pub ignore_dependencies: bool,
+    /// With usagi's compiler, use packages compiled before again (see
+    /// `CACHE_DIR_NAME`).
+    pub cache: bool,
     pub check: bool,
     pub strict: bool,
     /// How many files to parse, or UCC processes to run, at once.
@@ -79,6 +88,9 @@ pub struct Options {
     pub wine: String,
     pub version: Option<String>,
     pub version_class: Option<PathBuf>,
+    /// Font files and folders, relative to the root, looked in before the
+    /// system's (`build.fonts`).
+    pub fonts: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -158,28 +170,7 @@ impl Locks {
     }
 }
 
-/// Finds the entry called `name` in `dir`, ignoring case, the way Windows
-/// (and so UCC) would, with its name as it is in `dir`: one in exactly
-/// `name`'s case if there is one. (On a file system that ignores case,
-/// `dir.join(name)` exists whatever the entry's case.)
-pub(crate) fn find_ci(dir: &Path, name: &str) -> Option<PathBuf> {
-    let exact = dir.join(name);
-    let Ok(entries) = fs::read_dir(dir) else {
-        return exact.exists().then_some(exact);
-    };
-    let mut found = None;
-    for entry in entries.flatten() {
-        let entry_name = entry.file_name();
-        match entry_name.to_str() {
-            Some(n) if n == name => return Some(exact),
-            Some(n) if found.is_none() && n.eq_ignore_ascii_case(name) => {
-                found = Some(entry.path())
-            }
-            _ => {}
-        }
-    }
-    found.or_else(|| exact.exists().then_some(exact))
-}
+pub(crate) use usagi_runtime::game::find_ci;
 
 /// Moves a file, copying it if it can't be renamed (e.g. across devices).
 fn move_file(from: &Path, to: &Path) -> io::Result<()> {
@@ -324,7 +315,8 @@ pub fn run(options: &Options) -> Result<bool, String> {
             .version
             .as_deref()
             .ok_or("build.version-class is set, but build.version isn't")?;
-        version::write_class(&root, &root.join(class_path), version)?;
+        let builder = version::Builder::new(options.compiler, &sys_dir);
+        version::write_class(&root, &root.join(class_path), version, &builder)?;
     }
 
     let mut target = match &options.mod_name {
@@ -379,18 +371,26 @@ pub fn run(options: &Options) -> Result<bool, String> {
             }
         }
     }
-    let ucc = ucc::Ucc::find(&target.sys_dir, &options.wine)?;
+    let use_ucc = options.compiler == crate::cli::Compiler::Ucc;
+    let ucc = if use_ucc || options.ucc_dumpint {
+        Some(ucc::Ucc::find(&target.sys_dir, &options.wine)?)
+    } else {
+        None
+    };
     // With UCC's DumpInt, each as soon as it's compiled, while UCC compiles
     // the rest: leaving one of the `jobs` for UCC until it's done.
     let mut exports = None;
     if dumpint && options.ucc_dumpint {
         let ticker = reporter.dumpint_started(changed.len());
-        let exporter = ucc.exporter(
-            &target.ucc_args,
-            options.jobs,
-            options.jobs.saturating_sub(1),
-            ticker.clone(),
-        );
+        let exporter = ucc
+            .as_ref()
+            .expect("UCC is found for its DumpInt")
+            .exporter(
+                &target.ucc_args,
+                options.jobs,
+                options.jobs.saturating_sub(1),
+                ticker.clone(),
+            );
         exports = Some((exporter, ticker));
     }
 
@@ -425,14 +425,25 @@ pub fn run(options: &Options) -> Result<bool, String> {
             exporter.push(name);
         }
     };
-    let status = ucc.run_streaming(&make_args, &mut |line| {
-        if let Some(package) = progress::heading(line) {
-            export_compiled(compiling.replace(package.to_string()));
-        }
-        if !diagnostic::is_ignored(line) {
-            reporter.ucc_line(&rewriter.rewrite(line))
-        }
-    })?;
+    let status = if use_ucc {
+        let ucc = ucc.as_ref().expect("UCC is found to compile");
+        Some(ucc.run_streaming(&make_args, &mut |line| {
+            if let Some(package) = progress::heading(line) {
+                export_compiled(compiling.replace(package.to_string()));
+            }
+            if !diagnostic::is_ignored(line) {
+                reporter.ucc_line(&rewriter.rewrite(line))
+            }
+        })?)
+    } else {
+        usagi_make(&target, &to_compile, options, &root, &mut |line| {
+            if let Some(package) = progress::heading(line) {
+                export_compiled(compiling.replace(package.to_string()));
+            }
+            reporter.ucc_line(line)
+        })?;
+        None
+    };
     export_compiled(compiling.take());
 
     // Exports write their own logs (`-LOG=`), not UCC.log, but in case one
@@ -510,9 +521,86 @@ pub fn run(options: &Options) -> Result<bool, String> {
     target.manifest.write(&target.manifest_path)?;
 
     let failed = to_compile.len() - compiled.len();
-    let ucc_failed = (failed > 0 && !status.success()).then_some(status);
+    let ucc_failed = status.filter(|status| failed > 0 && !status.success());
     reporter.finish(compiled.len(), failed, up_to_date, ucc_failed);
     Ok(failed == 0)
+}
+
+/// Compiles `packages` with usagi's compiler, in `EditPackages` order, as
+/// UCC would: each is written to the game's `System` folder, and a package
+/// that fails to compile is reported and leaves no file. `line` gets what
+/// UCC would print, so the progress output follows it.
+fn usagi_make(
+    target: &Target,
+    packages: &[&Package],
+    options: &Options,
+    root: &Path,
+    line: &mut dyn FnMut(&str),
+) -> Result<(), String> {
+    let dir = match &options.mod_name {
+        Some(mod_name) => root.join(mod_name),
+        None => root.to_path_buf(),
+    };
+    let game = usagi_runtime::Game::find(&dir)
+        .ok_or_else(|| format!("{}: not a game or mod", dir.display()))?;
+    let system_ini =
+        Ini::read(&target.ini_path).map_err(|e| format!("{}: {}", target.ini_path.display(), e))?;
+    let user_ini = target
+        .ini_path
+        .file_stem()
+        .map(|stem| format!("{}User.ini", stem.to_string_lossy()))
+        .and_then(|file| Ini::read(&target.ini_path.with_file_name(file)).ok());
+    let mut make =
+        usagi_compiler::Make::new(&game, &target.packages, &system_ini, user_ini.as_ref());
+    // Strict: an object reference that several objects match is an error.
+    make.strict = options.strict;
+    make = make.with_fonts(options.fonts.iter().map(|f| root.join(f)).collect());
+    if options.cache {
+        let dir = target.manifest_path.with_file_name(CACHE_DIR_NAME);
+        // A clean build compiles everything again.
+        if options.clean && dir.is_dir() {
+            fs::remove_dir_all(&dir).map_err(|e| format!("{}: {}", dir.display(), e))?;
+        }
+        // It's only of use on this machine.
+        if fs::create_dir_all(&dir).is_ok() {
+            let _ = fs::write(dir.join(".gitignore"), "*\n");
+        }
+        make = make.with_cache(dir);
+    }
+    // Each package's sources are parsed while the ones before it compile.
+    make.parse_ahead(
+        packages
+            .iter()
+            .filter_map(|p| find_ci(root, &p.name).and_then(|dir| find_ci(&dir, "Classes")))
+            .collect(),
+    );
+    let kind = if options.debug { "Debug" } else { "Release" };
+    for package in packages {
+        line(&format!(
+            "--------------------{} - {}--------------------",
+            package.name, kind
+        ));
+        let classes = find_ci(root, &package.name).and_then(|dir| find_ci(&dir, "Classes"));
+        let Some(classes) = classes else {
+            line(&format!("Error: {}: no Classes folder", package.name));
+            break;
+        };
+        // Warnings and each class's progress, as UCC prints them.
+        let output = std::cell::RefCell::new(&mut *line);
+        let result = make.package(
+            &package.name,
+            &classes,
+            &target.sys_dir,
+            &mut |warning| (output.borrow_mut())(&warning),
+            &mut |progress| (output.borrow_mut())(progress),
+        );
+        if let Err(message) = result {
+            line(&format!("Error: {message}"));
+            // Later packages need this one.
+            break;
+        }
+    }
+    Ok(())
 }
 
 /// Moves a file UCC wrote into `out_dir`, if there is one.
@@ -860,7 +948,9 @@ fn check_sources(
 ) -> Result<bool, String> {
     let files: Vec<PathBuf> = packages.iter().flat_map(|p| p.files.clone()).collect();
     let never = |_: &Path, _| false;
+    let precedences = crate::config::game_precedences(&options.root);
     let check_options = CheckOptions {
+        precedences: &precedences,
         strict: options.strict,
         lint: false,
         ast: false,
@@ -888,7 +978,7 @@ fn check_sources(
     )
     .map_err(|e| e.to_string())?;
     println!(
-        "Not compiling: {} {} didn't parse (use --no-check to compile anyway)",
+        "Not compiling: {} {} didn't parse (leave out --check to compile anyway)",
         reports.len(),
         if reports.len() == 1 { "file" } else { "files" }
     );
@@ -898,23 +988,6 @@ fn check_sources(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn find_ci_gives_the_name_on_disk() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let root = dir.path();
-        fs::write(root.join("loc.INT"), "").unwrap();
-        assert_eq!(find_ci(root, "Loc.int"), Some(root.join("loc.INT")));
-        assert_eq!(find_ci(root, "Other.int"), None);
-        assert_eq!(find_ci(&root.join("Nowhere"), "Loc.int"), None);
-        // An entry in exactly its case, where there's one (a file system
-        // that keeps case apart can have both).
-        fs::write(root.join("Loc.int"), "").unwrap();
-        if fs::read_dir(root).unwrap().count() == 2 {
-            assert_eq!(find_ci(root, "Loc.int"), Some(root.join("Loc.int")));
-            assert_eq!(find_ci(root, "loc.INT"), Some(root.join("loc.INT")));
-        }
-    }
 
     #[test]
     fn crc_covers_names_and_contents() {

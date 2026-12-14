@@ -295,3 +295,158 @@ fn sound_groups_are_their_sounds_or_their_package() {
     assert_eq!(bytes, [4, b'P', b'k', b'g', 0]);
     assert_eq!(loaded::<SoundGroup>(&package, &bytes, 0), group);
 }
+
+fn sized(u: i32, v: i32, bytes: usize) -> Mipmap {
+    Mipmap {
+        data: LazyArray {
+            seek_pos: None,
+            items: vec![0; bytes],
+        },
+        u_size: u,
+        v_size: v,
+        u_bits: u.ilog2() as u8,
+        v_bits: v.ilog2() as u8,
+    }
+}
+
+fn spec(format: TextureFormat, size: i32) -> usagi_pkg::TextureSpec {
+    usagi_pkg::TextureSpec {
+        format,
+        u_size: size,
+        v_size: size,
+        u_bits: size.ilog2() as u8,
+        v_bits: size.ilog2() as u8,
+        u_clamp: size,
+        v_clamp: size,
+        has_palette: format == TextureFormat::P8,
+    }
+}
+
+#[test]
+fn mipmap_sizes_are_what_the_renderer_uploads() {
+    use TextureFormat::*;
+    assert_eq!(Rgba8.mip_bytes(4, 2), Some(32));
+    assert_eq!(G16.mip_bytes(4, 2), Some(16));
+    assert_eq!(P8.mip_bytes(4, 2), Some(8));
+    assert_eq!(L8.mip_bytes(4, 2), Some(8));
+    assert_eq!(Dxt1.mip_bytes(8, 8), Some(32));
+    assert_eq!(Dxt3.mip_bytes(8, 8), Some(64));
+    assert_eq!(Dxt5.mip_bytes(8, 4), Some(32));
+    // A block is 4 by 4, so a smaller side counts as 4.
+    assert_eq!(Dxt1.mip_bytes(1, 1), Some(8));
+    assert_eq!(Dxt5.mip_bytes(2, 1), Some(16));
+    assert_eq!(Rgba7.mip_bytes(4, 2), Some(32));
+    assert_eq!(Rgb16.mip_bytes(4, 2), Some(16));
+    assert_eq!(Rgb8.mip_bytes(4, 2), Some(24));
+    for format in [NoData, RrrGggBbb, Unknown(40)] {
+        assert_eq!(format.mip_bytes(4, 4), None, "{:?}", format);
+    }
+}
+
+#[test]
+fn a_texture_that_meets_the_requirements_has_no_problems() {
+    let rgba = Texture {
+        mips: vec![sized(4, 4, 64), sized(2, 2, 16), sized(1, 1, 4)],
+    };
+    assert!(rgba.problems(&spec(TextureFormat::Rgba8, 4)).is_empty());
+    // A chain that stops early, and DXT's block minimum.
+    let dxt = Texture {
+        mips: vec![sized(8, 8, 64), sized(4, 4, 16), sized(2, 2, 16)],
+    };
+    assert!(dxt.problems(&spec(TextureFormat::Dxt3, 8)).is_empty());
+    // A mipmap after the first with no data is tolerated.
+    let empty = Texture {
+        mips: vec![sized(2, 2, 4), sized(1, 1, 0)],
+    };
+    assert!(empty.problems(&spec(TextureFormat::P8, 2)).is_empty());
+    // Not square, so the smaller side stops halving at 1.
+    let wide = Texture {
+        mips: vec![sized(4, 1, 16), sized(2, 1, 8), sized(1, 1, 4)],
+    };
+    let mut wide_spec = spec(TextureFormat::Rgba8, 4);
+    wide_spec.v_size = 1;
+    wide_spec.v_bits = 0;
+    wide_spec.v_clamp = 1;
+    assert!(wide.problems(&wide_spec).is_empty());
+}
+
+fn problems(texture: &Texture, spec: &usagi_pkg::TextureSpec) -> String {
+    texture.problems(spec).join(" | ")
+}
+
+#[test]
+fn what_the_engine_would_get_wrong_is_reported() {
+    let good = Texture {
+        mips: vec![sized(4, 4, 64)],
+    };
+    let rgba = spec(TextureFormat::Rgba8, 4);
+
+    let mut s = rgba.clone();
+    s.u_size = 3;
+    assert!(problems(&good, &s).contains("USize 3 isn't a power of two"));
+    s.u_size = 0;
+    assert!(problems(&good, &s).contains("USize 0 isn't"));
+    let mut s = rgba.clone();
+    s.v_bits = 3;
+    assert!(problems(&good, &s).contains("VBits is 3, but VSize 4 is 2^2"));
+    let mut s = rgba.clone();
+    s.u_clamp = 5;
+    s.v_clamp = -1;
+    let found = problems(&good, &s);
+    assert!(
+        found.contains("UClamp 5 isn't between 0 and USize 4"),
+        "{}",
+        found
+    );
+    assert!(found.contains("VClamp -1"), "{}", found);
+
+    let mut s = spec(TextureFormat::Rgb8, 4);
+    s.has_palette = false;
+    assert!(problems(&good, &s).contains("TEXF_RGB8 can't be uploaded"));
+    // `L8` has a size, and no way to be drawn.
+    let mut l8 = spec(TextureFormat::L8, 4);
+    l8.has_palette = false;
+    assert!(problems(&good, &l8).contains("TEXF_L8 can't be uploaded"));
+    assert!(!problems(&good, &spec(TextureFormat::P8, 4)).is_empty());
+    let mut s = spec(TextureFormat::P8, 4);
+    s.has_palette = false;
+    assert!(problems(&good, &s).contains("P8 texture has no palette"));
+    let mut s = rgba.clone();
+    s.has_palette = true;
+    assert!(problems(&good, &s).contains("RGBA8 texture has a palette"));
+
+    assert!(problems(&Texture::default(), &rgba).contains("no mipmaps"));
+    // A mipmap's size, its bits, and its bytes.
+    let wrong_size = Texture {
+        mips: vec![sized(4, 4, 64), sized(4, 4, 16)],
+    };
+    assert!(problems(&wrong_size, &rgba).contains("mipmap 1 is 4 by 4, not 2 by 2"));
+    let mut bits = sized(2, 2, 16);
+    bits.u_bits = 3;
+    let wrong_bits = Texture {
+        mips: vec![sized(4, 4, 64), bits],
+    };
+    assert!(problems(&wrong_bits, &rgba).contains("mipmap 1's bits are 3 and 1, not 1 and 1"));
+    let wrong_bytes = Texture {
+        mips: vec![sized(4, 4, 63)],
+    };
+    assert!(
+        problems(&wrong_bytes, &rgba)
+            .contains("mipmap 0 has 63 bytes, but 4 by 4 in TEXF_RGBA8 needs 64")
+    );
+    // The first mipmap can't be empty.
+    let first_empty = Texture {
+        mips: vec![sized(4, 4, 0)],
+    };
+    assert!(problems(&first_empty, &rgba).contains("mipmap 0 has 0 bytes"));
+}
+
+#[test]
+fn a_chain_longer_than_a_texture_is_deep_is_reported_by_size() {
+    // Mipmap 40 would be shifted by more than a size has bits.
+    let texture = Texture {
+        mips: (0..40).map(|_| sized(1, 1, 4)).collect(),
+    };
+    let found = texture.problems(&spec(TextureFormat::Rgba8, 1));
+    assert!(found.is_empty(), "{:?}", found);
+}

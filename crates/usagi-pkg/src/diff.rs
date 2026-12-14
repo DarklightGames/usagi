@@ -8,16 +8,83 @@
 //! change every time a package is saved, even when nothing else does (the
 //! GUID, the generations, where the tables and each object's data are, and
 //! each export's index): they're compared too, and marked as volatile.
+//!
+//! Classes and the objects of their scripts (functions, states, structs,
+//! property declarations, enums, constants and text buffers) are compared
+//! by what they declare, as named values, and by their code, disassembled
+//! ([`disasm`](crate::disasm)). Where their source is (lines, positions in
+//! the text) is compared only if [`Options::positions`] asks for it.
+//!
+//! Names are compared in any case, as the engine compares them, unless
+//! [`Options::match_case`] asks otherwise: the same name may be spelled
+//! differently in two packages (a package keeps the spelling its compiler
+//! saw first). So are object paths and labels; strings keep their case.
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::archive::NameRef;
+use crate::declaration::declared;
+use crate::disasm::NativeFunction;
 use crate::volatile::VOLATILE_PROPERTIES;
 use crate::{
     Error, Generation, Guid, Heritage, ObjectFlags, ObjectRef, Package, PackageFlags, Packages,
     Sound, SoundGroup, Texture,
 };
+
+/// What to compare.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Options {
+    /// Where classes' and their script objects' source is: their lines and
+    /// text positions, and the lines in their code.
+    pub positions: bool,
+    /// Names, object paths and labels in the case they're spelled in, not
+    /// in any case.
+    pub match_case: bool,
+}
+
+impl Options {
+    /// The disassembler's options for these.
+    fn disasm(self) -> crate::disasm::Options {
+        crate::disasm::Options {
+            positions: self.positions,
+        }
+    }
+
+    /// Whether two texts are the same: in any case unless `match_case`,
+    /// but for what's in double quotes. With `escapes`, `\` escapes the
+    /// character after it in quotes, as the disassembler and UnrealScript
+    /// write strings; without, as T3D writes them (with no escapes), quotes
+    /// end at a `"` at the end of the text or before a `,` or `)`.
+    fn same(self, a: &str, b: &str, escapes: bool) -> bool {
+        a == b || (!self.match_case && fold(a, escapes) == fold(b, escapes))
+    }
+}
+
+/// `text` lower-cased, but for what's in double quotes (see
+/// [`Options::same`]).
+fn fold(text: &str, escapes: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    let (mut quoted, mut escaped) = (false, false);
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if !quoted {
+            quoted = c == '"';
+            out.extend(c.to_lowercase());
+            continue;
+        }
+        if escaped {
+            escaped = false;
+        } else if escapes && c == '\\' {
+            escaped = true;
+        } else if c == '"' {
+            quoted = !escapes && !matches!(chars.peek(), None | Some(',' | ')'));
+        }
+        out.push(c);
+    }
+    out
+}
 
 /// A value that differs between the old package and the new.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,6 +220,14 @@ impl SetDiff {
     }
 }
 
+/// A line of code: as it's shown, and what's compared (without notes, such
+/// as the names of native functions, which depend on the packages found).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeLine {
+    pub key: String,
+    pub text: String,
+}
+
 /// An export added, removed or changed.
 #[derive(Debug)]
 pub struct ExportDiff {
@@ -191,6 +266,13 @@ pub struct ExportDiff {
     /// rest of the package does. Not compared for script
     /// objects, or if the properties of either couldn't all be read.
     pub native: Option<Change<usize>>,
+    /// What a class or script object declares (see
+    /// [`is_script_object`]) that differs: named values (`FunctionFlags`,
+    /// `Children`, ...), as properties are.
+    pub declaration: Vec<PropertyDiff>,
+    /// A class's, state's, function's or struct's code, as the lines of its
+    /// [listing](crate::disasm::Listing::lines), if what's stored differs.
+    pub code: Option<Change<Vec<CodeLine>>>,
     /// Why the old object's properties couldn't all be read.
     pub old_error: Option<Error>,
     /// Why the new object's properties couldn't all be read.
@@ -210,6 +292,8 @@ impl ExportDiff {
             encoded_size: None,
             properties: Vec::new(),
             native: None,
+            declaration: Vec::new(),
+            code: None,
             old_error: None,
             new_error: None,
         }
@@ -234,6 +318,8 @@ impl ExportDiff {
             || self.super_struct.is_some()
             || self.properties.iter().any(|p| !p.is_volatile())
             || self.native.is_some()
+            || !self.declaration.is_empty()
+            || self.code.is_some()
             || self.old_error.is_some()
             || self.new_error.is_some()
             || volatile
@@ -264,14 +350,44 @@ impl PropertyDiff {
     }
 }
 
+/// What export `export` declares, if it's a class or a script object (see
+/// [`is_script_object`]), as named values in a fixed order for each kind
+/// of object (`FunctionFlags`, `Native`, `Children`, ...): what's compared
+/// of it. With `options.positions`, where its source is too.
+///
+/// # Errors
+///
+/// [`Error::InvalidData`] if its data can't be read.
+pub fn declaration(
+    package: &Package,
+    export: usize,
+    natives: &dyn crate::disasm::Natives,
+    options: crate::disasm::Options,
+) -> crate::Result<Vec<(String, String)>> {
+    Ok(declared(package, export, natives, options)?.fields)
+}
+
 /// Compares two packages.
 pub fn diff(old: &Side, new: &Side) -> PackageDiff {
+    diff_with(old, new, Options::default())
+}
+
+/// Compares two packages, as `options` asks.
+pub fn diff_with(old: &Side, new: &Side, options: Options) -> PackageDiff {
     PackageDiff {
         summary: summary(old.package, new.package),
         dependencies: SetDiff::of(dependencies(old.package), dependencies(new.package)),
         imports: SetDiff::of(imports(old.package), imports(new.package)),
-        exports: exports(old, new),
+        exports: exports(old, new, options),
     }
+}
+
+/// The two packages' natives, worked out when a class or script object
+/// is first compared.
+struct Context {
+    options: Options,
+    old: OnceCell<HashMap<u16, Vec<NativeFunction>>>,
+    new: OnceCell<HashMap<u16, Vec<NativeFunction>>>,
 }
 
 fn summary(old: &Package, new: &Package) -> SummaryDiff {
@@ -350,7 +466,12 @@ pub fn is_script_object(package: &Package, export: usize) -> bool {
         || ["function", "state", "struct", "enum", "const", "textbuffer"].contains(&name.as_str())
 }
 
-fn exports(old: &Side, new: &Side) -> Vec<ExportDiff> {
+fn exports(old: &Side, new: &Side, options: Options) -> Vec<ExportDiff> {
+    let context = Context {
+        options,
+        old: OnceCell::new(),
+        new: OnceCell::new(),
+    };
     let selected = |side: &Side| -> Vec<usize> {
         match side.exports {
             Some(exports) => exports.to_vec(),
@@ -372,7 +493,7 @@ fn exports(old: &Side, new: &Side) -> Vec<ExportDiff> {
             .map(|old| old.remove(0));
         let diff = match i {
             None => ExportDiff::new(reference, None, Some(j)),
-            Some(i) => changed(old, i, new, j, reference),
+            Some(i) => changed(old, i, new, j, reference, &context),
         };
         diffs.push((key, diff));
     }
@@ -391,25 +512,38 @@ fn exports(old: &Side, new: &Side) -> Vec<ExportDiff> {
 }
 
 /// An export in both packages, compared.
-fn changed(old: &Side, i: usize, new: &Side, j: usize, reference: String) -> ExportDiff {
+fn changed(
+    old: &Side,
+    i: usize,
+    new: &Side,
+    j: usize,
+    reference: String,
+    context: &Context,
+) -> ExportDiff {
     let (o, n) = (&old.package.exports()[i], &new.package.exports()[j]);
     let super_path = |package: &Package, object: ObjectRef| package.reference(object);
     let mut diff = ExportDiff {
         flags: Change::of(o.flags, n.flags),
-        super_struct: Change::of(
-            super_path(old.package, o.super_struct),
-            super_path(new.package, n.super_struct),
-        ),
+        super_struct: {
+            let (a, b) = (
+                super_path(old.package, o.super_struct),
+                super_path(new.package, n.super_struct),
+            );
+            (!context.options.same(&a, &b, false)).then_some(Change { old: a, new: b })
+        },
         offset: Change::of(o.serial_offset, n.serial_offset),
         ..ExportDiff::new(reference, Some(i), Some(j))
     };
     if is_script_object(new.package, j) {
+        script(old, i, new, j, context, &mut diff);
         return diff;
     }
     diff.size = Change::of(o.serial_size, n.serial_size);
     let old_object = Object::read(old, i);
     let new_object = Object::read(new, j);
-    diff.properties = properties(&old_object.properties, &new_object.properties);
+    diff.properties = properties(&old_object.properties, &new_object.properties, |_, a, b| {
+        context.options.same(a, b, false)
+    });
     for property in &mut diff.properties {
         property.volatile = volatile_reason(new, j, &property.name);
     }
@@ -423,17 +557,71 @@ fn changed(old: &Side, i: usize, new: &Side, j: usize, reference: String) -> Exp
     }
     diff.old_error = old_object.error;
     diff.new_error = new_object.error;
-    // The same properties and native data, of a different size: only how
-    // references and names are stored changed (a compact index of another
-    // size). Not for a class, whose own data isn't compared.
+    // A class's own data: what it declares, and its code.
+    if n.class == ObjectRef::Null {
+        script(old, i, new, j, context, &mut diff);
+    }
+    // The same properties, native data, declaration and code, of a
+    // different size: only how references and names are stored changed (a
+    // compact index of another size).
     let same = diff.properties.iter().all(PropertyDiff::is_volatile)
         && diff.native.is_none()
+        && diff.declaration.is_empty()
+        && diff.code.is_none()
         && diff.old_error.is_none()
         && diff.new_error.is_none();
-    if same && n.class != ObjectRef::Null {
+    if same {
         diff.encoded_size = diff.size.take();
     }
     diff
+}
+
+/// What a class or script object declares, and its code, compared. Errors
+/// reading them are kept if there's none already.
+fn script(old: &Side, i: usize, new: &Side, j: usize, context: &Context, diff: &mut ExportDiff) {
+    let old_natives = context
+        .old
+        .get_or_init(|| old.packages.natives(old.package));
+    let new_natives = context
+        .new
+        .get_or_init(|| new.packages.natives(new.package));
+    let options = context.options;
+    let a = declared(old.package, i, old_natives, options.disasm());
+    let b = declared(new.package, j, new_natives, options.disasm());
+    match (a, b) {
+        (Ok(mut a), Ok(mut b)) => {
+            // A comment is a string; a constant's value is source text,
+            // with UnrealScript's escapes; the rest have no strings.
+            diff.declaration = properties(&a.fields, &b.fields, |name, x, y| match name {
+                "Comment" => x == y,
+                _ => options.same(x, y, true),
+            });
+            // Lines compared, and diffed, by their keys in any case.
+            if !options.match_case {
+                for line in a.code.iter_mut().chain(b.code.iter_mut()).flatten() {
+                    line.key = fold(&line.key, true);
+                }
+            }
+            let keys = |code: &Option<Vec<CodeLine>>| -> Option<Vec<String>> {
+                code.as_ref()
+                    .map(|lines| lines.iter().map(|l| l.key.clone()).collect())
+            };
+            if keys(&a.code) != keys(&b.code) {
+                diff.code = Some(Change {
+                    old: a.code.unwrap_or_default(),
+                    new: b.code.unwrap_or_default(),
+                });
+            }
+        }
+        (a, b) => {
+            if let Err(e) = a {
+                diff.old_error.get_or_insert(e);
+            }
+            if let Err(e) = b {
+                diff.new_error.get_or_insert(e);
+            }
+        }
+    }
 }
 
 /// An export's properties as T3D, and its native data.
@@ -607,8 +795,13 @@ fn volatile_reason(side: &Side, export: usize, t3d_name: &str) -> Option<&'stati
         .map(|p| p.reason)
 }
 
-/// The properties added, removed or changed, by name in any case.
-fn properties(old: &[(String, String)], new: &[(String, String)]) -> Vec<PropertyDiff> {
+/// The properties added, removed or changed, by name in any case, their
+/// values compared by `same(name, old, new)`.
+fn properties(
+    old: &[(String, String)],
+    new: &[(String, String)],
+    same: impl Fn(&str, &str, &str) -> bool,
+) -> Vec<PropertyDiff> {
     let find = |list: &[(String, String)], name: &str| {
         list.iter()
             .find(|(n, _)| n.eq_ignore_ascii_case(name))
@@ -617,7 +810,10 @@ fn properties(old: &[(String, String)], new: &[(String, String)]) -> Vec<Propert
     let mut diffs = Vec::new();
     for (name, value) in new {
         let old_value = find(old, name);
-        if old_value.as_ref() != Some(value) {
+        if !old_value
+            .as_ref()
+            .is_some_and(|old_value| same(name, old_value, value))
+        {
             diffs.push(PropertyDiff {
                 name: name.clone(),
                 old: old_value,

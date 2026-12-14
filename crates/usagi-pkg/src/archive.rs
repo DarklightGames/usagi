@@ -138,6 +138,21 @@ impl Serialize for NameRef {
     }
 }
 
+/// Plain values, for arrays of them (`TArray<_WORD>`, `TArray<INT>`, ...).
+macro_rules! plain {
+    ($($t:ty => $method:ident),*) => {
+        $(
+            impl Serialize for $t {
+                fn serialize(&mut self, ar: &mut dyn Archive) -> Result<()> {
+                    ar.$method(self, stringify!($t))
+                }
+            }
+        )*
+    };
+}
+
+plain!(u8 => u8, u16 => u16, u32 => u32, u64 => u64, i32 => i32, f32 => f32);
+
 impl Serialize for ObjectRef {
     fn serialize(&mut self, ar: &mut dyn Archive) -> Result<()> {
         ar.object(self, "object reference")
@@ -220,6 +235,22 @@ impl Serialize for FString {
     }
 }
 
+/// An element of a [`LazyArray`]: how an array of them is read and written.
+/// Bytes are read in one go; anything else one at a time.
+pub trait LazyItem: Serialize {
+    fn array(ar: &mut dyn Archive, items: &mut Vec<Self>, what: &'static str) -> Result<()> {
+        ar.array_of(items, what)
+    }
+}
+
+impl LazyItem for u8 {
+    fn array(ar: &mut dyn Archive, items: &mut Vec<Self>, what: &'static str) -> Result<()> {
+        byte_array(ar, items, what)
+    }
+}
+
+impl LazyItem for u16 {}
+
 /// A `TLazyArray` (`Core/Inc/UnTemplate.h`): an array the engine can skip
 /// when it loads the object, and load later. From version 62 it's preceded
 /// by `SeekPos`, the absolute file offset of its end, from which the engine
@@ -232,22 +263,25 @@ pub struct LazyArray<T> {
     pub items: Vec<T>,
 }
 
-impl Serialize for LazyArray<u8> {
+impl<T: LazyItem> Serialize for LazyArray<T> {
     fn serialize(&mut self, ar: &mut dyn Archive) -> Result<()> {
         if ar.version() <= 61 {
             // Only the array: the engine works out where it ends.
-            return byte_array(ar, &mut self.items, "lazy array");
+            return T::array(ar, &mut self.items, "lazy array");
         }
         let at = ar.pos();
         if !ar.is_loading() {
-            let count = i32::try_from(self.items.len()).expect("fewer than 2^31 bytes");
-            let end = ar.file_offset() + at + 4 + compact_index(count).len() + self.items.len();
+            // Where it ends: after `SeekPos` and the array, written as it
+            // will be.
+            let mut array = Saver::new(ar.version(), ar.licensee_version());
+            T::array(&mut array, &mut self.items, "lazy array")?;
+            let end = ar.file_offset() + at + 4 + array.into_bytes().len();
             self.seek_pos = Some(i32::try_from(end).expect("a file smaller than 2 GiB"));
         }
         let seek_pos = self.seek_pos.get_or_insert(0);
         ar.i32(seek_pos, "lazy array")?;
         let seek_pos = i64::from(*seek_pos);
-        byte_array(ar, &mut self.items, "lazy array")?;
+        T::array(ar, &mut self.items, "lazy array")?;
         if ar.is_loading() {
             // The engine carries on from `SeekPos`: skip to it.
             let end = (ar.file_offset() + ar.pos()) as i64;
@@ -385,12 +419,28 @@ impl Archive for Loader<'_> {
     }
 }
 
+/// What a [`Saver`] does with the references it writes: see them (to count
+/// uses, as `FArchiveSaveTagImports` does) or write others in their place
+/// (as the engine's tables are in another order).
+pub trait SaveHooks: Send + Sync {
+    /// The object reference to write for `object`.
+    fn object(&self, object: ObjectRef) -> ObjectRef {
+        object
+    }
+
+    /// The name to write for `name`.
+    fn name(&self, name: NameRef) -> NameRef {
+        name
+    }
+}
+
 /// Writes values, as the engine saves them.
 pub struct Saver {
     bytes: Vec<u8>,
     version: u16,
     licensee_version: u16,
     file_offset: usize,
+    hooks: Option<std::sync::Arc<dyn SaveHooks>>,
 }
 
 impl Saver {
@@ -401,7 +451,13 @@ impl Saver {
             version,
             licensee_version,
             file_offset: 0,
+            hooks: None,
         }
+    }
+
+    /// The same saver, whose references go through `hooks`.
+    pub fn hooked(self, hooks: Option<std::sync::Arc<dyn SaveHooks>>) -> Self {
+        Saver { hooks, ..self }
     }
 
     /// The same saver, for data that will be at `file_offset` in the file.
@@ -410,6 +466,34 @@ impl Saver {
             file_offset,
             ..self
         }
+    }
+
+    /// Writes a `u32`. Unlike [`Archive::u32`], it can't fail: a saver has
+    /// nowhere to run out of.
+    pub(crate) fn put_u32(&mut self, value: u32) {
+        self.bytes.extend_from_slice(&value.to_le_bytes());
+    }
+
+    /// Writes an `i32`.
+    pub(crate) fn put_i32(&mut self, value: i32) {
+        self.bytes.extend_from_slice(&value.to_le_bytes());
+    }
+
+    /// Writes bytes as they are.
+    pub(crate) fn put_bytes(&mut self, bytes: &[u8]) {
+        self.bytes.extend_from_slice(bytes);
+    }
+
+    /// Writes a compact index.
+    pub(crate) fn put_index(&mut self, value: i32) {
+        self.bytes.extend(compact_index(value));
+    }
+
+    /// Writes a value, which a saver never fails to.
+    pub(crate) fn put<T: Serialize>(&mut self, mut value: T) {
+        value
+            .serialize(self)
+            .expect("a saver has nowhere to run out of");
     }
 
     /// What has been written.
@@ -455,7 +539,20 @@ impl Archive for Saver {
     }
 
     fn object(&mut self, value: &mut ObjectRef, _: &'static str) -> Result<()> {
-        self.bytes.extend(compact_index(value.raw()));
+        let written = match &self.hooks {
+            Some(hooks) => hooks.object(*value),
+            None => *value,
+        };
+        self.bytes.extend(compact_index(written.raw()));
+        Ok(())
+    }
+
+    fn name(&mut self, value: &mut NameRef, _: &'static str) -> Result<()> {
+        let written = match &self.hooks {
+            Some(hooks) => hooks.name(*value),
+            None => *value,
+        };
+        self.bytes.extend(compact_index(written.0));
         Ok(())
     }
 
@@ -472,7 +569,7 @@ impl Archive for Saver {
 /// FCompactIndex&)` in `Core/Src/UnObj.cpp`): the sign and 6 bits, then up
 /// to three bytes of 7 bits and one of 8, least significant first, each
 /// with a bit saying whether another follows.
-fn compact_index(value: i32) -> Vec<u8> {
+pub(crate) fn compact_index(value: i32) -> Vec<u8> {
     let mut v = value.unsigned_abs();
     let mut b0 = if value < 0 { 0x80 } else { 0 };
     if v < 0x40 {

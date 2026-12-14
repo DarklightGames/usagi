@@ -15,8 +15,9 @@ scripting language of Unreal Engine 2.
 |-----------|-------|------------------|
 | Library | [`usagi-core`](crates/usagi-core) | Reads UnrealScript source files and turns them into a syntax tree, then analyses that tree to find problems and suggest fixes. Other tools can build on it. |
 | Packages | [`usagi-pkg`](crates/usagi-pkg) | Reads Unreal package files (`.u`, `.utx`, `.ut2`, ...) and their `.uz2` compressed form. It reads the summary, the name, import and export tables, and objects' properties, and can change a package's flags. |
-| Objects | [`usagi-object`](crates/usagi-object) | Objects' properties and values, wherever their classes come from: class and struct layouts, values compared as the engine compares them, classes' default properties worked out through their superclasses, and values as T3D text. |
+| Runtime | [`usagi-runtime`](crates/usagi-runtime) | Classes and objects from compiled packages, for tools such as an SDK: class and struct layouts with each property's type, category and comment, which classes extend which, values compared as the engine compares them, classes' default properties worked out through their superclasses, and values as T3D text. |
 | Export | [`usagi-io`](crates/usagi-io) | Writes package data to common file formats: sounds as WAV so far. |
+| TUI | [`usagi-tui`](crates/usagi-tui) | A terminal UI for browsing a game's packages and classes: objects' properties, class trees, package tables, texture previews and sounds. See [docs/TUI.md](docs/TUI.md). |
 | CLI | [`usagi-cli`](crates/usagi-cli) | The `usagi` command. Finds your files, reads `usagi.toml`, runs the library over them, prints the problems it finds and applies fixes when you ask it to. Also builds packages, for a mod or the game itself: it works out which are out of date and compiles them with UCC, and shows what's in package files. |
 
 > usagi is still young. Linting, parsing and building work today; a code
@@ -35,8 +36,8 @@ cargo install usagi-cli
 
 The parser and lints are also available as a library,
 [`usagi-core`](https://crates.io/crates/usagi-core), the package reader as
-[`usagi-pkg`](https://crates.io/crates/usagi-pkg), objects' properties and
-classes' defaults as [`usagi-object`](https://crates.io/crates/usagi-object),
+[`usagi-pkg`](https://crates.io/crates/usagi-pkg), classes, objects and their defaults as
+[`usagi-runtime`](https://crates.io/crates/usagi-runtime),
 and exporting package data to file formats as
 [`usagi-io`](https://crates.io/crates/usagi-io).
 

@@ -529,3 +529,25 @@ fn bad_scripts() {
         Err(usagi_pkg::Error::UnexpectedEof { what: "script", .. })
     ));
 }
+
+#[test]
+fn an_expression_has_its_size_in_memory() {
+    // A token and a 4-byte reference, whatever a compact index takes.
+    let mut load = Expr::InstanceVariable(ObjectRef::Import(70000));
+    assert_eq!(load.memory_size(128, 29), 5);
+    // Nested: the call's token and its end, its two arguments.
+    let mut call = Expr::Native {
+        index: 154,
+        call: Call {
+            args: vec![Expr::IntZero, Expr::ByteConst(4)],
+            debug_info: None,
+        },
+    };
+    assert_eq!(call.memory_size(128, 29), 1 + 1 + 2 + 1);
+    // A two-byte native.
+    let mut extended = Expr::Native {
+        index: 300,
+        call: Call::default(),
+    };
+    assert_eq!(extended.memory_size(128, 29), 3);
+}

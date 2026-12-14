@@ -44,6 +44,9 @@ Done (steps 0 to 4, the graph of 6 and the first typing of 7, of [Order of work]
   in conditions. The pass also finds, by itself and per file, C021
   `known-none-access`, S021 `loop-runs-once` and S022 `unchecked-spawn`
   (`SymbolTable::flow_problems`, reported by the visitor).
+- S023 `default-as-out-argument`, from the `default` accesses the table records
+  as call arguments (`SymbolTable::default_arguments`): the project lint looks
+  each call's function up and reports those given for an `out` argument.
 - S020 `unassigned-out-argument`, from the references the table keeps, with
   functions named as values in `defaultproperties` counted as references
   (`SymbolTable::default_value_names` keeps the names, for subclasses that
@@ -66,7 +69,7 @@ Done (steps 0 to 4, the graph of 6 and the first typing of 7, of [Order of work]
 - Classes' defaults, worked out from source (`usagi_core::defaults`), and the
   lint that needed them: R019 `redundant-default-property`, opt-in, the first
   project lint with a fix. See [DEFAULTS.md](DEFAULTS.md). Its class source,
-  `SourceClasses`, takes a `ClassLibrary` (from `usagi-object`) for the
+  `SourceClasses`, takes a `ClassLibrary` (from `usagi-runtime`) for the
   classes the project extends but doesn't have: the trait of step 5, with
   layouts, defaults, structs, enums, functions and consts. `usagi lint`
   doesn't give it a game's packages yet, so a class whose chain ends outside
@@ -338,7 +341,7 @@ Corpus timings are too noisy on shared CI runners to gate on.
    it needs, non-exhaustive `switch` (*done*, S018).
 5. `DeclarationSource` and the packages implementation; then the stock
    classes resolve and the "chain ends in a missing parent" cases shrink.
-   *Begun:* `usagi_object::ClassLibrary` is the trait, which the defaults
+   *Begun:* `usagi_runtime::ClassLibrary` is the trait, which the defaults
    use; the packages don't implement it yet.
 6. `usagi graph` (*done*), then the dependency lints.
 7. Minimal typing (*done*: what S018 needs), then the lints that need more:
@@ -364,3 +367,8 @@ Corpus timings are too noisy on shared CI runners to gate on.
 - **Coverage.** `visitor.rs` and `parser.rs` keep 100% coverage, so each
   new branch needs a multi-file test fixture; add a small helper to
   `tests/lints.rs` for them first.
+
+## The index of uses
+
+`usagi_core::project_refs` finds every use of a declaration or a class in a
+project, for rename. See [RENAME.md](RENAME.md).

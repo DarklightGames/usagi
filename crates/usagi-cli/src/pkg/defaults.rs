@@ -1,5 +1,5 @@
 //! `usagi pkg defaults`: print classes' default properties, worked out
-//! through their superclasses (`usagi_object::Defaults`, with the game's
+//! through their superclasses (`usagi_runtime::Defaults`, with the game's
 //! packages as the source).
 
 use std::collections::BTreeSet;
@@ -7,8 +7,8 @@ use std::io::{self, Write};
 use std::sync::Arc;
 
 use serde_json::{Value as Json, json};
-use usagi_object::{ClassSource, Defaults, MAX_CHAIN, Values, text};
 use usagi_pkg::{ObjectPattern, ObjectRef, Package, Packages, Scope};
+use usagi_runtime::{ClassSource, CompiledClasses, Defaults, MAX_CHAIN, Values, text};
 
 use super::{DIM, Style};
 use crate::cli::{PkgDefaultsArgs, PkgDefaultsFormat};
@@ -26,7 +26,8 @@ pub fn defaults(
     let packages = Packages::new(super::game::search_paths(&args.path));
     let package = packages.add(Package::read(&args.path).map_err(|e| format!("{}: {}", file, e))?);
     let classes = select(&package, &args.classes, &file)?;
-    let defaults = Defaults::new(&packages);
+    let compiled = CompiledClasses::new(Arc::new(packages));
+    let defaults = Defaults::new(&compiled);
     let shown: Vec<Shown> = classes
         .into_iter()
         .map(|export| Shown::new(&defaults, &package, export, args.all))
@@ -94,12 +95,12 @@ struct Shown {
 
 impl Shown {
     fn new(
-        defaults: &Defaults<&Packages>,
+        defaults: &Defaults<&CompiledClasses>,
         package: &Arc<Package>,
         export: usize,
         all: bool,
     ) -> Shown {
-        let packages = *defaults.source();
+        let classes = *defaults.source();
         let scope = Scope {
             package: Arc::clone(package),
             export,
@@ -110,7 +111,7 @@ impl Shown {
             .map(|parent| package.reference(parent));
         let lines = match defaults.with_parent(&scope) {
             Some((values, parent)) => Ok(lines(&values, parent.as_deref(), all)),
-            None => Err(why_unknown(packages, &scope)),
+            None => Err(why_unknown(classes, &scope)),
         };
         Shown {
             reference: package.reference(ObjectRef::Export(export)),
@@ -133,7 +134,8 @@ fn super_ref(scope: &Scope) -> Option<ObjectRef> {
 
 /// Why a class's defaults can't be worked out: the first class up its
 /// chain that can't be read, or a loop.
-fn why_unknown(packages: &Packages, scope: &Scope) -> String {
+fn why_unknown(classes: &CompiledClasses, scope: &Scope) -> String {
+    let packages = classes.packages();
     let mut current = scope.clone();
     for _ in 0..MAX_CHAIN {
         let package = &current.package;
@@ -154,13 +156,10 @@ fn why_unknown(packages: &Packages, scope: &Scope) -> String {
                 }
             },
         };
-        let Some(layout) = packages.layout(&current) else {
+        let Some(layout) = classes.layout(&current) else {
             return format!("the declarations of {}'s properties can't be read", name);
         };
-        if packages
-            .apply(&current, &mut Values::zero(layout))
-            .is_none()
-        {
+        if classes.apply(&current, &mut Values::zero(layout)).is_none() {
             return format!("{}'s default properties can't be read", name);
         }
         match parent {

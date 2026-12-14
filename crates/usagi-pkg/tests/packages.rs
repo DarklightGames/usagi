@@ -6,10 +6,13 @@ use std::sync::Arc;
 use common::builder::*;
 use common::index;
 use tempfile::TempDir;
-use usagi_pkg::archive::NameRef;
+use usagi_pkg::archive::{FString, NameRef};
+
+/// `CPF_CommentString`.
+const CPF_COMMENT_STRING: u32 = 0x0200_0000;
 use usagi_pkg::{
     Decl, Enum, Field, Lookup, ObjectRef, Package, Packages, Property, PropertyDecl, PropertyKind,
-    Scope, SearchPath, Type, Value,
+    Request, Scope, SearchPath, StructRef, Type, Value,
 };
 
 /// How many levels of `struct Deep { var Deep Inner; }` the test nests.
@@ -282,7 +285,24 @@ fn base(dir: &Path, licensee: u32) {
         ),
         ("Count", PropertyKind::Int, 2, 0),
     ] {
-        next = b.property(base_class, name, kind, dim, flags, next);
+        next = if name == "Speed" {
+            // With a comment.
+            let decl = PropertyDecl {
+                field: Field {
+                    super_field: ObjectRef::Null,
+                    next: ob(next),
+                },
+                array_dim: dim,
+                flags: CPF_COMMENT_STRING,
+                category: NameRef(b.name("Movement")),
+                comment: Some(FString::Latin1(b"How fast\0".to_vec())),
+                kind,
+                ..PropertyDecl::default()
+            };
+            b.property_decl(base_class, name, decl)
+        } else {
+            b.property(base_class, name, kind, dim, flags, next)
+        };
     }
     let count = next;
     let data = b.saved(PropertyDecl {
@@ -508,6 +528,104 @@ fn finding_packages() {
     // One added takes the place of one of the same name.
     let added = packages.add(Package::read(&dir.path().join("Base.u")).unwrap());
     assert!(Arc::ptr_eq(&added, &packages.get("Base").unwrap()));
+    // The packages read or added, in the order they were first; those that
+    // couldn't be read aren't.
+    let mut other = Package::read(&dir.path().join("Base.u")).unwrap();
+    other.name = "Other".into();
+    packages.add(other);
+    assert_eq!(packages.load_order(), ["base", "other"]);
+}
+
+#[test]
+fn what_packages_are_asked_for_is_noted() {
+    let dir = TempDir::new().unwrap();
+    base(dir.path(), 29);
+    let packages = packages(dir.path());
+    // Nothing is noted until asked to be.
+    packages.get("Base");
+    assert!(packages.requests().is_empty());
+    packages.record_requests();
+    packages.get("Nope");
+    packages.get("BASE");
+    packages.get("nope");
+    // Adding a package that wasn't loaded loads it; adding one again doesn't.
+    let mut other = Package::read(&dir.path().join("Base.u")).unwrap();
+    other.name = "Other".into();
+    packages.add(other.clone());
+    packages.add(other);
+    packages.get("Other");
+    assert_eq!(
+        packages.requests(),
+        [
+            Request::Get("nope".into()),
+            Request::Get("base".into()),
+            Request::Add("other".into()),
+        ]
+    );
+    assert_eq!(packages.request_count(), 3);
+    packages.stop_recording();
+    packages.get("Elsewhere");
+    assert_eq!(packages.request_count(), 3);
+    // Starting again forgets what was noted.
+    packages.record_requests();
+    assert!(packages.requests().is_empty());
+
+    // Where a package would be read from, without reading it; and whether
+    // it was.
+    assert_eq!(packages.locate("base"), Some(dir.path().join("Base.u")));
+    assert_eq!(packages.locate("Nope"), None);
+    assert_eq!(packages.is_loaded("BASE"), Some(true));
+    assert_eq!(packages.is_loaded("Nope"), Some(false));
+    assert_eq!(packages.is_loaded("Unasked"), None);
+}
+
+#[test]
+fn a_packages_exports_are_indexed_by_path_and_name() {
+    let dir = TempDir::new().unwrap();
+    base(dir.path(), 29);
+    let packages = packages(dir.path());
+    assert!(packages.export_index("Nope").is_none());
+    let index = packages.export_index("Base").unwrap();
+    let base = packages.get("Base").unwrap();
+    let point = export(&base, "Point");
+    assert_eq!(index.by_path["base.base.point"], point);
+    assert!(index.by_name["point"].contains(&point));
+    // Worked out once for a package.
+    assert!(Arc::ptr_eq(&index, &packages.export_index("base").unwrap()));
+    // And again for one that takes its place.
+    packages.add(Package::read(&dir.path().join("Base.u")).unwrap());
+    let again = packages.export_index("Base").unwrap();
+    assert!(!Arc::ptr_eq(&index, &again));
+    assert_eq!(again.by_path, index.by_path);
+}
+
+#[test]
+fn listing_packages() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join("Zeta.u"), b"").unwrap();
+    std::fs::write(dir.path().join("Alpha.U"), b"").unwrap();
+    std::fs::write(dir.path().join("Notes.txt"), b"").unwrap();
+    std::fs::write(dir.path().join("Rock.utx"), b"").unwrap();
+    std::fs::create_dir(dir.path().join("Sub")).unwrap();
+    std::fs::write(dir.path().join("Sub").join("alpha.u"), b"").unwrap();
+    std::fs::write(dir.path().join("Sub").join("Beta.u"), b"").unwrap();
+    let packages = Packages::new(vec![
+        SearchPath::from_pattern(dir.path(), "*.u"),
+        SearchPath::from_pattern(&dir.path().join("Sub"), "*.u"),
+        SearchPath::from_pattern(dir.path(), "*.utx"),
+        SearchPath::from_pattern(&dir.path().join("Missing"), "*.u"),
+    ]);
+    // The first file of each name, path by path, by name within each; what
+    // `get` would find.
+    let names: Vec<String> = packages
+        .available()
+        .iter()
+        .map(|path| {
+            let relative = path.strip_prefix(dir.path()).unwrap();
+            relative.to_string_lossy().replace('\\', "/")
+        })
+        .collect();
+    assert_eq!(names, ["Alpha.U", "Zeta.u", "Sub/Beta.u", "Rock.utx"]);
 }
 
 /// `Packages` is shared between threads, and threads that race to read a
@@ -588,6 +706,7 @@ fn finding_declarations() {
             array_dim: 2,
             flags: 0,
             category: "None".to_string(),
+            comment: None,
             ty: Type::Int,
         }
     );
@@ -621,12 +740,59 @@ fn finding_declarations() {
         other => panic!("{}: {:?}", name, other),
     };
     assert_eq!(ty("Mode"), Type::Byte(Some(scope(&base, "Colors"))));
-    assert_eq!(ty("Kind"), Type::Object);
+    assert_eq!(
+        ty("Kind"),
+        Type::Object {
+            class: Some("Base.Base".to_string()),
+            meta_class: Some("Base.Base".to_string()),
+        }
+    );
+    assert_eq!(
+        ty("Ref"),
+        Type::Object {
+            class: Some("Base.Base".to_string()),
+            meta_class: None,
+        }
+    );
+    let decl = |name: &str| match packages.find_property(&base_class, name) {
+        Lookup::Found(decl) => decl,
+        other => panic!("{}: {:?}", name, other),
+    };
+    assert_eq!(decl("Speed").comment.as_deref(), Some("How fast"));
+    assert_eq!(decl("Speed").category, "Movement");
+    assert_eq!(decl("Count").comment, None);
+    // A class's own properties, without its superclass's, and its superclass.
+    let derived_class = scope(&derived, "Derived");
+    let own: Vec<String> = packages
+        .own_properties(&derived_class)
+        .unwrap()
+        .iter()
+        .map(|decl| decl.name.clone())
+        .collect();
+    assert!(own.len() < packages.struct_properties(&derived_class).unwrap().len());
+    assert_eq!(
+        packages.superclass(&derived_class),
+        Some(Some(base_class.clone()))
+    );
+    assert_eq!(packages.superclass(&base_class), Some(None));
+    assert_eq!(packages.superclass(&scope(&base, "Short")), None);
+    assert_eq!(packages.own_properties(&scope(&base, "Short")), None);
+    // Scopes are keys: the same export of the same package is one.
+    let keys: std::collections::HashSet<Scope> = [
+        base_class.clone(),
+        scope(&base, "Base"),
+        derived_class.clone(),
+    ]
+    .into();
+    assert_eq!(keys.len(), 2);
     assert_eq!(ty("Ints"), Type::Array(Box::new(Type::Int)));
     assert_eq!(ty("Fixed"), Type::FixedArray(Box::new(Type::Int), 2));
     assert_eq!(
         ty("Pos"),
-        Type::Struct("Point".to_string(), Some(scope(&base, "Point")))
+        Type::Struct(
+            "Point".to_string(),
+            Some(StructRef::Script(scope(&base, "Point")))
+        )
     );
     assert_eq!(ty("Where"), Type::Struct("Vector".to_string(), None));
     assert_eq!(ty("Broken"), Type::Array(Box::new(Type::Unknown)));
@@ -677,7 +843,13 @@ fn every_type() {
         (2, Type::Int),
         (3, Type::Bool),
         (4, Type::Float),
-        (5, Type::Object),
+        (
+            5,
+            Type::Object {
+                class: None,
+                meta_class: None,
+            },
+        ),
         (6, Type::Name),
         (7, Type::Delegate),
         (9, Type::Array(Box::new(Type::Int))),
@@ -969,4 +1141,174 @@ fn errors_in_values_read_by_their_declarations() {
         error(|b| b.simple("Ints", ARRAY, &[0x81])),
         "invalid data at offset 3: an array has -1 elements"
     );
+}
+
+#[test]
+fn opening_a_package_reads_its_data_when_its_first_needed() {
+    let dir = TempDir::new().unwrap();
+    let mut b = Builder::new();
+    // Enough names that the name table doesn't fit in what's read first.
+    for i in 0..400 {
+        b.name(&format!("AQuiteLongNameForTheNameTable{i:04}"));
+    }
+    let package = b.package("Core");
+    let class = b.import("Core", "Class", package, "Object");
+    let thing = b.export(class, 0, "Thing");
+    b.set_data(thing, vec![1, 2, 3, 4]);
+    let path = dir.path().join("Opened.u");
+    b.write(dir.path(), "Opened.u");
+
+    let read = Package::read(&path).unwrap();
+    let opened = Package::open(&path).unwrap();
+    assert_eq!(opened.name, "Opened");
+    assert_eq!(opened.names(), read.names());
+    assert_eq!(opened.exports(), read.exports());
+    assert_eq!(opened.export_data(0), [1, 2, 3, 4]);
+    assert_eq!(opened, read);
+    assert!(format!("{opened:?}").contains("bytes>"));
+    // SAFETY: nothing changes the file while it's mapped.
+    let mapped = unsafe { Package::map(&path) }.unwrap();
+    assert_eq!(mapped.export_data(0), [1, 2, 3, 4]);
+    // Windows won't write to a file while it's mapped.
+    drop(mapped);
+
+    // A .uz2 file is read whole.
+    let uz2 = dir.path().join("Opened.u.uz2");
+    std::fs::write(&uz2, usagi_pkg::uz2::compress(&b.bytes())).unwrap();
+    let compressed = Package::open(&uz2).unwrap();
+    assert!(compressed.compressed_size.is_some());
+    assert_eq!(compressed.export_data(0), [1, 2, 3, 4]);
+
+    // Files whose tables can't be read on their own are read whole, and
+    // fail as reading them does.
+    let broken = |file: &str, bytes: Vec<u8>| {
+        let path = dir.path().join(file);
+        std::fs::write(&path, bytes).unwrap();
+        let error = Package::open(&path).unwrap_err();
+        assert!(!matches!(error, usagi_pkg::Error::Io(_)), "{error:?}");
+    };
+    broken("NotAPackage.u", b"not a package".to_vec());
+    let summary = |names| {
+        common::SummaryBytes {
+            names,
+            ..common::SummaryBytes::default()
+        }
+        .bytes()
+    };
+    // Names past the end of the file, and names that never end.
+    broken("NamesPastTheEnd.u", summary((1, 1_000_000)));
+    broken("EndlessNames.u", summary((1000, 0)));
+    assert!(matches!(
+        Package::open(&dir.path().join("Missing.u")),
+        Err(usagi_pkg::Error::Io(_))
+    ));
+
+    // A file that changes after its tables are read can't be read from.
+    let changed = Package::open(&path).unwrap();
+    std::fs::write(&path, b"something else").unwrap();
+    let panic = std::panic::catch_unwind(|| changed.export_data(0).to_vec()).unwrap_err();
+    let message = panic.downcast_ref::<String>().unwrap();
+    assert!(message.contains("changed or went away"), "{message}");
+}
+
+#[test]
+fn classes_are_found_in_packages_that_are_being_added_to() {
+    let packages = Packages::new(Vec::new());
+    let made = |classes: &[&str]| {
+        let mut b = Builder::new();
+        for class in classes {
+            b.class(class, 0, 0, Vec::new());
+        }
+        let mut package = Package::from_bytes(&b.bytes()).unwrap();
+        package.name = "Made".into();
+        package
+    };
+    let index = |packages: &Packages, class: &str| {
+        packages
+            .class_scope(&format!("Made.{class}"))
+            .map(|scope| scope.export)
+    };
+    packages.add(made(&["A", "Dup", "Dup"]));
+    // The first of a name.
+    assert_eq!(index(&packages, "dup"), Some(1));
+    assert_eq!(index(&packages, "B"), None);
+    // Added to: the classes it had are where they were, and the new ones
+    // are found.
+    packages.add(made(&["A", "Dup", "Dup", "B"]));
+    assert_eq!(index(&packages, "B"), Some(3));
+    assert_eq!(index(&packages, "A"), Some(0));
+    // Nothing new, then another of a name it has: still the first.
+    packages.add(made(&["A", "Dup", "Dup", "B"]));
+    assert_eq!(index(&packages, "B"), Some(3));
+    packages.add(made(&["A", "Dup", "Dup", "B", "A"]));
+    assert_eq!(index(&packages, "A"), Some(0));
+    // Moved, or fewer: found again.
+    packages.add(made(&["B", "A"]));
+    assert_eq!(index(&packages, "A"), Some(1));
+    assert_eq!(index(&packages, "Dup"), None);
+    packages.add(made(&["Z"]));
+    assert_eq!(index(&packages, "Z"), Some(0));
+    assert_eq!(index(&packages, "B"), None);
+    // A package with another class where one was.
+    packages.add(made(&["Y"]));
+    assert_eq!(index(&packages, "Y"), Some(0));
+    assert_eq!(index(&packages, "Z"), None);
+}
+
+#[test]
+fn objects_a_reference_can_stand_for() {
+    let dir = TempDir::new().unwrap();
+    // `Audio.u`: `Sound`, `SoundGroup` extending it, and `Odd`, whose
+    // superclass can't be found.
+    let mut b = Builder::new();
+    let sound = b.class("Sound", 0, 0, Vec::new());
+    b.class("SoundGroup", sound, 0, Vec::new());
+    let missing = b.package("Missing");
+    let gone = b.import("Core", "Class", missing, "Gone");
+    b.class("Odd", gone, 0, Vec::new());
+    b.write(dir.path(), "Audio.u");
+    // `Snd.u`: `Fire` in the package, in two groups, and of other classes.
+    let mut b = Builder::new();
+    let audio = b.package("Audio");
+    let sound = b.import("Core", "Class", audio, "Sound");
+    let group = b.import("Core", "Class", audio, "SoundGroup");
+    let odd = b.import("Core", "Class", audio, "Odd");
+    let engine = b.package("Engine");
+    let mesh = b.import("Core", "Class", engine, "StaticMesh");
+    let package = b.core_class("Package");
+    b.export(sound, 0, "Fire");
+    for (class, outer) in [
+        (group, "Tank1"),
+        (group, "Tank2"),
+        (odd, "Other"),
+        (mesh, "Mesh"),
+    ] {
+        let outer = b.export(package, 0, outer);
+        b.export(class, outer, "Fire");
+    }
+    b.write(dir.path(), "Snd.u");
+
+    let packages = packages(dir.path());
+    let named = |class: &str, path: &str| packages.objects_named(class, path).unwrap_or_default();
+    assert_eq!(
+        named("SoundGroup", "Snd.Fire"),
+        ["Snd.Tank1.Fire", "Snd.Tank2.Fire"]
+    );
+    // A subclass's objects, and the one at the path itself, count.
+    assert_eq!(
+        named("sound", "snd.fire"),
+        ["Snd.Fire", "Snd.Tank1.Fire", "Snd.Tank2.Fire"]
+    );
+    assert_eq!(named("Sound", "Snd.Tank1.Fire"), ["Snd.Tank1.Fire"]);
+    // A class the engine declares in C++ alone, through its superclass.
+    assert_eq!(named("Primitive", "Snd.Fire"), ["Snd.Mesh.Fire"]);
+    // A class itself is a `Class`.
+    assert_eq!(named("Class", "Audio.Sound"), ["Audio.Sound"]);
+    assert_eq!(
+        packages.objects_named("Sound", "Snd.Nothing"),
+        Some(Vec::new())
+    );
+    // No package to look in.
+    assert_eq!(packages.objects_named("Sound", "Nowhere.Fire"), None);
+    assert_eq!(packages.objects_named("Sound", "Snd"), None);
 }

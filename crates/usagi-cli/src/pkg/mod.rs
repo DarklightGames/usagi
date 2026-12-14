@@ -1,10 +1,13 @@
 //! `usagi pkg`: inspect package files.
 
+pub mod code;
 pub mod defaults;
 pub mod diff;
 pub mod dumpint;
 pub mod export;
-pub mod game;
+pub mod import_texture;
+pub mod new;
+pub use usagi_runtime::game;
 pub mod obj;
 
 use std::borrow::Cow;

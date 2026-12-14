@@ -12,8 +12,10 @@ mod printer;
 pub use normalize::normalize;
 
 use crate::ast::Program;
-use crate::parser::{ParsingError, parse_program};
+use crate::operators::Precedences;
+use crate::parser::{ParsingError, parse_program_with_precedences};
 use std::fmt;
+use t3d::ParseOptions;
 
 /// How to indent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +35,11 @@ pub struct FormatOptions {
     /// The most non-empty arguments a call that doesn't fit on its line may
     /// have to be laid out one per line; one with more is filled (L2).
     pub max_one_per_line_arguments: usize,
+    /// How expressions are grouped by their operators, which the formatter
+    /// must group as the parser does: a chain of operators that bind
+    /// equally is laid out as one. The game's, from its `Object` (see
+    /// [`Precedences`]); not part of `usagi.toml`.
+    pub precedences: Precedences,
 }
 
 impl Default for FormatOptions {
@@ -41,6 +48,7 @@ impl Default for FormatOptions {
             indent: Indent::Spaces(4),
             line_width: 120,
             max_one_per_line_arguments: 4,
+            precedences: Precedences::stock(),
         }
     }
 }
@@ -77,7 +85,7 @@ pub fn format_text(text: &str, options: &FormatOptions) -> Result<String, Format
     let crlf = text.contains("\r\n");
     let original = text;
     let text = text.replace("\r\n", "\n");
-    let before = parse_program(&text).map_err(FormatError::Parse)?;
+    let before = parse_with(&text, &options.precedences).map_err(FormatError::Parse)?;
     let comments = kept_comments(&text, &before.comments);
     let output = printer::print(&text, &comments, &before.program, options).map_err(
         |(offset, message)| FormatError::Unformattable {
@@ -86,13 +94,21 @@ pub fn format_text(text: &str, options: &FormatOptions) -> Result<String, Format
             message,
         },
     )?;
-    verify(&text, before, output).map(|output| {
+    verify(&text, before, output, &options.precedences).map(|output| {
         if crlf {
             output.replace('\n', "\r\n")
         } else {
             output
         }
     })
+}
+
+/// `text`, parsed permissively, grouping expressions by `precedences`.
+fn parse_with(
+    text: &str,
+    precedences: &Precedences,
+) -> Result<crate::parser::ProgramResult, ParsingError> {
+    parse_program_with_precedences(text, &ParseOptions::default(), precedences)
 }
 
 /// A comment with a space after its `//` (R58), unless it's empty, already
@@ -131,8 +147,9 @@ fn verify(
     text: &str,
     before: crate::parser::ProgramResult,
     output: String,
+    precedences: &Precedences,
 ) -> Result<String, FormatError> {
-    let after = match parse_program(&output) {
+    let after = match parse_with(&output, precedences) {
         Ok(after) => after,
         Err(e) => {
             return Err(FormatError::Changed {
@@ -196,7 +213,13 @@ mod tests {
     use super::*;
 
     fn verified(text: &str, output: &str) -> Result<String, FormatError> {
-        verify(text, parse_program(text).unwrap(), output.to_string())
+        let precedences = Precedences::stock();
+        verify(
+            text,
+            parse_with(text, &precedences).unwrap(),
+            output.to_string(),
+            &precedences,
+        )
     }
 
     #[test]

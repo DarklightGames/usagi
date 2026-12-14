@@ -62,9 +62,21 @@ fn var_size_empty_fails() {
         parser: UnrealScriptParser,
         input: "[]",
         rule: Rule::var_size,
-        positives: [Rule::unqualified_identifier, Rule::integer_literal],
+        positives: [Rule::unqualified_identifier, Rule::integer_literal, Rule::array_count],
         negatives: [],
         pos: 1
+    )
+}
+
+#[test]
+fn var_size_array_count() {
+    parses_to!(
+        parser: UnrealScriptParser,
+        input: "[ArrayCount( Tags )]",
+        rule: Rule::var_size,
+        tokens: [
+            var_size(0, 20, [ array_count(1, 19, [ unqualified_identifier(13, 17) ]) ])
+        ]
     )
 }
 

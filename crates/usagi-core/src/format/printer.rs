@@ -16,6 +16,7 @@ use crate::ast::{
     StateStatement, StructDeclaration, StructVarDeclaration, SwitchCaseType, Type, VarDeclaration,
     VarName, VarSize,
 };
+use crate::operators::Precedences;
 use std::ops::Range;
 
 pub(super) fn print(
@@ -42,6 +43,7 @@ pub(super) fn print(
         },
         width: options.line_width,
         max_one_per_line_arguments: options.max_one_per_line_arguments,
+        precedences: &options.precedences,
         column: 0,
         line_level: 0,
         flat: false,
@@ -84,6 +86,8 @@ struct Printer<'a> {
     /// The most non-empty arguments a call may have to be laid out one per
     /// line (L2).
     max_one_per_line_arguments: usize,
+    /// How the parser grouped the expressions.
+    precedences: &'a Precedences,
     /// The column at the end of the last line.
     column: usize,
     /// The indentation level of the last line.
@@ -541,6 +545,7 @@ impl<'a> Printer<'a> {
             let size = match &size.data {
                 VarSize::IntegerLiteral(n) => self.number(n),
                 VarSize::Identifier(i) => i.string.clone(),
+                VarSize::ArrayCount(i) => format!("ArrayCount({})", i.string),
             };
             text.push_str(&format!("[{size}]"));
         }
@@ -1407,13 +1412,16 @@ impl<'a> Printer<'a> {
         self.flatten_operators(lhs, verb, rhs, &mut operands, &mut verbs);
         let fill = verbs
             .iter()
-            .all(|(v, _)| matches!(v, DyadicVerb::Concatenate | DyadicVerb::ConcatenateSpace));
+            .all(|(v, _, _)| matches!(v, DyadicVerb::Concatenate | DyadicVerb::ConcatenateSpace));
         let level = self.line_level.max(outer.saturating_sub(1)) + 1;
         let mut must_break = false;
         for (i, operand) in operands.iter().enumerate() {
             let last = i == operands.len() - 1;
             let after = if last { suffix } else { verbs[i].1.len() + 1 };
-            if i > 0 {
+            if i > 0 && verbs[i - 1].2 {
+                // An exponent's sign, kept against its number.
+                self.put(&verbs[i - 1].1);
+            } else if i > 0 {
                 let verb = &verbs[i - 1].1;
                 let width = verb.len() + 1 + self.expression(operand).chars().count() + after;
                 let room = fill
@@ -1444,21 +1452,40 @@ impl<'a> Printer<'a> {
         verb: &'e DyadicVerb,
         rhs: &'e AstNode<Expression>,
         operands: &mut Vec<&'e AstNode<Expression>>,
-        verbs: &mut Vec<(&'e DyadicVerb, String)>,
+        verbs: &mut Vec<(&'e DyadicVerb, String, bool)>,
     ) {
-        let precedence = crate::parser::precedence(verb);
+        let precedence = self.precedences.of(verb);
         match &lhs.data {
             Expression::DyadicExpression {
                 lhs: inner_lhs,
                 verb: inner,
                 rhs: inner_rhs,
-            } if crate::parser::precedence(inner) == precedence => {
+            } if self.precedences.of(inner) == precedence => {
                 self.flatten_operators(inner_lhs, inner, inner_rhs, operands, verbs)
             }
             _ => operands.push(lhs),
         }
-        verbs.push((verb, self.verb_text(lhs, verb, rhs)));
+        let tight = self.is_exponent_sign(lhs, rhs);
+        verbs.push((verb, self.verb_text(lhs, verb, rhs), tight));
         operands.push(rhs);
+    }
+
+    /// Whether the operator between `lhs` and `rhs` is written as an
+    /// exponent's sign: right after a number that ends in `E`, with the
+    /// number after it, as in `1.5E+3`. UCC reads it as an operator (see
+    /// S026), and it's printed as written, with no spaces, so that it still
+    /// looks like the number it was meant to be.
+    fn is_exponent_sign(&self, lhs: &AstNode<Expression>, rhs: &AstNode<Expression>) -> bool {
+        let before = self.text(lhs.span.start..lhs.span.end);
+        let between = self.text(lhs.span.end..rhs.span.start);
+        // The word `lhs` ends with: a number if it starts with a digit.
+        let word = before
+            .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))
+            .next()
+            .unwrap_or_default();
+        word.ends_with(['e', 'E'])
+            && word.starts_with(|c: char| c.is_ascii_digit())
+            && (between == "+" || between == "-")
     }
 
     /// Prints a chain of calls, `base.A(...).B(...)`, on one line if it fits,
@@ -1716,12 +1743,19 @@ impl<'a> Printer<'a> {
             Expression::MonadicPostExpression { operand, verb } => {
                 format!("{}{}", self.expression(operand), monadic(verb))
             }
-            Expression::DyadicExpression { lhs, verb, rhs } => format!(
-                "{} {} {}",
-                self.expression(lhs),
-                self.verb_text(lhs, verb, rhs),
-                self.expression(rhs)
-            ),
+            Expression::DyadicExpression { lhs, verb, rhs } => {
+                let space = if self.is_exponent_sign(lhs, rhs) {
+                    ""
+                } else {
+                    " "
+                };
+                format!(
+                    "{}{space}{}{space}{}",
+                    self.expression(lhs),
+                    self.verb_text(lhs, verb, rhs),
+                    self.expression(rhs)
+                )
+            }
             Expression::Call { operand, arguments } => format!(
                 "{}({})",
                 self.expression(operand),

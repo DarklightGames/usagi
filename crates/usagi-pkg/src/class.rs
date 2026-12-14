@@ -487,8 +487,12 @@ impl Package {
     }
 
     /// Where export `export`'s native data starts: after its state frame
-    /// and tagged properties.
-    pub(crate) fn native_start(&self, export: usize) -> Result<usize> {
+    /// and tagged properties, for [`read_native`](Package::read_native).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidData`] if its tagged properties are malformed.
+    pub fn native_start(&self, export: usize) -> Result<usize> {
         let mut properties = self.properties(export)?;
         for property in properties.by_ref() {
             property?;

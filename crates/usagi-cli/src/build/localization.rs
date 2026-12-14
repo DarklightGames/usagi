@@ -1,12 +1,12 @@
 //! Exporting compiled packages' localization (`.int` files) without UCC, as
-//! its DumpInt would (`usagi_pkg::dump_int`, as `usagi pkg dumpint` does).
+//! its DumpInt would (`usagi_runtime::dump_int`, as `usagi pkg dumpint` does).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rayon::prelude::*;
-use usagi_object::Defaults;
 use usagi_pkg::{Package, Packages, SearchPath};
+use usagi_runtime::{CompiledClasses, Defaults};
 
 use super::find_ci;
 use super::ini::{Ini, Op};
@@ -42,7 +42,7 @@ pub fn export(
     jobs: usize,
     ticker: &Ticker,
 ) -> Vec<DumpResult> {
-    let packages = Packages::new(paths);
+    let packages = Arc::new(Packages::new(paths));
     // Every package is added before any is exported, as a later one may
     // extend an earlier one's classes.
     let read: Vec<Result<(PathBuf, Arc<Package>), String>> = names
@@ -54,7 +54,8 @@ pub fn export(
             Ok((path, packages.add(package)))
         })
         .collect();
-    let defaults = Defaults::new(&packages);
+    let classes = CompiledClasses::new(packages);
+    let defaults = Defaults::new(&classes);
     let export = |(name, read): (&&str, &Result<(PathBuf, Arc<Package>), String>)| {
         let outcome = read
             .as_ref()

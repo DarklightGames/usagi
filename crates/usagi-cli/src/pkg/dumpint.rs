@@ -1,5 +1,5 @@
 //! `usagi pkg dumpint`: export packages' localization (`.int` files), as
-//! UCC's DumpInt does (`usagi_pkg::dump_int`).
+//! UCC's DumpInt does (`usagi_runtime::dump_int`).
 
 use std::collections::HashMap;
 use std::fs;
@@ -8,9 +8,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rayon::prelude::*;
-use usagi_object::Defaults;
-use usagi_object::localization::{self, ConfigFile};
 use usagi_pkg::{Package, Packages, SearchPath};
+use usagi_runtime::localization::{self, ConfigFile};
+use usagi_runtime::{CompiledClasses, Defaults};
 
 use crate::build::find_ci;
 use crate::cli::PkgDumpintArgs;
@@ -36,7 +36,7 @@ pub enum Outcome {
 ///
 /// Why it can't be worked out, or the file can't be read or written.
 pub fn dump(
-    defaults: &Defaults<&Packages>,
+    defaults: &Defaults<&CompiledClasses>,
     package: &Arc<Package>,
     instances: bool,
     dir: &Path,
@@ -57,7 +57,7 @@ pub fn dump(
         }
         None => None,
     };
-    let dump = usagi_pkg::dump_int(defaults, package, existing.as_ref(), instances)?;
+    let dump = usagi_runtime::dump_int(defaults, package, existing.as_ref(), instances)?;
     let path = existing_path.unwrap_or_else(|| dir.join(&name));
     match dump.file {
         Some(file) => {
@@ -108,9 +108,16 @@ pub fn dumpint(
     if let Some(dir) = &args.output {
         fs::create_dir_all(dir).map_err(|e| format!("{}: {}", dir.display(), e))?;
     }
-    let defaults: HashMap<usize, Defaults<&Packages>> = games
+    let classes: HashMap<usize, CompiledClasses> = games
         .values()
-        .map(|packages| (Arc::as_ptr(packages) as usize, Defaults::new(&**packages)))
+        .map(|packages| {
+            let classes = CompiledClasses::new(Arc::clone(packages));
+            (Arc::as_ptr(packages) as usize, classes)
+        })
+        .collect();
+    let defaults: HashMap<usize, Defaults<&CompiledClasses>> = classes
+        .iter()
+        .map(|(&key, classes)| (key, Defaults::new(classes)))
         .collect();
     let outcomes: Vec<Result<Outcome, String>> = pool.install(|| {
         inputs

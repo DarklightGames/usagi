@@ -1,7 +1,7 @@
 use std::fmt::{Debug, Formatter};
 use std::hash::{Hash, Hasher};
 use std::ops::Deref;
-use std::rc::Rc;
+use std::sync::Arc;
 use strum_macros::{Display, EnumString};
 
 #[derive(Debug, Copy, Clone)]
@@ -296,7 +296,7 @@ pub enum ProgramStatement {
     ClassDeclaration(AstNode<ClassDeclaration>),
     CompilerDirective(CompilerDirective),
     ConstDeclaration(AstNode<ConstDeclaration>),
-    VarDeclaration(Rc<AstNode<VarDeclaration>>),
+    VarDeclaration(Arc<AstNode<VarDeclaration>>),
     EnumDeclaration(AstNode<EnumDeclaration>),
     StructDeclaration(AstNode<StructDeclaration>),
     FunctionDeclaration(AstNode<FunctionDeclaration>),
@@ -323,6 +323,8 @@ impl PartialEq for CompilerDirective {
 pub enum VarSize {
     IntegerLiteral(AstNode<NumericLiteral>),
     Identifier(AstNode<Identifier>),
+    /// `ArrayCount(Other)`: the size of the static array `Other`.
+    ArrayCount(AstNode<Identifier>),
 }
 
 #[derive(Debug, PartialEq)]
@@ -374,11 +376,13 @@ pub enum Type {
     Class(AstNode<Identifier>),
     Struct(AstNode<StructDeclaration>),
     Enum(AstNode<EnumDeclaration>),
-    Identifier(Identifier),
+    /// A name: a class, or a struct or enum, written as `Name` or
+    /// `Class.Name`, with the span of the whole.
+    Identifier(AstNode<Identifier>),
 }
 
-impl From<Identifier> for Type {
-    fn from(identifier: Identifier) -> Self {
+impl From<AstNode<Identifier>> for Type {
+    fn from(identifier: AstNode<Identifier>) -> Self {
         if identifier.string.eq_ignore_ascii_case("int") {
             Type::Pod(PodType::Int)
         } else if identifier.string.eq_ignore_ascii_case("byte") {

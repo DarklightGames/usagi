@@ -105,9 +105,6 @@ across the hierarchy. Things to settle first:
 
 ### `pkg diff`
 
-* Compare classes by what's in them: functions, states and variables added
-  or removed, signatures and flags changed, and bytecode changed (or a
-  disassembled diff of it).
 * Read more native data rather than comparing its bytes, so that it isn't a
   change when only the rest of the package moved or its names were
   reordered: static meshes, skeletal meshes and animations.
@@ -129,6 +126,19 @@ across the hierarchy. Things to settle first:
 * Other version control systems, such as Perforce (`p4 print`) and SVN (`svn
   cat`).
 
+## Operator precedences
+
+* Reconcile the hard-coded stock table (`usagi_core::operators::stock_precedence`,
+  UT2004's `Object`) with the real ones. Parsing groups expressions by
+  precedences, which UCC reads from the declared operators. They are read from
+  the game's compiled `Core.Object` when the directory is in a game
+  (`config::game_precedences`), but outside one, such as a bare source tree,
+  the stock table still stands in. It should go: the precedences should only
+  come from declarations, such as the compiled package, or `Object.uc` found
+  among the files (a bootstrap parse of its declarations), with an error if
+  there are none. Then `parse_program` and friends need a table from every
+  caller, and tests need a fixture for it.
+
 ## A compiler
 
 * Compile UnrealScript to packages without UCC: see
@@ -144,12 +154,68 @@ across the hierarchy. Things to settle first:
   read many. The same runtime could serve an interactive mode, a TUI, and a
   language server.
 
+## Language server
+
+* Say more about packages and objects in completion's tooltips
+  (`completionItem/resolve`, so the list itself stays quick).
+  * A package: its file and size, its folder on the game's paths, and how
+    many objects it has, by class.
+  * An object: its full reference (`Texture'Pkg.Group.Name'`) and its class
+    chain.
+  * What the object is: a texture's size, format and mipmaps; a sound's
+    length and rate; a static mesh's triangles and materials.
+* Preview textures in the tooltip. A tooltip is Markdown, which can show an
+  image from a `data:` URI. Decode the texture with `usagi-io` (`Image`,
+  from a `Texture` and its `Palette`), scale it down, and write it as a PNG
+  (`PngWriter`). Check that VS Code shows `data:` images in completion
+  tooltips. If it doesn't, write the PNG to a cache folder and link it as a
+  `file:` URI. The same preview would suit hover on an object reference.
+* Finish the project lints in the editor (milestone 5,
+  [LANGUAGE_SERVER.md](LANGUAGE_SERVER.md#milestones)):
+  * Read the game's packages again after a build. C022's class names
+    (`usagi_runtime::class_names`) are read once per game, so a class a
+    build adds is unknown until the server restarts.
+  * Lint the other open documents again when a class they use changes.
+    Only the edited document is linted now.
+  * Use the unsaved text of open documents the project lints don't run on.
+    The project has an open document's text once it has been linted (or
+    asked for inlay hints or a rename), but a file outside the
+    configuration's `include` never is, so it counts as it is on disk.
+* Signature help for a call on another object's member (`Other.F(`), which
+  is a common thing to type. Signature help ([LANGUAGE_SERVER.md](LANGUAGE_SERVER.md))
+  finds a function the file declares, or an inherited one by its name, but
+  `Other.F(` needs the type of `Other`, which only the last good tree's
+  recorded member uses give. A call typed since that tree, as it always is
+  while it's being typed, gets nothing. To do:
+  * Work out the operand's type from the text, as completion after a dot
+    does (`members.rs` finds the expression before the dot with the lexer,
+    and types it with `typing::type_of` against the last tree's table), and
+    look the function up in that class.
+  * Cover `Super.F(`, `Super(Class).F(`, `Global.F(` and `Static.F(` too.
+  * A function declared in a state, found through the state the call is in.
+* More inlay hints (`textDocument/inlayHint`). Arguments' names at calls
+  are built ([LANGUAGE_SERVER.md](LANGUAGE_SERVER.md)); still to do:
+  * `optional` arguments left out of a call, and calls through `Super`,
+    `Static` and `Global`.
+  * An enum value's number after it (`ROLE_Authority = 4`), and a byte
+    passed where an enum is expected, by name.
+  * A `const`'s value where it's used.
+  * The type of an expression in a `foreach` iterator's out argument, and
+    of a `local` where it's first assigned.
+  * The state a `GotoState('Name')` goes to, checked against the class's
+    states, and a function's override chain (`overrides ROPawn`) at its
+    declaration.
+
 ## Build
 
 * Clean up after an interrupted build: on Ctrl-C, stop UCC and remove the
   half-built packages from `System/` (the next build removes them now).
 * Work when run from inside a mod folder, by finding the game directory above it.
 * Run UCC on Windows at a lower priority too.
+* Build packages with debug info (UCC's `-debug`), with usagi's compiler
+  too: the `EX_DebugInfo` tokens UCC writes around statements and calls
+  (`bEmitDebugInfo`, `Editor/Src/UnScrCom.cpp`), so that `pkg diff` can
+  check a debug build against UCC's. `pkg obj --code` already reads them.
 
 ## Extended Language Specification (UnrealScriptPlus?)
 

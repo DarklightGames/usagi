@@ -107,6 +107,7 @@ These are accepted silently in both modes.
 | Carriage returns are ignored, so CRLF line endings work. | |
 | Block comments nest. | `/* a /* b */ c */` |
 | A float may have no leading digit, and may end in `f`. | `.45`, `-.25`, `1.0f` |
+| A number is read as UCC reads it (`GetToken` in `Editor/Src/UnScrCom.cpp`): it's made of digits, `.`, `X` and `A` to `F`, and its value is what `appAtof` (with a `.`) or `appAtoi` reads of that. So letters after an int's digits are ignored (`38f` is 38); an exponent's sign ends a number, and is an operator (`1.5E+3` is `1.5E + 3`, which is 4.5, and `X * 1.5E+3` is `(X * 1.5) + 3`); and an exponent on a number without a `.` is ignored (`1E5` is the int 1). An exponent without a sign, after a `.`, is read (`1.5E3` is 1500). Lint S026 (`misread-exponent`) reports what UCC misreads. In `defaultproperties`, numbers are read with `appAtof`, which reads exponents. | `38f`, `1.5E+3`, `1E5` |
 | A name literal may contain spaces. | `'Some Name'` |
 | `return` needs no space before its value. | `return"";` |
 

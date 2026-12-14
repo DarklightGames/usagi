@@ -7,7 +7,9 @@ use common::{PackageBytes, SummaryBytes, index, name, uz2};
 use tempfile::TempDir;
 use usagi_pkg::archive::{NameRef, Saver, Serialize};
 use usagi_pkg::diff::{Change, ExportDiff, PackageDiff, PropertyDiff, Side, diff};
-use usagi_pkg::{Mipmap, Package, PackageFlags, Packages, SearchPath, Sound, Texture};
+use usagi_pkg::{
+    Mipmap, Package, PackageFlags, Packages, PropertyKind, SearchPath, Sound, Texture,
+};
 
 /// Reads a package named `name`.
 fn read(bytes: &[u8], name: &str) -> Package {
@@ -338,26 +340,24 @@ fn properties_and_native_data() {
 }
 
 #[test]
-fn script_objects_are_only_added_or_removed() {
-    let build = |extra: bool, data: u8| {
+fn script_objects_are_compared_by_what_they_declare() {
+    // Bytes after a script object's data aren't read, so aren't compared.
+    let build = |extra: bool, trailing: &'static [u8]| {
         made(move |b| {
-            let function = b.core_class("Function");
-            let tick = b.export(function, 0, "Tick");
-            b.set_data(tick, vec![data]);
-            let int_property = b.core_class("IntProperty");
-            let count = b.export(int_property, 0, "Count");
-            b.set_data(count, vec![data]);
+            let tick = b.function_with_code(0, "Tick", vec![]);
+            let mut data = b.data[tick as usize - 1].clone();
+            data.extend(trailing);
+            b.set_data(tick, data);
+            b.property(0, "Count", PropertyKind::Int, 1, 0, 0);
             if extra {
                 let text = b.core_class("TextBuffer");
                 b.export(text, 0, "ScriptText");
             }
         })
     };
-    let diff = compare(build(false, 1), build(true, 2));
+    let diff = compare(build(false, &[]), build(true, &[0xAB]));
     assert_eq!(stable(&diff), ["TextBuffer'MyPkg.ScriptText'"]);
-    let tick = export(&diff, "Function'MyPkg.Tick'");
-    assert!(tick.native.is_none() && tick.size.is_none());
-    let package = build(true, 1);
+    let package = build(true, &[]);
     let is_script = |i| usagi_pkg::diff::is_script_object(&package, i);
     assert!(is_script(0) && is_script(1) && is_script(2));
     let other = made(|b| {
@@ -670,9 +670,11 @@ fn a_size_that_changed_only_in_how_references_are_stored() {
     assert_eq!(holder.size, None);
     assert_eq!(holder.encoded_size, Some(Change { old: 5, new: 7 }));
     assert!(!holder.has_changes(false) && holder.has_changes(true));
-    // A class's own data isn't compared, so its size may be all there is.
+    // A class too: its own data is compared, by what it declares and its
+    // code.
     let class = export(&diff, "Class'MyPkg.MyClass'");
-    assert!(class.size.is_some() && class.encoded_size.is_none());
+    assert!(class.size.is_none() && class.encoded_size.is_some());
+    assert!(!class.has_changes(false) && class.has_changes(true));
 }
 
 #[test]

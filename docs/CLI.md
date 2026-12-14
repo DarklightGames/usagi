@@ -27,8 +27,11 @@ usagi pkg obj Textures/UI.utx "Texture'UI.HUD.*'" --property Format,LODSet
 | [`pkg defaults`](#usagi-pkg-defaults-path-classes) | Show classes' default properties, worked out through their superclasses. |
 | [`pkg dumpint`](#usagi-pkg-dumpint-paths) | Export packages' localization (`.int` files), as UCC's DumpInt does. |
 | [`pkg export`](#usagi-pkg-export-paths---output-dir) | Write objects' native data and properties to files. |
+| [`pkg new`](#usagi-pkg-new-path) | Make a new, empty package. |
+| [`pkg import-texture`](#usagi-pkg-import-texture-path-object-image) | Add a texture to a package from a TGA or DDS file. |
 | [`pkg diff`](#usagi-pkg-diff-rev-rev----path) | Compare two versions of a package, in git revisions or files. |
 | [`format`](#usagi-format-paths) | Format files in place, or check that they're formatted. |
+| [`lsp`](#usagi-lsp) | Run the language server, for an editor. |
 
 Every command that takes paths accepts files and directories. Directories are
 searched for `.uc` files (in any letter case). With no paths, the current
@@ -93,9 +96,14 @@ The index is also built when a lint that looks at other classes is selected
 (`C017 undeclared-default-property`, `C018 actor-reference-in-object`,
 `C019 unassigned-object-local`, `C020 unassigned-bool-condition`,
 `S018 non-exhaustive-switch`, `S019 could-be-static`,
-`S020 unassigned-out-argument`, `R019 redundant-default-property`,
+`S020 unassigned-out-argument`, `S023 default-as-out-argument`,
+`S024 implicit-narrowing`, `R019 redundant-default-property`,
 `R020 unused-function`, `R021 unused-variable`,
-`R022 variable-set-but-never-read`, `R023 unused-const`). Those lints are **opt-in**, as is
+`R022 variable-set-but-never-read`, `R023 unused-const`, and `C022 undeclared-name`,
+`C023 missing-argument`, `C024 too-many-arguments`,
+`C025 type-mismatch`, `C026 unresolved-object-reference` and
+`S025 ambiguous-object-reference`, which are selected by default, so the index
+is built by default). Those lints but C022 to C026 and S025 are **opt-in**, as is
 `S022 unchecked-spawn`, which needs no project: only a
 selector that names one, by its code or its name, selects it, so `ALL`, `C` and
 `correctness` don't. Select one with `--select C017` or `--extend-select C017`,
@@ -109,6 +117,11 @@ doesn't find the classes its files extend in another: give both
 
 `--no-project` skips the index (and its summary) and the lints that need it;
 it takes memory for the symbol tables of every file, and time to build.
+
+C022 checks calls only when it can read the game's compiled packages: a
+call may be a cast to a class only they declare (`Viewport(Player)`). The
+game is the one the configuration is for (`build.root`), with the mod it
+builds by default (`build.mod`); only the packages' tables are read.
 
 A lint selector is `ALL`, a code (`S003`), a code prefix (`S`, `S00`), a
 lint name (`self-assignment`) or a category name (`suspicious`), all
@@ -174,6 +187,18 @@ Parses each file and reports syntax errors and recovered problems.
 | `--ast` | Print each file's syntax tree. |
 | `--statistics` | Print how many files had each outcome: `ok`, `recovered`, `strict_error`, `syntax_error`, `panic` or `io_error`. |
 | `--format`, `--include`, `--exclude` | As for `lint`. |
+
+**Operators.** `parse`, `lint` and `build`'s check group an expression by the
+precedences of the operators the game's compiled `Object` declares
+(`Core.Object`), as UCC does: it takes the precedence of the last overload
+it finds, in the class and then each superclass, so for an operator that
+`Object` declares it's `Object`'s whatever the class is (checked on every
+class in UT2004: none differs). The game is the one the configuration's
+directory (`build.root`, or the directory of the configuration file, or the
+current directory without one) is in, found as for `pkg`; outside a game, or if
+its `Object` can't be read, it's the stock table, which is UT2004's. `format` lays
+expressions out by the same table, so that its chains of operators are the
+parser's.
 
 ### `usagi graph [PATHS]...`
 
@@ -280,8 +305,9 @@ A build does the following:
    depend on it, unless `--ignore-dependencies` is given. A package without
    sources is never rebuilt; if it isn't compiled either, that's an error.
 7. Checks the locked packages (see below).
-8. Parses the sources of the packages it will compile, and stops if a file
-   doesn't parse, unless `--no-check` is given. `strict` applies.
+8. With `--check`, parses the sources of the packages it will compile, and
+   stops if a file doesn't parse. `strict` applies. Without it, the
+   compiler reports what doesn't parse.
 9. Removes the out-of-date packages and runs UCC. UCC's progress messages
    are hidden unless `--verbose` is given; on a terminal, they drive the
    progress bars (see [Output](#output)).
@@ -325,6 +351,43 @@ A build does the following:
 12. Records each compiled package's sources in `.usagi-build.toml`, in the
     mod folder or the game directory. A package that failed to compile isn't
     recorded, so it's rebuilt next time.
+
+#### Ambiguous object references
+
+With `--compiler=usagi`, before compiling a package, a build checks each
+object its sources refer to by path (`SoundGroup'Vehicle_Weapons.75mm_L_fire01'`,
+in code or in `defaultproperties`), as lint S025 (`ambiguous-object-reference`)
+does: when more than one object in the packages loaded matches it (the
+object in several groups, as UCC finds an object by its name anywhere inside
+the path's package), UCC takes whichever it loaded last, and which that is can
+change from one build to another. Each is a warning,
+`<file>:<line>: warning: ... matches 2 objects (...)`, or, with strict rules
+(`--strict`, or `strict = true`), an error that stops the build. References to
+the package being compiled aren't checked.
+
+In the same way, a number whose exponent UCC doesn't read (lint S026,
+`misread-exponent`: `1.401298E-45f` is `1.401298 - 45`) is compiled as UCC
+compiles it, with a warning, or with strict rules, an error.
+
+UCC's builds aren't checked; run
+`usagi lint`, which reports S025 and S026 by default, for them.
+
+#### Reusing compiled packages
+
+With `--compiler=usagi`, a build keeps each package it compiles in
+`.usagi-cache`, next to `.usagi-build.toml` (in the mod folder or the game
+directory), with a `.gitignore` that leaves the folder out of Git. A package
+that's out of date is used again, rather than compiled, when nothing it was
+made from has changed: its sources, the `.ini` files, the compiler, and what
+it could see of the packages it was compiled against. What it can see of an
+earlier package of the build is its declarations and defaults, not the code
+of its functions and states: so after changing only a function's body, the
+packages after it are used again, with the checksums of their dependencies
+worked out again, and each is byte-for-byte what compiling it would make
+(see [COMPILER.md](COMPILER.md#reusing-packages)). The last 8 versions of
+each package are kept, so undoing a change uses the packages from before it
+again. `--clean` empties the folder, and `--no-cache` neither reads nor
+writes it.
 
 #### The build lock
 
@@ -383,6 +446,28 @@ so `locked = ["*"]` protects everything in `<root>/System` without stopping
 the mod from building. A mod's own package left in `<root>/System` is always
 removed (step 3), even if it matches `locked`. Nothing is locked by default.
 
+#### Fonts
+
+With `--compiler usagi`, `#exec NEW TrueTypeFontFactory` draws its font
+from a TrueType or OpenType file (`.ttf`, `.otf`, `.ttc`, `.otc`). It
+looks in `build.fonts` first, files or folders (searched through) relative
+to the game directory, then in the system's font folders (on Windows
+`%WINDIR%\Fonts` and the user's; on macOS `/Library/Fonts`,
+`/System/Library/Fonts` and `~/Library/Fonts`; elsewhere
+`/usr/share/fonts`, `/usr/local/share/fonts`, `$XDG_DATA_HOME/fonts` and
+`~/.fonts`). Naming the files a mod draws with keeps its build the same on
+every machine, whatever fonts each has installed:
+
+```toml
+[build]
+fonts = ["Fonts"]   # <root>/Fonts, e.g. Bahnschrift.ttf
+```
+
+A font that isn't found in any of them fails the build, naming the font
+and the folders looked in. The fonts are drawn by usagi, the same on every
+system, so their pages aren't bit for bit what UCC draws with Windows'
+GDI (see `docs/COMPILER.md`).
+
 | Flag | Meaning |
 |---|---|
 | `--mod NAME` | The mod to build. Overrides `build.mod`. |
@@ -391,10 +476,13 @@ removed (step 3), even if it matches `locked`. Nothing is locked by default.
 | `--clean` | Rebuild every package and export localization. |
 | `--break-lock` | Build even if another build holds the build lock, rather than waiting for it. |
 | `--dumpint` | Export localization for the packages that changed. |
+| `--compiler <ucc\|usagi>` | What compiles the packages: `ucc` (UCC under Wine) or `usagi`, usagi's own compiler (default: `build.compiler`, or `ucc`). `usagi` is experimental: no Wine, but not every UnrealScript feature works yet. `#exec AUDIO IMPORT` makes its sound, `#exec TEXTURE IMPORT` its texture (from a PCX, BMP or TGA file, with a palette for an 8-bit one), and `#exec OBJ LOAD FILE=... PACKAGE=<the package>` puts the file's objects in the package; a package with an `#exec` that imports anything else (see [COMPILER.md](COMPILER.md#7-exec-commands)) fails to compile; any other `OBJ LOAD FILE=`, and commands UCC itself runs nothing for (or warns about and skips, as a `TEXTURE IMPORT` with no `FILE=`), are ignored with a warning. The packages it writes aren't byte-for-byte UCC's (the order of their name, import and export tables can differ), though their contents are the same. It reports the same progress messages as UCC (`Parsing`, `Compiling`, `Importing Defaults for`), so the output and progress bars are the same. |
 | `--ucc-dumpint` | Export localization with UCC's DumpInt commandlet, one UCC for each package, rather than in-process. |
 | `--debug` | Compile debug packages, for UDebugger. |
 | `--ignore-dependencies` | Don't rebuild the packages after one that changed. |
-| `--no-check` | Don't parse the sources before compiling. |
+| `--no-cache` | With `--compiler=usagi`, compile every out-of-date package, rather than using one compiled before again (see [Reusing compiled packages](#reusing-compiled-packages)). |
+| `--check` | Parse the sources before compiling, and stop if a file doesn't parse. |
+| `--strict` / `--no-strict` | Apply strict rules, or don't (overrides `strict`): with `--check`, a file that permissive parsing would recover from doesn't parse; with `--compiler=usagi`, an object reference that several objects match, or a number whose exponent UCC doesn't read (S026), is an error (see [Ambiguous object references](#ambiguous-object-references)). |
 | `-v`, `--verbose` | Show all of UCC's output. |
 | `--progress WHEN` | When to show live progress bars: `auto` (the default: when standard output is a terminal), `always` or `never`. Overrides `build.progress`. |
 
@@ -482,6 +570,49 @@ On a terminal, or with `--progress always`, it shows live progress instead:
 The glyphs and bars are Unicode when the locale is UTF-8 (`LC_ALL`,
 `LC_CTYPE` or `LANG`), or on Windows in Windows Terminal or VS Code, and
 ASCII otherwise. Colours follow `--color`.
+
+### `usagi lsp`
+
+Runs the language server, which an editor starts to get usagi's diagnostics,
+fixes and formatting as you type (see
+[LANGUAGE_SERVER.md](LANGUAGE_SERVER.md)). It speaks the Language Server
+Protocol on standard input and output until the editor shuts it down. The
+extension in `editors/vscode` starts it for VS Code.
+
+- **Configuration.** It finds the configuration for each file from the file's
+  folder, as `usagi lint` finds it from the current directory, and reloads it
+  when the editor reports that a `usagi.toml` changed. A file that isn't saved
+  takes the first workspace folder's configuration. A configuration that
+  can't be read is shown as an error, and the defaults stand in for it.
+- **Diagnostics.** It reports a file's syntax error, or its recovered
+  problems and the problems of the lints selected for it. The lints are only
+  those that look at one file: the ones that need the project aren't run yet.
+- **Fixes and formatting.** Each problem with a fix offers it as a quick fix.
+  `source.fixAll.usagi` applies every safe fix in the file. Formatting a
+  document formats it as `usagi format` would.
+- **Completion of objects' paths.** In an object reference
+  (`Texture'Pkg.Group.Name'`), it offers the packages on the game's paths,
+  then the groups under the path typed so far and every object below it, of
+  the reference's class or a class that extends it. An object in a group
+  inserts just its name, which UCC finds in any group, unless another
+  object below the path has the same name. The game is found from the
+  file's folder, as `usagi build` finds it: for a file outside a mod's
+  folder, with the mod the configuration builds by default (`[build] mod`).
+  Its packages are read again when
+  they change.
+- **Hover and go to definition** for names declared in the file, inherited,
+  or members of other classes, and for classes' names, from the project's
+  source (each package's `Classes` folder, the mod's first). Only the
+  classes a lookup needs are read. Hover shows the declaration's line and
+  the comments above it. **References** are found within the file only.
+- **Highlighting.** It gives each file's tokens (`semanticTokens/full`),
+  with names coloured by what they are (declared in the file, or looked up
+  in its parents and the classes it uses), and types' names (`class Foo`,
+  `var Actor A`, `extends Pawn`, `class<Weapon>`) coloured as types.
+
+`--stdio` is accepted and changes nothing, since language clients pass it.
+`--config` and `--no-config` don't apply. It exits with 0 after a shutdown,
+and with 2 if the connection fails.
 
 ### `usagi pkg list <PATH>`
 
@@ -826,6 +957,8 @@ as its tag allows, which for some arrays is a guess.
 | `--class CLASS,...` | Only objects of these classes: by name (`Texture`) or with their package (`Engine.Texture`), in any case. Subclasses don't match. Can be given more than once. |
 | `--property NAME,...` | Only these properties, in any case. In the text format, the objects are shown as a table. Can be given more than once. |
 | `--raw` | Show where each property is in the object's data, its type, its size and its value's bytes. Text format only. |
+| `--code` | Show classes', states' and functions' bytecode, disassembled, instead of their properties. See [Code](#code). |
+| `--positions` | With `--code`, also show where the source of each object and statement is: its line and text position, and the lines of `assert`s and debug info. |
 | `--format text\|t3d\|concise\|json\|toml` | How to print the properties. Default: `text`. |
 
 `text` prints each object as T3D, as UnrealEd exports objects, after a
@@ -965,6 +1098,111 @@ out of range), the properties before the problem are shown, then the
 problem: as a comment in T3D, a line in `--raw`, `error` in JSON, and `?` in a
 table for a property that wasn't found. Each such problem is also reported on
 standard error, and the command exits with code 1.
+
+#### Code
+
+`--code` disassembles the bytecode of classes, states and functions: the
+code UCC compiled them to, read as the engine reads it (see
+[PACKAGE_FORMAT.md](PACKAGE_FORMAT.md#bytecode)). It's for checking what a
+compiler wrote, not for reading the script: the source is in the class's
+`ScriptText`.
+
+```sh
+usagi pkg obj System/Engine.u Engine.Pawn.TakeDamage --code
+usagi pkg obj System/Engine.u Engine.Pawn --code          # the class, its states and its functions
+usagi pkg obj System/Engine.u --code --class Function     # every function
+```
+
+An object asked for shows its own code and that of the states and functions
+in it, in the order of the export table; with no objects, every class,
+state and function in the package is shown. `--class` keeps only objects of
+those classes (`Class`, `State`, `Function`). A pattern with wildcards
+leaves out the objects it matches that have no code; an object without
+wildcards that has none is an error (exit code 2): `Enum'MyPkg.C.E' has no
+code: only classes, states and functions have`. `--code` works with the
+`text` and `json` formats only, and not with `--raw` or `--property` (exit
+code 2).
+
+`text` prints each object's reference as a comment, then a line for each
+statement: its offset in the code (as the engine lays it out in memory,
+where jumps point), its label, and the statement, with its operands in
+parentheses:
+
+```text
+// Function'MyPkg.C.F'
+0000      Let (LocalVariable L, Native 150 Base.Object.Less_IntInt [<] (IntZero, IntOne))
+000A      JumpIfNot L1 (BoolVariable (LocalVariable L))
+0013  L1: Assert (False)
+0017      Return (IntConst 1)
+001D      EndOfScript
+```
+
+- Each token is named as the engine names it, without `EX_`, with what it
+  stores: `IntConst 1`, `StringConst "..."` (with `\"`, `\\` and `\xNN` or
+  `\u{XXXX}` escapes), `NameConst 'Foo'`, floats exactly, `PrimitiveCast
+  IntToFloat`, `Context skip 5 size 4`, `Switch 4`, and so on.
+- An object is named by its name if it's inside the object shown (its
+  locals and parameters), and otherwise by its path (`Engine.Actor.Health`),
+  or `None`. This is the one place `pkg obj` doesn't write references as
+  `Class'...'`, to keep lines short.
+- A native call (`Native 150`) is followed by the function it calls, found
+  among the functions declared native in the package and in the packages it
+  imports (as the engine would have registered them), and an operator by
+  its symbol: `Base.Object.Less_IntInt [<]`. Where there's none, there's
+  nothing; where there's more than one, they're separated by `|`.
+- Where a jump goes (`Jump`, `JumpIfNot`, `Case`, `Iterator`, and a state's
+  label table) is a label: a state's label (`Begin`), or else `L1`, `L2`, ...
+  in order, or `@XXXX` (an offset) where it isn't the start of a statement.
+- The engine reads some tokens' operands differently from how they're
+  stored, and the listing follows the engine: a `BoolVariable`'s variable,
+  and a delegate call's arguments, follow it as the next tokens.
+- With `--positions`, the comment adds the object's line and text position
+  (`(line 10, text pos 100)`), an `Assert` its line (`Assert line 7`), and
+  `DebugInfo` (in packages compiled with `-debug`) its line and position.
+  Otherwise they're left out, so that code that's the same but for where
+  it is in the source reads the same.
+
+With colour, each kind of token has its own: control flow (`Jump`,
+`JumpIfNot`, `Switch`, `Case`, `Return`, `Stop`, `Assert`, iterators,
+`GotoLabel`, `Skip`) magenta; calls (`Native`, `VirtualFunction`,
+`FinalFunction`, `GlobalFunction`, `DelegateFunction`, `New`) blue, with a
+native's function bright blue and an operator's symbol bold; variables and
+assignments (`LocalVariable`, `InstanceVariable`, `Context`, `Let`, ...)
+cyan; constants green; and what does nothing (`Nothing`, `EndOfScript`,
+`LabelTable`, `DebugInfo`) dimmed. Labels are bold yellow, and where a jump
+goes yellow, so a jump matches its label. Offsets, brackets and commas are
+dimmed; what's stored with a token (a variable's name, a number) and
+anything else (casts) keep the terminal's colour. A blank line separates
+objects.
+
+`json` prints an array with an object for each, with `reference`, `code`,
+and with `--positions`, `line` and `text_pos`. `code` is its statements as
+trees: each token is `{offset, op}`, with `note` (a native's function),
+`label`, `role` (what it is to its parent: `variable`, `value`, `condition`,
+`arg 1`, ...), `object` (the path of the object it refers to) or `jump` (the
+offset it jumps to), and `children` (its operands), where it has them:
+
+```json
+[
+  {
+    "reference": "Function'MyPkg.C.F'",
+    "code": [
+      {
+        "offset": 0,
+        "op": "Let",
+        "children": [
+          { "offset": 1, "op": "LocalVariable L", "role": "variable", "object": "MyPkg.C.F.L" },
+          { "offset": 6, "op": "Native 150", "note": "Base.Object.Less_IntInt [<]", "role": "value", "children": [...] }
+        ]
+      },
+      ...
+    ]
+  }
+]
+```
+
+An object whose code can't be read is reported on standard error, the
+others are shown, and the command exits with code 1.
 
 ### `usagi pkg defaults <PATH> [CLASSES]...`
 
@@ -1198,6 +1436,102 @@ isn't written: the problem is reported on standard error, the other objects
 are written, and the command exits with code 1. Properties are read by their
 declarations, found as for `pkg obj`.
 
+### `usagi pkg new <PATH>`
+
+Makes a new package with nothing in it, to add objects to with `pkg
+import-texture`. The package is named after its file, as the engine names it
+(the part before the first `.`: `Textures/MyPkg.utx` is `MyPkg`), and a `.uz2`
+extension writes it compressed. It has the flag the engine gives every package
+it saves, `AllowDownload` (change flags with `pkg flags`), and a new GUID.
+
+```sh
+usagi pkg new Textures/MyPkg.utx
+usagi pkg new --game ~/games/RedOrchestra MyPkg.utx
+usagi pkg new MyPkg.utx --tag 0x9E2A83C2 --version 128 --licensee 29
+```
+
+The file's format has to be the game's, or the game won't read it: its tag
+(`0x9E2A83C1`, or `0x9E2A83C2` in Red Orchestra and Killing Floor), engine
+version and licensee version. By default they're those of the game's `Engine`
+package, found by the game's `Paths` as for `pkg obj`; the game is the one
+`PATH` is in, or `--game`. With `--tag`, `--version` or `--licensee`, what's
+given is used and the rest comes from `Engine`; with all three, no game is
+needed.
+
+| Flag | Meaning |
+|---|---|
+| `--game DIR` | The game's folder (with a `System/Default.ini`). Default: the game `PATH` is in. |
+| `--tag TAG` | The file tag, in decimal or as `0x` and hexadecimal. |
+| `--version N` | The engine version, 68 or later. |
+| `--licensee N` | The licensee version. |
+| `--force` | Replace the file if it's there. Without it, a file that's there is an error. |
+
+It prints what it made:
+
+```text
+Created Textures/MyPkg.utx (version 128/29)
+```
+
+Anything it can't do is reported on standard error, nothing is written, and
+the command exits with code 2: the file is there (without `--force`), no
+game's `Engine` package can be found and the format isn't given, the tag
+isn't one the engine reads, or the version is before 68.
+
+### `usagi pkg import-texture <PATH> <OBJECT> <IMAGE>`
+
+Adds a texture to the package `PATH` from an image file, and writes the
+package. The package is changed in place unless `-o` says otherwise (it's
+written to a file beside it first and moved over, so it's never left half
+written). Like UnrealEd's own import, the new package gets a new GUID.
+
+```sh
+usagi pkg import-texture Textures/MyPkg.utx Walls.Brick brick.tga
+usagi pkg import-texture Textures/MyPkg.utx Walls.Brick brick.dds --transparency masked
+usagi pkg import-texture MyPkg.utx Texture'MyPkg.Sky' sky.tga -o Out.utx
+```
+
+`OBJECT` is the texture's path in the package: `Walls.Brick` (the group
+`Walls`, made if the package doesn't have it, and the name `Brick`),
+`MyPkg.Walls.Brick` (its own package's name is dropped) or
+`Texture'MyPkg.Walls.Brick'`. A texture of that name already there is an
+error.
+
+`IMAGE` is a `.tga` or `.dds` file. The texture is made as follows:
+
+- A DDS of `DXT1`, `DXT3` or `DXT5` is used as it is: its blocks and
+  mipmaps are written to the texture unchanged, so nothing is compressed
+  twice. Cubemaps and volume textures are refused.
+- Any other image is `RGBA8`. If it has one mipmap, the rest of the chain
+  down to 1×1 is made as UnrealEd makes it (a 2×2 box filter), unless
+  `--no-mipmaps`. To get a compressed texture, give a DDS.
+- Both sides have to be a power of two. 8-bit greyscale TGAs (`L8`, which
+  the renderer can't use) are refused.
+- Its properties are those that differ from the class `Engine.Texture`'s
+  defaults, as the engine saves them: `Format`, `USize`, `VSize`, `UBits`,
+  `VBits`, `UClamp`, `VClamp`, `MipZero` (worked out as UnrealEd works it
+  out), and what the flags below set. The class is found by the game's
+  `Paths`, as for `pkg obj`.
+- The object has the flags of a texture others can use (`Public`,
+  `Standalone`, and the three `LoadFor` flags).
+
+| Flag | Meaning |
+|---|---|
+| `--transparency auto\|none\|alpha\|masked` | How the alpha is used. `none` sets neither property, `alpha` sets `bAlphaTexture`, `masked` sets `bMasked`. `auto` (the default) looks at the image's alpha: all opaque is `none`; only fully transparent and fully opaque pixels is `masked`; anything between is `alpha`. |
+| `--lod-set SET` | `LODSet`: a value of the game's own `ELODSet`, read from its `Engine` package, by name with or without its prefix (`Interface`, `LODSET_Interface`; any letter case) or by number. A value the enum doesn't have is an error that lists the ones it does. Default: the class's (`World`). |
+| `--no-mipmaps` | Don't make mipmaps for an `RGBA8` image that has only one. |
+| `-o FILE`, `--output FILE` | Write the package to `FILE` instead of over `PATH`. |
+
+It prints what it added:
+
+```text
+Texture'MyPkg.Walls.Brick' added to Textures/MyPkg.utx (256×256 RGBA8, 9 mipmaps)
+```
+
+Anything it can't do is reported on standard error, nothing is written, and
+the command exits with code 2: an image that can't be read or made a
+texture, an object that's there already, or a group's name that's a
+texture's.
+
 ### `usagi pkg diff [REV [REV]] [--] PATH`
 
 Compares two versions of a package and prints what changed: the summary, the
@@ -1265,7 +1599,10 @@ package isn't in a revision.
 
 Properties are read by their declarations, found as for `pkg obj`, by the
 game the file is in. For `REV:PATH`, that's the game the file is in in the
-working tree, as it is now, not as it was in that revision.
+working tree, as it is now, not as it was in that revision. A file that isn't
+in a game (a package a compiler wrote somewhere else, to compare with the
+game's) is read with the other file's game, so that both are read by the
+same declarations.
 
 | Flag | Meaning |
 |---|---|
@@ -1276,6 +1613,8 @@ working tree, as it is now, not as it was in that revision.
 | `--offline` | Never download a package that isn't stored locally, such as an object in Git LFS that isn't in the local cache: fail instead. The default. |
 | `--online` | Let git download what the packages in revisions need, such as objects in Git LFS. The last of `--offline` and `--online` given counts. |
 | `--humanize` | Show sizes in units (`2.6 MB`). Text format only. |
+| `--positions` | Also compare where classes', states' and functions' source is: their lines and text positions, and the lines in their code. |
+| `--match-case` | Compare names, object paths and labels in the case they're spelled in. By default they match in any case. |
 | `--format text\|concise\|json` | How to print the differences. Default: `text`. |
 
 With `--object` or `--class`, only the objects are compared: the summary,
@@ -1283,6 +1622,14 @@ dependencies and imports are left out. An object without wildcards that's in
 neither package is an error (exit code 2), as in `pkg obj`.
 
 What's compared:
+
+Names are compared in any case, as the engine compares them (`FName`s
+ignore case): in property values, object references, what script objects
+declare and their code. Two packages can spell a name differently with
+nothing else changed, as a package keeps the spelling its compiler saw
+first. Strings in double quotes, and property comments, keep their case.
+`--match-case` compares names as they're spelled.
+
 
 - **The summary**: the tag, the version and licensee version, the package
   flags, the size (once decompressed), and the size of the `.uz2` file. With
@@ -1297,10 +1644,10 @@ What's compared:
   change. An object whose class changed is one removed and one added. For an
   object in both:
   - its data's size, its object flags, and the struct it extends (a class's
-    superclass). When its properties and native data are the same, a change
-    in its size is only how its object references and names are stored (an
-    index takes more bytes once it's 64 or more), and is shown only with
-    `--all`, except for a class, whose own data isn't compared;
+    superclass). When its properties and native data are the same (and
+    for a class, what it declares and its code), a change in its size is
+    only how its object references and names are stored (an index takes
+    more bytes once it's 64 or more), and is shown only with `--all`;
   - its properties (a class's default properties), as T3D, by name: added,
     removed or changed. A reference to an object is its path, so it's the same
     even when the object's index changed. A property whose saved value the
@@ -1325,11 +1672,26 @@ What's compared:
   - with `--all`, its index, where its data is, a size that changed only in
     how references are stored, and its volatile properties.
 
-  Classes are compared by their size, flags, superclass and default
-  properties, not their functions, states or bytecode. The other parts of a
-  class's script (functions, states, structs, property declarations, enums,
-  constants and its source text: objects of those classes in `Core`) are only
-  shown when they're added or removed.
+  A class, and the other parts of a class's script (functions, states,
+  structs, property declarations, enums, constants and its source text:
+  objects of those classes in `Core`), are compared by what they declare and
+  by their code, not by their bytes:
+  - what they declare, as named values: a class's flags, GUID,
+    dependencies, package imports, `within`, config name and hidden
+    categories; a state's probe and ignore masks, label table and flags; a
+    function's flags, native number, operator precedence and parameters'
+    size and count; a struct's flags and the names of its fields; an
+    enum's names; a constant's value; a property's type, array size,
+    flags, category, replication offset and comment; and a text buffer's
+    lines and CRC. A class's dependencies' CRCs, and with every struct
+    (class, state, function) its line and text position, are compared only
+    with `--positions`;
+  - their code, disassembled as `pkg obj --code` shows it, as a diff of the
+    lines. Natives are compared by their numbers, not the functions found
+    for them, so that a package compared outside its game is the same.
+    Without `--positions`, the lines in the code (`Assert`, `DebugInfo`)
+    aren't compared either, so that a change to the source that leaves the
+    code as it was (a comment added) isn't a change.
 
 `text` prints the files' names, then a section for each kind of difference,
 with `+` for what was added, `-` for what was removed and `~` for what
@@ -1358,6 +1720,23 @@ Exports
       Native data  2 -> 3 bytes (+1)
 ```
 
+What an object declares is shown as its properties are (`~
+FunctionFlags=0x00000001 -> 0x00000000`), and its code as a unified diff, as
+`git diff` shows one, with three lines around each change, in cyan with
+colour:
+
+```text
+  ~ Function'MyPkg.C.F'
+      ~ FunctionFlags=0x00000001 -> 0x00000000
+      @@ -1,5 +1,5 @@
+       Let (LocalVariable L, Native 150 Base.Object.Less_IntInt [<] (IntZero, IntOne))
+       JumpIfNot L1 (BoolVariable (LocalVariable L))
+       L1: Assert (False)
+      -Return (IntConst 2)
+      +Return (IntConst 1)
+       EndOfScript
+```
+
 Objects are sorted by path, then class, ignoring case. An object added or
 removed shows the size of its data. Native data that changed but is the same
 size is `Native data  32786 bytes (changed)`. With `--humanize`, sizes are in
@@ -1380,6 +1759,9 @@ object can be listed for its `Index` and `Offset` alone, and the summary adds
 + Combiner'MyMod.UI.Bar' USize=256
 ~ Combiner'MyMod.UI.Bar' Native data: 2 -> 3 bytes (+1)
 ```
+
+Code is a line for each line added or removed: `- Function'MyPkg.C.F' Code:
+Return (IntConst 2)`.
 
 `json` prints an object:
 
@@ -1410,6 +1792,8 @@ object can be listed for its `Index` and `Offset` alone, and the summary adds
         { "name": "USize", "old": null, "new": "256", "volatile": null }
       ],
       "native": { "old": 2, "new": 3, "delta": 1, "changed": true },
+      "declaration": [],
+      "code": null,
       "old_error": null,
       "new_error": null
     },
@@ -1432,7 +1816,10 @@ object can be listed for its `Index` and `Offset` alone, and the summary adds
   `{old, new}` or `null`. Property values are T3D text, and `null` where the
   property isn't stored. A property's `volatile` is why it's volatile, or
   `null`; volatile properties are only listed with `--all`. `native` is
-  `null` if the native data didn't change.
+  `null` if the native data didn't change. `declaration` is what a script
+  object declares that changed, `[{name, old, new}]`, with `null` for what
+  one doesn't declare. `code` is `{old, new}`, each the lines of its code,
+  if it changed, or `null`.
   With `--all`, an export also has `offset`, and `encoded_size`: its sizes
   when only how its references are stored changed (and then `size` is
   `null`), or `null`.
@@ -1498,7 +1885,8 @@ Every setting is optional.
 include = ["*/Classes"]
 # Skip files matching these globs.
 exclude = ["Engine", "UnrealGame/**/Old*.uc"]
-# Treat recovered problems as errors.
+# Treat recovered problems as errors; and with usagi's compiler, object
+# references that several objects match.
 strict = false
 # How many files to parse at once. Default: half the logical CPUs.
 jobs = 6
@@ -1532,6 +1920,8 @@ root = "."                # the game directory. Default: this file's directory
 wine = "wine"             # runs UCC.exe, except on Windows. Default: wine
 ini = "MyGame.ini"        # without a mod: the INI in System whose EditPackages are built
 locked = ["Core", "Engine"]  # globs of packages never to delete or rebuild; ["*"] for all
+fonts = ["Fonts"]         # TrueType files or folders for #exec NEW TrueTypeFontFactory (--compiler usagi)
+compiler = "ucc"          # what compiles the packages: ucc or usagi (experimental). Default: ucc
 progress = "auto"         # live progress bars: auto (on a terminal), always or never
 # Without a mod, the version class is set here (with a mod, in the mod's file):
 # version = "1.2.3"
@@ -1550,6 +1940,7 @@ Flags take precedence over the file:
 - `--select`, `--include` and `--exclude` replace the configured lists.
 - `--extend-select` and `--ignore` add to them.
 - `--strict` overrides `strict`.
+- `--compiler` overrides `build.compiler`.
 
 An unknown key, an invalid glob or an unknown lint selector is an error
 (exit code 2), reported with the file and the key.
@@ -1586,9 +1977,9 @@ The game directory's file then needs only:
 mod = "MyMod"
 ```
 
-`include`, `exclude`, `strict`, `jobs`, `lint.select`, the `format` settings, `build.wine` and
-`build.progress` in the mod's file replace the game directory's; `lint.extend-select`, `lint.ignore`,
-`lint.per-path` and `build.locked` are added to them. Globs in both files are
+`include`, `exclude`, `strict`, `jobs`, `lint.select`, the `format` settings, `build.wine`,
+`build.compiler` and `build.progress` in the mod's file replace the game directory's; `lint.extend-select`, `lint.ignore`,
+`lint.per-path`, `build.locked` and `build.fonts` are added to them. Globs in both files are
 relative to the game directory. When building a mod, `version` and
 `version-class` can only be set in its file, and `mod`, `root` and `ini` only
 in the game directory's; either mistake is an error. Run `usagi` from the game

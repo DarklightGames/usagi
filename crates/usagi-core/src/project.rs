@@ -15,7 +15,9 @@
 //! rather than guess.
 
 use crate::ast::Identifier;
-use crate::symbols::{Access, Namespace, ScopeId, ScopeKind, SymbolId, SymbolKind, SymbolTable};
+use crate::symbols::{
+    Access, ClassInfo, Namespace, ScopeId, ScopeKind, SymbolId, SymbolKind, SymbolTable,
+};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -172,7 +174,12 @@ pub struct Project {
     classes: Vec<Class>,
     /// The classes of each name, in the order of their origins.
     by_name: HashMap<Name, Vec<ClassId>>,
+    /// The names of every enum, and enum value, any class declares.
+    global_names: HashSet<Name>,
     problems: Vec<Problem>,
+    /// The files [`Project::build`] left out (no class, or a duplicate),
+    /// for [`Project::into_files`].
+    left_out: Vec<(Origin, SymbolTable)>,
 }
 
 impl Project {
@@ -185,9 +192,13 @@ impl Project {
         let mut classes: Vec<Class> = Vec::new();
         let mut by_name: HashMap<Name, Vec<ClassId>> = HashMap::new();
         let mut problems = Vec::new();
+        let mut left_out = Vec::new();
 
         for (origin, table) in files {
-            let Some(info) = table.class() else { continue };
+            let Some(info) = table.class() else {
+                left_out.push((origin, table));
+                continue;
+            };
             let name = names.intern(&info.name);
             let same = by_name.get(&name).map(Vec::as_slice).unwrap_or_default();
             if let Some(&kept) = same
@@ -197,8 +208,9 @@ impl Project {
                 problems.push(Problem::DuplicateClass {
                     name: info.name.clone(),
                     kept: classes[kept.0].origin.clone(),
-                    dropped: origin,
+                    dropped: origin.clone(),
                 });
+                left_out.push((origin, table));
                 continue;
             }
             if let Some(&used) = same.first() {
@@ -244,13 +256,32 @@ impl Project {
             }
         }
         mark_complete(&mut classes);
+        let global_names = (classes.iter())
+            .flat_map(|class| class.table.iter())
+            .filter(|(_, symbol)| {
+                matches!(symbol.kind, SymbolKind::Enum | SymbolKind::EnumValue { .. })
+            })
+            .filter_map(|(_, symbol)| names.get(symbol.name.as_str()))
+            .collect();
 
         Project {
             names,
             classes,
             by_name,
+            global_names,
             problems,
+            left_out,
         }
+    }
+
+    /// The files the project was built from, each with its table as it is
+    /// now (after [`Project::replace_table`]), those left out included: to
+    /// build it again without copying them.
+    pub fn into_files(self) -> Vec<(Origin, SymbolTable)> {
+        (self.classes.into_iter())
+            .map(|class| (class.origin, class.table))
+            .chain(self.left_out)
+            .collect()
     }
 
     /// `name`, interned, if the project declares something of that name.
@@ -270,6 +301,38 @@ impl Project {
     /// Every class, in the order of their origins.
     pub fn classes(&self) -> impl Iterator<Item = ClassId> + use<> {
         (0..self.classes.len()).map(ClassId)
+    }
+
+    /// Puts `table` in place of `class`'s, as [`Project::build`] would have
+    /// indexed it, if it declares the same class with the same parent, so
+    /// that the classes stay linked as they are. Gives `table` back if it
+    /// doesn't: the project has to be built again. An enum or enum value
+    /// the old table declared and the new one doesn't still counts as
+    /// declared somewhere ([`Project::is_global_name`]).
+    pub fn replace_table(&mut self, class: ClassId, table: SymbolTable) -> Result<(), SymbolTable> {
+        let same = |info: Option<&ClassInfo>| {
+            info.map(|c| {
+                (
+                    c.name.to_lowercase(),
+                    c.parent.as_ref().map(|p| p.to_lowercase()),
+                )
+            })
+        };
+        if same(table.class()) != same(self.classes[class.0].table.class()) {
+            return Err(table);
+        }
+        let (members, states) = declarations(&table, &mut self.names);
+        for (_, symbol) in table.iter() {
+            if matches!(symbol.kind, SymbolKind::Enum | SymbolKind::EnumValue { .. }) {
+                let name = self.names.intern(&symbol.name);
+                self.global_names.insert(name);
+            }
+        }
+        let entry = &mut self.classes[class.0];
+        entry.table = table;
+        entry.members = members;
+        entry.states = states;
+        Ok(())
     }
 
     /// Cycles and duplicate classes.
@@ -327,6 +390,64 @@ impl Project {
             Parent::Class(parent) => Some(parent),
             _ => None,
         })
+    }
+
+    /// Every member `class` has, its own or inherited, in `namespace`: each
+    /// name's nearest declaration, as [`Project::lookup`] would find it,
+    /// with how many classes up the chain it's declared (`0` for the class
+    /// itself). The class's own come first, each class's in the order it
+    /// declares them. A parent's private members are included: see
+    /// [`Project::is_accessible`].
+    pub fn members(&self, class: ClassId, namespace: Namespace) -> Vec<(Declaration, usize)> {
+        let mut seen = HashSet::new();
+        let mut found = Vec::new();
+        for (depth, c) in self.chain(class).enumerate() {
+            let table = &self.classes[c.0].table;
+            for (&(ns, name), &symbol) in &self.classes[c.0].members {
+                if ns == namespace && seen.insert(name) {
+                    found.push((Declaration { class: c, symbol }, depth));
+                }
+            }
+            let start = found.partition_point(|(d, _)| d.class != c);
+            found[start..].sort_by_key(|(d, _)| table.symbol(d.symbol).span.start);
+        }
+        found
+    }
+
+    /// The fields of a struct: its own, then those of the structs it
+    /// extends, each name's nearest declaration, with how many structs up
+    /// it's declared.
+    pub fn struct_members(&self, struct_: Declaration) -> Vec<(Declaration, usize)> {
+        let mut seen = HashSet::new();
+        let mut found = Vec::new();
+        let mut next = Some(struct_);
+        let mut depth = 0;
+        let mut visited = HashSet::new();
+        while let Some(current) = next.filter(|s| visited.insert(*s)) {
+            let table = &self.classes[current.class.0].table;
+            let scope = table
+                .scopes()
+                .find(|(_, scope)| scope.kind == ScopeKind::Struct(current.symbol))
+                .expect("a struct has a scope")
+                .0;
+            for &symbol in table.scope(scope).symbols() {
+                let declared = table.symbol(symbol);
+                if declared.kind.namespace() == Namespace::Value
+                    && seen.insert(declared.name.to_lowercase())
+                {
+                    let declaration = Declaration {
+                        class: current.class,
+                        symbol,
+                    };
+                    found.push((declaration, depth));
+                }
+            }
+            next = table
+                .struct_parent(current.symbol)
+                .and_then(|parent| self.resolve_type(current.class, parent).found());
+            depth += 1;
+        }
+        found
     }
 
     /// Whether `class` is `ancestor` or extends it, however far.
@@ -404,6 +525,14 @@ impl Project {
                 None => Lookup::Unknown,
             },
         }
+    }
+
+    /// Whether some class in the project declares an enum or an enum value
+    /// `name`.
+    pub fn is_global_name(&self, name: &str) -> bool {
+        self.names
+            .get(name)
+            .is_some_and(|n| self.global_names.contains(&n))
     }
 
     /// The values of an enum, in order.

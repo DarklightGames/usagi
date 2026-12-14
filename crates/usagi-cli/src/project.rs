@@ -1,6 +1,6 @@
 //! The index of a project's classes, built from the files that were linted.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
@@ -48,6 +48,17 @@ pub fn build(
     Project::build(files)
 }
 
+/// The compiled packages of the game `settings` are for, and the names of
+/// the classes they declare, in lowercase, if the game can be found.
+pub fn compiled_classes(
+    settings: &usagi_config::Settings,
+) -> Option<(usagi_pkg::Packages, HashSet<String>)> {
+    let game = usagi_runtime::Game::find(&settings.game_dir)?;
+    let packages = usagi_pkg::Packages::new(game.paths);
+    let names = usagi_runtime::class_names(&packages);
+    Some((packages, names))
+}
+
 /// The package a source file is compiled into: the folder that holds its
 /// `Classes` folder, as `<Package>/Classes/<Class>.uc`.
 fn package_of(path: &Path) -> Option<String> {
@@ -65,22 +76,35 @@ fn package_of(path: &Path) -> Option<String> {
 /// [`usagi_core::project_lint`]) on every class, and adds what they find to
 /// the reports of their files. A lint is reported for a file where
 /// `is_enabled` says so.
+/// `compiled` says whether the game's compiled packages declare a class,
+/// and `objects` which of their objects a reference can stand for, if the
+/// game was found.
 pub fn add_lints(
     reports: &mut [FileReport],
     project: &Project,
     is_enabled: &dyn Fn(&Path, Lint) -> bool,
     fixes: Option<Applicability>,
+    compiled: Option<&project_lint::CompiledClass<'_>>,
+    objects: Option<&project_lint::ObjectsNamed<'_>>,
 ) {
     let classes: HashMap<&Path, ClassId> = project
         .classes()
         .map(|class| (project.origin(class).path.as_path(), class))
         .collect();
-    let context = project_lint::Context::new(project, &usagi_object::NoLibrary);
+    let mut context = project_lint::Context::new(project, &usagi_runtime::NoLibrary);
+    if let Some(compiled) = compiled {
+        context = context.with_compiled(compiled);
+    }
+    if let Some(objects) = objects {
+        context = context.with_objects(objects);
+    }
     for report in reports {
         let Some(&class) = classes.get(report.path.as_path()) else {
             continue;
         };
-        let errors = project_lint::lint_in(&context, class, &report.source);
+        let path = report.path.clone();
+        let enabled = |lint| is_enabled(&path, lint);
+        let errors = project_lint::lint_selected(&context, class, &report.source, &enabled);
         check::add_project_errors(report, &errors, is_enabled, fixes);
     }
 }

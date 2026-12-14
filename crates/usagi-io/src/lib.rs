@@ -18,10 +18,29 @@
 
 mod audio;
 mod dxt;
+mod editor;
+mod factory;
+mod font;
 mod image;
+pub mod preview;
+mod texture;
 
 pub use audio::{Audio, AudioFormat, WavWriter};
-pub use image::{DdsWriter, Image, Level, Pixels, PngWriter, TgaReader, TgaWriter};
+pub use editor::{
+    EditorOptions, EditorProperties, EditorTexture, editor_texture, editor_texture_data,
+    editor_texture_tags, font_page_tags,
+};
+pub use factory::{BmpReader, PcxReader, texture_factory};
+pub use font::{
+    FontLibrary, FontPage, FoundFont, OBLIQUE, PIXELS_PER_INCH, TrueTypeFont, TrueTypeOptions,
+    load_file_to_string, page_name, true_type_font,
+};
+pub use image::{DdsReader, DdsWriter, Image, Level, Pixels, PngWriter, TgaReader, TgaWriter};
+pub use preview::{Preview, preview};
+pub use texture::{
+    ImportError, NewTexture, TEXTURE_FLAGS, TextureOptions, Transparency, import_texture,
+    texture_from_image,
+};
 
 use std::fmt;
 

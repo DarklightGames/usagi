@@ -5,7 +5,7 @@ use crate::ast::{
     AstNode, AstSpan, CodeBlock, CodeStatement, CodeStatementOrBlock, FunctionBodyStatement,
     FunctionDeclaration, Program, ProgramStatement, StateStatement, StructDeclaration, Type,
 };
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// Rewrites `program` into a canonical form that ignores the differences the
 /// formatter may introduce:
@@ -22,7 +22,7 @@ use std::rc::Rc;
 ///
 /// # Panics
 ///
-/// If a `var` declaration is shared, i.e. a clone of its `Rc` is still alive.
+/// If a `var` declaration is shared, i.e. a clone of its `Arc` is still alive.
 pub fn normalize(program: &mut Program) {
     program
         .statements
@@ -36,7 +36,7 @@ pub fn normalize(program: &mut Program) {
                     .sort_by_key(|m| m.data.type_.data.to_string());
             }
             ProgramStatement::VarDeclaration(var) => {
-                let var = Rc::get_mut(var).expect("var declarations aren't shared");
+                let var = Arc::get_mut(var).expect("var declarations aren't shared");
                 var.data.modifiers.sort_by_key(|m| m.data);
                 normalize_type(&mut var.data.type_);
             }

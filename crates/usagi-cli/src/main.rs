@@ -3,7 +3,6 @@
 mod build;
 mod check;
 mod cli;
-mod config;
 mod discover;
 mod format;
 mod graph;
@@ -17,7 +16,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Parser;
-use usagi_core::{Applicability, Lint, ProgramErrorSeverity};
+use usagi_config as config;
+use usagi_core::{Applicability, Lint, Precedences, ProgramErrorSeverity};
 
 use check::{CheckOptions, FileReport};
 use cli::{Cli, ColorChoice, Command, FileArgs, LintCommand, OutputFormat, PkgCommand, RuleArgs};
@@ -180,6 +180,7 @@ fn run(cli: Cli) -> Result<bool, String> {
                         .any(|p| matches!(p.kind, check::Kind::Lint(_)))
             }))
         }
+        Command::Lsp(_) => usagi_lsp::run_stdio().map(|()| true),
         Command::Graph(args) => {
             let paths = paths_or_cwd(&args.paths);
             let (files, errors) = discover::all(&paths);
@@ -187,7 +188,7 @@ fn run(cli: Cli) -> Result<bool, String> {
                 return Err(error.clone());
             }
             let jobs = cli.jobs.map_or_else(config::default_jobs, usize::from);
-            let tables = check::index_all(&files, jobs)?;
+            let tables = check::index_all(&files, jobs, &Precedences::stock())?;
             let project = project::build(&mut [], tables, &paths);
             let options = graph::Options {
                 classes: args.class.clone(),
@@ -250,6 +251,14 @@ fn run(cli: Cli) -> Result<bool, String> {
                 let threads = cli.jobs.map_or_else(config::default_jobs, usize::from);
                 pkg::export::export(args, threads, &mut io::stdout().lock(), &mut io::stderr())
             }
+            PkgCommand::ImportTexture(args) => {
+                pkg::import_texture::import_texture(args, &mut io::stdout().lock())?;
+                Ok(true)
+            }
+            PkgCommand::New(args) => {
+                pkg::new::new(args, &mut io::stdout().lock())?;
+                Ok(true)
+            }
             PkgCommand::Diff(args) => {
                 pkg::diff::diff(args, color, &mut io::stdout().lock(), &mut io::stderr())
             }
@@ -284,10 +293,16 @@ fn run(cli: Cli) -> Result<bool, String> {
                 break_lock: args.break_lock,
                 dumpint: args.dumpint,
                 ucc_dumpint: args.ucc_dumpint,
+                compiler: args.compiler.or(build.compiler).unwrap_or_default(),
                 debug: args.debug,
                 ignore_dependencies: args.ignore_dependencies,
-                check: !args.no_check,
-                strict: config.file.strict.unwrap_or(false),
+                cache: !args.no_cache,
+                check: args.check,
+                strict: match (args.strict, args.no_strict) {
+                    (true, _) => true,
+                    (_, true) => false,
+                    _ => config.file.strict.unwrap_or(false),
+                },
                 jobs: cli
                     .jobs
                     .or(config.file.jobs.map(|n| n.get()))
@@ -298,6 +313,7 @@ fn run(cli: Cli) -> Result<bool, String> {
                 wine: build.wine.clone().unwrap_or_else(|| "wine".to_string()),
                 version: build.version.clone(),
                 version_class: build.version_class.clone(),
+                fonts: build.fonts.clone(),
             })
         }
     }
@@ -427,10 +443,32 @@ fn lint_files(
     // The files that `include` and `exclude` skip are part of the project,
     // whose classes extend them.
     let others = discover::unselected(&paths_or_cwd(&args.files.paths), settings);
-    let others = check::index_all(&others, settings.jobs)?;
+    let others = check::index_all(&others, settings.jobs, &settings.precedences)?;
     let project = project::build(&mut reports, others, &args.files.paths);
     if project_lints {
-        project::add_lints(&mut reports, &project, &enabled_in(settings), fix);
+        let game = project::compiled_classes(settings);
+        let compiled = |name: &str| {
+            game.as_ref()
+                .is_some_and(|(_, n)| n.contains(&name.to_lowercase()))
+        };
+        let objects = |class: &str, path: &str| {
+            game.as_ref()
+                .and_then(|(packages, _)| packages.objects_named(class, path))
+        };
+        let compiled = game
+            .is_some()
+            .then_some(&compiled as &usagi_core::project_lint::CompiledClass);
+        let objects = game
+            .is_some()
+            .then_some(&objects as &usagi_core::project_lint::ObjectsNamed);
+        project::add_lints(
+            &mut reports,
+            &project,
+            &enabled_in(settings),
+            fix,
+            compiled,
+            objects,
+        );
     }
     Ok((reports, Some(project)))
 }
@@ -484,6 +522,7 @@ fn check_files(
     }
     let is_enabled = enabled_in(settings);
     let options = CheckOptions {
+        precedences: &settings.precedences,
         strict: settings.strict,
         lint,
         ast,
