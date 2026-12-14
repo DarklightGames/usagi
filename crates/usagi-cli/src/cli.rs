@@ -680,6 +680,11 @@ pub struct BuildArgs {
     #[arg(long, value_enum)]
     pub compiler: Option<Compiler>,
 
+    /// With usagi's compiler, the build of UCC whose code it writes: 3369,
+    /// or 3374, OldUnreal's patch (overrides `build.target`). Default: 3369.
+    #[arg(long, value_enum)]
+    pub target: Option<Target>,
+
     /// Compile debug packages, for UDebugger.
     #[arg(long)]
     pub debug: bool,
@@ -896,7 +901,7 @@ pub enum OutputFormat {
     Quiet,
 }
 
-pub use usagi_config::Compiler;
+pub use usagi_config::{Compiler, Target};
 
 pub use usagi_config::ProgressChoice;
 

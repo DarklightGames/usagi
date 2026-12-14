@@ -16,7 +16,7 @@ use usagi_core::ast::{
 use usagi_pkg::script::{Call, Context, Expr, Label};
 use usagi_pkg::{FunctionDecl, ObjectRef, Scope, StructRef};
 
-use crate::env::{Env, Field};
+use crate::env::{Env, Field, Target};
 use crate::link::Linker;
 use crate::types::{
     CPF_CONST, CPF_OPTIONAL_PARM, CPF_OUT_PARM, CPF_PARM, CPF_RETURN_PARM, CPF_SKIP_PARM, Cls,
@@ -35,6 +35,15 @@ const FUNC_STATIC: u32 = 0x0000_2000;
 /// `CPF_PropagateFromStruct`: `CPF_Const | CPF_Native | CPF_Transient`.
 const PROPAGATE_FROM_STRUCT: u32 = 0x0000_0002 | 0x0000_1000 | 0x0000_2000;
 const FUNC_OPERATOR: u32 = 0x0000_1000;
+
+/// The skip a context through `Outer` that UCC adds by itself
+/// (`EmitOuterContext`) always has.
+const OUTER_SKIP: u16 = 5;
+/// The skip such a context is given while a 3374 `foreach`'s iterator is
+/// compiled, to be told apart from one through `Outer` written out, and
+/// then set back to `OUTER_SKIP`: no expression in code smaller than
+/// 64 KiB is skipped by this much.
+const MARKED_OUTER_SKIP: u16 = u16::MAX;
 
 /// The tokens an expression is written as, in order. Almost always one
 /// expression, but a bool variable is `EX_BoolVariable` and then the
@@ -135,6 +144,7 @@ fn compile(
         version: (env_version(env, class), licensee_version(env, class)),
         nests: Vec::new(),
         last_call_iterates: false,
+        marking_outer: false,
         global: false,
         state: state.map(str::to_string),
         state_code: false,
@@ -199,6 +209,7 @@ pub fn compile_state(
         version: (env_version(env, class), licensee_version(env, class)),
         nests: Vec::new(),
         last_call_iterates: false,
+        marking_outer: false,
         global: false,
         state: Some(state.name.string.clone()),
         state_code: true,
@@ -298,6 +309,7 @@ pub fn compile_replication(
         version: (env_version(env, class), licensee_version(env, class)),
         nests: Vec::new(),
         last_call_iterates: false,
+        marking_outer: false,
         global: false,
         state: None,
         state_code: false,
@@ -398,6 +410,9 @@ struct Compiler<'a> {
     nests: Vec<Nest>,
     /// Whether the last function called is an iterator.
     last_call_iterates: bool,
+    /// Whether the `Outer` contexts made now are marked, with
+    /// `MARKED_OUTER_SKIP`, for `foreach` to tell them apart (3374 only).
+    marking_outer: bool,
     /// Whether the call being compiled is `global.F()`.
     global: bool,
     /// The state the function is in.
@@ -920,11 +935,16 @@ impl Compiler<'_> {
     fn for_each(&mut self, f: &usagi_core::ast::ForEach) -> Result<()> {
         self.got_affector = false;
         self.last_call_iterates = false;
-        let call = self.expr(&f.predicate, &Ty::of(Kind::None), Some("'ForEach'"), None)?;
+        let skips_loop = self.env.target == Target::Ucc3374;
+        self.marking_outer = skips_loop;
+        let call = self.expr(&f.predicate, &Ty::of(Kind::None), Some("'ForEach'"), None);
+        self.marking_outer = false;
+        let call = call?;
         if !self.last_call_iterates {
             bail!("'ForEach': An iterator expression is required");
         }
         let at = self.out.len();
+        let start = self.pos;
         self.push(node(1, vec![call.frag], |mut s| Expr::Iterator {
             expr: Box::new(s.remove(0)),
             offset: 0,
@@ -935,6 +955,13 @@ impl Compiler<'_> {
         let end = self.pos;
         self.push(vec![Expr::IteratorPop]);
         self.patch_to(at, end);
+        if skips_loop {
+            let Expr::Iterator { expr, .. } = &mut self.out[at] else {
+                unreachable!("a foreach starts with its iterator");
+            };
+            // The iterator's expression starts after its token.
+            skip_loop(expr, self.pos - (start + 1), self.version);
+        }
         self.leave(end, end)?;
         Ok(())
     }
@@ -1954,7 +1981,12 @@ impl Compiler<'_> {
             Expr::InstanceVariable(property),
             self.env.object_of(outer.clone()),
         );
-        self.context_skipping(object, member, false, Some(5))
+        let skip = if self.marking_outer {
+            MARKED_OUTER_SKIP
+        } else {
+            OUTER_SKIP
+        };
+        self.context_skipping(object, member, false, Some(skip))
     }
 
     /// An object context (`EX_Context`, or `EX_ClassContext` for the
@@ -2742,6 +2774,36 @@ fn node(slots: usize, operands: Vec<Frag>, make: impl FnOnce(Vec<Expr>) -> Expr)
     frag
 }
 
+/// 3374's `foreach` through an object context: the context around the
+/// iterator's call, and each one in the object it's called on (not in the
+/// call's arguments, nor one through `Outer` that UCC added by itself),
+/// skip to `end`, past the loop's `IteratorPop`, so that a `None` on the
+/// way skips the whole loop. `expr` is the iterator's expression, `end`
+/// counted from its start, and `version` the package's version and
+/// licensee version. Contexts through `Outer` marked with
+/// `MARKED_OUTER_SKIP` get their skip back.
+fn skip_loop(expr: &mut Expr, end: usize, (version, licensee): (u16, u16)) {
+    // Where the iterator's call starts: what comes before it is the object
+    // it's called on. Nothing does if it isn't called through a context.
+    let mut call = 0;
+    expr.visit_mut(version, licensee, &mut |offset, e| {
+        let (Expr::Context(context) | Expr::ClassContext(context)) = e else {
+            return;
+        };
+        if context.skip == MARKED_OUTER_SKIP {
+            context.skip = OUTER_SKIP;
+            return;
+        }
+        let member = offset + 1 + context.object.memory_size(version, licensee) + 3;
+        if offset == 0 {
+            call = member;
+        } else if offset >= call {
+            return;
+        }
+        context.skip = u16::try_from(end - member).expect("code smaller than 64 KiB");
+    });
+}
+
 fn statement_name(statement: &CodeStatement) -> &'static str {
     match statement {
         CodeStatement::Empty => "an empty statement",
@@ -2903,6 +2965,109 @@ mod tests {
         assert!(parse_const("vect(1, 2)").is_err());
         assert!(parse_const("rot(1, x, 3)").is_err());
         assert!(parse_const("garbage").is_err());
+    }
+
+    /// `object.expr`, with `skip` and `size`.
+    fn context(object: Expr, skip: u16, size: u8, expr: Expr) -> Context {
+        Context {
+            object: Box::new(object),
+            skip,
+            size,
+            expr: Box::new(expr),
+        }
+    }
+
+    /// A call of `AllActors` (native 304, two bytes), with `args`.
+    fn all_actors(args: Vec<Expr>) -> Expr {
+        Expr::Native {
+            index: 304,
+            call: Call {
+                args,
+                debug_info: None,
+            },
+        }
+    }
+
+    fn var(n: usize) -> Expr {
+        Expr::InstanceVariable(ObjectRef::Import(n))
+    }
+
+    /// The skips of the contexts in `expr`, in the order they're written.
+    fn skips(expr: &mut Expr) -> Vec<u16> {
+        let mut skips = Vec::new();
+        expr.visit_mut(128, 29, &mut |_, e| {
+            if let Expr::Context(c) | Expr::ClassContext(c) = e {
+                skips.push(c.skip);
+            }
+        });
+        skips
+    }
+
+    /// The skips 3374's UCC wrote for these, each with a body of one
+    /// statement, `X.Tag = '';` (20 bytes).
+    #[test]
+    fn a_3374_foreach_skips_the_loop_from_the_objects_contexts() {
+        let args = || {
+            vec![
+                Expr::ObjectConst(ObjectRef::Import(3)),
+                Expr::LocalVariable(ObjectRef::Import(4)),
+            ]
+        };
+        // `Get(A.Owner).AllActors(...)`: the context in `Get`'s argument
+        // skips the loop too.
+        let get = Expr::VirtualFunction {
+            name: usagi_pkg::archive::NameRef(1),
+            call: Call {
+                args: vec![Expr::Context(context(var(1), 5, 4, var(2)))],
+                debug_info: None,
+            },
+        };
+        let mut expr = Expr::Context(context(get, 13, 0, all_actors(args())));
+        skip_loop(&mut expr, 0x3D, (128, 29));
+        assert_eq!(skips(&mut expr), [37, 46]);
+        // `AC.static.SGet().AllActors(...)`: a class context too.
+        let sget = Expr::VirtualFunction {
+            name: usagi_pkg::archive::NameRef(2),
+            call: Call::default(),
+        };
+        let class = Expr::ClassContext(context(var(1), 6, 4, sget));
+        let mut expr = Expr::Context(context(class, 13, 0, all_actors(args())));
+        skip_loop(&mut expr, 0x38, (128, 29));
+        assert_eq!(skips(&mut expr), [37, 46]);
+        // `A.AllActors(..., B.Tag)`: not one in the iterator's arguments.
+        let mut with_tag = args();
+        with_tag.push(Expr::Context(context(var(5), 5, 4, var(6))));
+        let mut expr = Expr::Context(context(var(1), 27, 0, all_actors(with_tag)));
+        skip_loop(&mut expr, 0x3C, (128, 29));
+        assert_eq!(skips(&mut expr), [51, 5]);
+    }
+
+    /// Contexts through `Outer` that UCC adds by itself (marked while the
+    /// iterator is compiled) keep their skip, wherever they are, as 3374's
+    /// UCC wrote in a class `within` another.
+    #[test]
+    fn a_3374_foreach_leaves_the_outer_contexts_ucc_adds() {
+        let outer = |member| Expr::Context(context(var(9), MARKED_OUTER_SKIP, 4, member));
+        let args = || {
+            vec![
+                Expr::ObjectConst(ObjectRef::Import(3)),
+                Expr::LocalVariable(ObjectRef::Import(4)),
+            ]
+        };
+        // `A.AllActors(...)`, `A` being the outer object's.
+        let mut expr = Expr::Context(context(outer(var(1)), 13, 0, all_actors(args())));
+        skip_loop(&mut expr, 55, (128, 29));
+        assert_eq!(skips(&mut expr), [37, 5]);
+        // `AllActors(...)` on the outer object: nothing skips the loop.
+        let mut expr = Expr::Context(context(var(9), MARKED_OUTER_SKIP, 0, all_actors(args())));
+        skip_loop(&mut expr, 46, (128, 29));
+        assert_eq!(skips(&mut expr), [5]);
+        // Not through a context, with one through `Outer` in an argument.
+        let mut with_tag = args();
+        with_tag.push(outer(var(6)));
+        let mut expr = all_actors(with_tag);
+        skip_loop(&mut expr, 60, (128, 29));
+        assert_eq!(skips(&mut expr), [5]);
     }
 
     #[test]

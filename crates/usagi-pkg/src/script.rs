@@ -104,6 +104,7 @@ impl Serialize for Script {
                 offset: 0,
                 size: usize::MAX,
                 starts: None,
+                visit: None,
             };
             for expr in &mut self.exprs {
                 expr.serialize_in(&mut scratch, &mut code)
@@ -121,6 +122,7 @@ impl Serialize for Script {
             offset: 0,
             size,
             starts: None,
+            visit: None,
         };
         if ar.is_loading() {
             self.exprs.clear();
@@ -153,12 +155,15 @@ impl Serialize for Script {
 }
 
 /// Where `SerializeExpr` has got to in the code in memory (`iCode`).
-struct Code {
+struct Code<'a> {
     offset: usize,
     /// The code's size in memory.
     size: usize,
     /// If kept, where each expression starts, in the order they're read.
     starts: Option<Vec<usize>>,
+    /// Called with each expression, and where it starts, before it's read
+    /// or written (`Expr::visit_mut`).
+    visit: Option<&'a mut dyn FnMut(usize, &mut Expr)>,
 }
 
 impl Script {
@@ -179,6 +184,7 @@ impl Script {
             offset: 0,
             size: usize::MAX,
             starts: Some(Vec::new()),
+            visit: None,
         };
         for expr in &mut self.exprs.clone() {
             expr.serialize_in(&mut scratch, &mut code)?;
@@ -403,10 +409,35 @@ impl Expr {
             offset: 0,
             size: usize::MAX,
             starts: None,
+            visit: None,
         };
         self.serialize_in(&mut scratch, &mut code)
             .expect("saving can't fail");
         code.offset
+    }
+
+    /// Calls `visit` with the expression and each expression in it, in the
+    /// order [`Script::offsets`] lists them (an expression before its
+    /// operands, and a call's `EX_EndFunctionParms` too), with where each
+    /// starts in memory, counted from where this one does. `visit` may
+    /// change what it's given, but not its size in memory: a jump's offset
+    /// or a context's `skip`, not its operands. `version` and
+    /// `licensee_version` are the package's.
+    pub fn visit_mut(
+        &mut self,
+        version: u16,
+        licensee_version: u16,
+        visit: &mut dyn FnMut(usize, &mut Expr),
+    ) {
+        let mut scratch = Saver::new(version, licensee_version);
+        let mut code = Code {
+            offset: 0,
+            size: usize::MAX,
+            starts: None,
+            visit: Some(visit),
+        };
+        self.serialize_in(&mut scratch, &mut code)
+            .expect("saving can't fail");
     }
 
     /// The token that starts the expression. For a native call, its first
@@ -641,10 +672,13 @@ impl Expr {
 
     /// `SerializeExpr`: reads or writes the expression, moving
     /// `code.offset` on by its size in memory.
-    fn serialize_in(&mut self, ar: &mut dyn Archive, code: &mut Code) -> Result<()> {
+    fn serialize_in(&mut self, ar: &mut dyn Archive, code: &mut Code<'_>) -> Result<()> {
         let at = ar.pos();
         if let Some(starts) = &mut code.starts {
             starts.push(code.offset);
+        }
+        if let Some(visit) = &mut code.visit {
+            visit(code.offset, self);
         }
         let mut token = if ar.is_loading() { 0 } else { self.token() };
         ar.u8(&mut token, "token")?;
@@ -892,23 +926,25 @@ impl Expr {
 impl Call {
     /// The arguments up to `EX_EndFunctionParms`, then the debug
     /// information that may follow (`HANDLE_OPTIONAL_DEBUG_INFO`).
-    fn serialize_in(&mut self, ar: &mut dyn Archive, code: &mut Code) -> Result<()> {
+    fn serialize_in(&mut self, ar: &mut dyn Archive, code: &mut Code<'_>) -> Result<()> {
         if ar.is_loading() {
             self.args.clear();
         }
+        // Saving: the arguments, in place (`Expr::visit_mut` may change
+        // them), then the end of the parameters.
         let mut i = 0;
         loop {
-            // Saving: the arguments, then the end of the parameters.
-            let mut arg = match self.args.get(i) {
-                Some(arg) if !ar.is_loading() => arg.clone(),
-                _ => Expr::EndFunctionParms,
+            let mut read = Expr::EndFunctionParms;
+            let arg = match self.args.get_mut(i) {
+                Some(arg) if !ar.is_loading() => arg,
+                _ => &mut read,
             };
             arg.serialize_in(ar, code)?;
-            if arg == Expr::EndFunctionParms {
+            if *arg == Expr::EndFunctionParms {
                 break;
             }
             if ar.is_loading() {
-                self.args.push(arg);
+                self.args.push(read);
             }
             i += 1;
         }

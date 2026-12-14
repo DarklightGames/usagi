@@ -6485,6 +6485,39 @@ fn build_compiler_must_be_ucc_or_usagi() {
     );
 }
 
+/// `--target` and `build.target` take the builds of UCC whose code usagi's
+/// compiler can write, and nothing else.
+#[test]
+fn build_target_must_be_3369_or_3374() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = usagi(dir.path())
+        .args(["build", "--target", "3370"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("3369") && stderr.contains("3374"),
+        "{stderr}"
+    );
+    fs::write(
+        dir.path().join("usagi.toml"),
+        "[build]\ntarget = \"3370\"\n",
+    )
+    .unwrap();
+    let (code, out) = build(dir.path(), &[]);
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains("3370"), "{out}");
+    // Both are read: this build gets as far as looking for the game.
+    fs::write(
+        dir.path().join("usagi.toml"),
+        "[build]\ntarget = \"3374\"\n",
+    )
+    .unwrap();
+    let (_, out) = build(dir.path(), &["--target", "3369"]);
+    assert!(out.contains("System directory not found"), "{out}");
+}
+
 /// `usagi lsp` speaks the language server protocol on standard input and
 /// output, and exits when the editor shuts it down.
 #[test]

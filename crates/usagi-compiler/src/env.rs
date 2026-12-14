@@ -17,10 +17,24 @@ const PROPAGATE_TO_ARRAY_INNER: u32 =
 /// How far up a chain of superclasses to look, in case of a loop.
 const MAX_CHAIN: usize = 64;
 
+/// The build of UCC whose code the compiler writes, where builds differ.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Target {
+    /// UT2004's last build from Epic, and the engines made from it.
+    #[default]
+    Ucc3369,
+    /// OldUnreal's patch: `foreach` through an object context skips the
+    /// whole loop when an object it goes through is `None` (see
+    /// `docs/COMPILER.md`).
+    Ucc3374,
+}
+
 /// What a function body is compiled against: the game's compiled packages,
-/// which declare the classes, their variables and functions.
+/// which declare the classes, their variables and functions; and the build
+/// of UCC whose code it writes.
 pub struct Env {
     pub packages: Arc<Packages>,
+    pub target: Target,
     cache: Arc<EnvCache>,
     /// Packages every class sees, besides those its package imports: with
     /// `FindObject( ANY_PACKAGE, ... )` UCC finds any loaded package's.
@@ -75,6 +89,7 @@ impl Env {
     pub fn new(packages: Arc<Packages>) -> Env {
         Env {
             packages,
+            target: Target::default(),
             cache: Arc::default(),
             visible: Vec::new(),
             recency: Arc::default(),
@@ -85,6 +100,12 @@ impl Env {
     /// cache, which must have the same visible packages.
     pub fn with_cache(mut self, cache: Arc<EnvCache>) -> Env {
         self.cache = cache;
+        self
+    }
+
+    /// Writes the code `target` writes.
+    pub fn with_target(mut self, target: Target) -> Env {
+        self.target = target;
         self
     }
 

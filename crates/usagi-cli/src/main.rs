@@ -294,6 +294,7 @@ fn run(cli: Cli) -> Result<bool, String> {
                 dumpint: args.dumpint,
                 ucc_dumpint: args.ucc_dumpint,
                 compiler: args.compiler.or(build.compiler).unwrap_or_default(),
+                target: args.target.or(build.target).unwrap_or_default(),
                 debug: args.debug,
                 ignore_dependencies: args.ignore_dependencies,
                 cache: !args.no_cache,

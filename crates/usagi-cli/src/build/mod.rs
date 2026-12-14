@@ -72,6 +72,8 @@ pub struct Options {
     /// than in-process.
     pub ucc_dumpint: bool,
     pub compiler: crate::cli::Compiler,
+    /// With usagi's compiler, the build of UCC whose code it writes.
+    pub target: crate::cli::Target,
     pub debug: bool,
     pub ignore_dependencies: bool,
     /// With usagi's compiler, use packages compiled before again (see
@@ -554,6 +556,10 @@ fn usagi_make(
         usagi_compiler::Make::new(&game, &target.packages, &system_ini, user_ini.as_ref());
     // Strict: an object reference that several objects match is an error.
     make.strict = options.strict;
+    make.target = match options.target {
+        crate::cli::Target::Ucc3369 => usagi_compiler::Target::Ucc3369,
+        crate::cli::Target::Ucc3374 => usagi_compiler::Target::Ucc3374,
+    };
     make = make.with_fonts(options.fonts.iter().map(|f| root.join(f)).collect());
     if options.cache {
         let dir = target.manifest_path.with_file_name(CACHE_DIR_NAME);

@@ -551,3 +551,57 @@ fn an_expression_has_its_size_in_memory() {
     };
     assert_eq!(extended.memory_size(128, 29), 3);
 }
+
+#[test]
+fn an_expression_is_visited_with_where_each_part_starts() {
+    // `A.F(B)`: the context, its object, the call, its argument and its end.
+    let mut expr = Expr::Context(Context {
+        object: Box::new(Expr::InstanceVariable(ObjectRef::Import(1))),
+        skip: 0,
+        size: 0,
+        expr: Box::new(Expr::Native {
+            index: 154,
+            call: Call {
+                args: vec![Expr::LocalVariable(ObjectRef::Import(2))],
+                debug_info: None,
+            },
+        }),
+    });
+    let mut seen = Vec::new();
+    expr.visit_mut(128, 29, &mut |at, e| {
+        seen.push((
+            at,
+            format!("{e:?}")
+                .split(['(', ' '])
+                .next()
+                .unwrap()
+                .to_string(),
+        ));
+        // What's visited can change, and the change is kept.
+        if let Expr::Context(context) = e {
+            context.skip = 7;
+        }
+        if let Expr::LocalVariable(object) = e {
+            *object = ObjectRef::Import(3);
+        }
+    });
+    let seen: Vec<(usize, &str)> = seen.iter().map(|(at, e)| (*at, e.as_str())).collect();
+    assert_eq!(
+        seen,
+        [
+            (0, "Context"),
+            (1, "InstanceVariable"),
+            (9, "Native"),
+            (10, "LocalVariable"),
+            (15, "EndFunctionParms"),
+        ]
+    );
+    let Expr::Context(context) = &expr else {
+        unreachable!()
+    };
+    assert_eq!(context.skip, 7);
+    let Expr::Native { call, .. } = context.expr.as_ref() else {
+        unreachable!()
+    };
+    assert_eq!(call.args, [Expr::LocalVariable(ObjectRef::Import(3))]);
+}
