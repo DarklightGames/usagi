@@ -15,6 +15,7 @@ mod library;
 mod members;
 mod navigation;
 mod objects;
+mod outline;
 mod project;
 mod semantic;
 mod server;
@@ -115,6 +116,7 @@ fn capabilities() -> ServerCapabilities {
             ..CodeActionOptions::default()
         })),
         hover_provider: Some(true.into()),
+        document_symbol_provider: Some(OneOf::Left(true)),
         definition_provider: Some(OneOf::Left(true)),
         references_provider: Some(OneOf::Left(true)),
         inlay_hint_provider: Some(OneOf::Left(true)),

@@ -929,7 +929,10 @@ impl SymbolTable {
 
     /// The span of `symbol`'s whole declaration: a function's, from its
     /// first modifier to its body's closing brace or its `;`; a const's,
-    /// from `const` to its `;`. `None` if it's neither.
+    /// from `const` to its `;`; a variable's or struct member's, its whole
+    /// `var` line (shared by the names it declares); an enum's, struct's or
+    /// state's, through its closing brace. `None` for arguments, locals,
+    /// enum values and labels.
     pub fn declaration_span(&self, symbol: SymbolId) -> Option<AstSpan> {
         self.declaration_spans.get(&symbol).copied()
     }
@@ -1249,6 +1252,7 @@ impl SymbolTable {
 
     fn declare_enum(&mut self, e: &AstNode<EnumDeclaration>) {
         let enum_ = self.add(ScopeId::CLASS, &e.name, SymbolKind::Enum, Access::Public);
+        self.declaration_spans.insert(enum_, e.span);
         for (index, value) in e.values.iter().enumerate() {
             self.add(
                 ScopeId::CLASS,
@@ -1261,6 +1265,7 @@ impl SymbolTable {
 
     fn declare_struct(&mut self, s: &AstNode<StructDeclaration>) {
         let id = self.add(ScopeId::CLASS, &s.name, SymbolKind::Struct, Access::Public);
+        self.declaration_spans.insert(id, s.span);
         if let Some(parent) = &s.parent {
             self.struct_parents.insert(id, parent.data.clone());
             self.write_name(parent, NameRole::StructParent);
@@ -1275,7 +1280,8 @@ impl SymbolTable {
                     type_: (&member.type_).into(),
                     array_size: self.resolve_size(scope, &name.size),
                 };
-                self.add(scope, &name.identifier, kind, access);
+                let member_id = self.add(scope, &name.identifier, kind, access);
+                self.declaration_spans.insert(member_id, member.span);
             }
         }
     }
@@ -1342,7 +1348,7 @@ impl SymbolTable {
         }
     }
 
-    fn declare_state(&mut self, state: &StateDeclaration) {
+    fn declare_state(&mut self, state: &StateDeclaration, declaration: AstSpan) {
         let id = self.add(
             ScopeId::CLASS,
             &state.name,
@@ -1351,6 +1357,7 @@ impl SymbolTable {
             },
             Access::Public,
         );
+        self.declaration_spans.insert(id, declaration);
         if let Some(parent) = &state.parent {
             self.write_name(parent, NameRole::StateParent);
         }
@@ -1481,13 +1488,14 @@ impl SymbolTable {
                             modifiers: modifiers.clone(),
                             category: v.category.as_ref().map(|category| category.data.clone()),
                         };
-                        self.add(ScopeId::CLASS, &name.identifier, kind, access);
+                        let id = self.add(ScopeId::CLASS, &name.identifier, kind, access);
+                        self.declaration_spans.insert(id, v.span);
                     }
                 }
                 ProgramStatement::FunctionDeclaration(f) => {
                     self.declare_function(ScopeId::CLASS, f)
                 }
-                ProgramStatement::StateDeclaration(s) => self.declare_state(s),
+                ProgramStatement::StateDeclaration(s) => self.declare_state(s, statement.span),
                 _ => {}
             }
         }

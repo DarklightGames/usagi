@@ -86,6 +86,30 @@ impl Edits {
         })
     }
 
+    /// Where `span`, in the text before the edits, is now, taking in what
+    /// edits have changed inside it or at its edges: an end an edit
+    /// replaced moves to the edit's own edge.
+    pub fn forward_near(&self, span: Range<usize>) -> Range<usize> {
+        self.edits.iter().fold(span, |span, edit| {
+            let removed = edit.old_end - edit.start;
+            let start = if span.start < edit.start {
+                span.start
+            } else if span.start >= edit.old_end {
+                span.start - removed + edit.new_len
+            } else {
+                edit.start
+            };
+            let end = if span.end <= edit.start {
+                span.end
+            } else if span.end >= edit.old_end {
+                span.end - removed + edit.new_len
+            } else {
+                edit.start + edit.new_len
+            };
+            start..end
+        })
+    }
+
     /// Where `span`, in the text before the edits, is now: `None` if an edit
     /// changed any of it, or inserted something inside it.
     pub fn forward_span(&self, span: Range<usize>) -> Option<Range<usize>> {
@@ -158,5 +182,19 @@ mod tests {
         let mut inside = Edits::default();
         inside.push(1..1, 1);
         assert_eq!(inside.forward_span(0..2), None);
+    }
+
+    #[test]
+    fn spans_stretch_over_edits_near_them() {
+        let edits = edits();
+        // `ef` and `a` move as with `forward_span`.
+        assert_eq!(edits.forward_near(4..6), 6..8);
+        assert_eq!(edits.forward_near(0..1), 1..2);
+        // `bcde` holds the replacement, and the ` ` inserted before `XY`.
+        assert_eq!(edits.forward_near(1..5), 2..7);
+        // `c` starts and `d` ends in the replacement: the span takes its
+        // edges.
+        assert_eq!(edits.forward_near(2..3), 4..6);
+        assert_eq!(edits.forward_near(3..6), 4..8);
     }
 }
