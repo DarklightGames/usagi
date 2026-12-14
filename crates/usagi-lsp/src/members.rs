@@ -907,7 +907,7 @@ fn declared_item(session: &Session, declaration: Declaration, group: u8, depth: 
 }
 
 /// A type as it's written.
-fn type_name(type_: &TypeRef) -> String {
+pub(crate) fn type_name(type_: &TypeRef) -> String {
     match type_ {
         TypeRef::Pod(pod) => format!("{pod:?}").to_lowercase(),
         TypeRef::Array(inner) => format!("array<{}>", type_name(inner)),

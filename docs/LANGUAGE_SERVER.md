@@ -381,6 +381,18 @@ the packages, reporting a reference that no object matches, or several do.
      - **While the file is broken,** the cursor's offset is moved back
        through the edits since the tree (`Edits::backward`) and the spans
        found are moved forward. A name an edit has touched gives nothing.
+   - the outline (built), `textDocument/documentSymbol` in `outline.rs`,
+     which also feeds breadcrumbs and Go to Symbol in Editor. From the last
+     tree's `SymbolTable`: the class holds its consts, variables, enums
+     (holding their values), structs (holding their members), functions,
+     and states (holding their consts, functions and labels). Arguments,
+     locals and functions' consts are left out. Each symbol's range is its
+     whole declaration (`declaration_span`: a variable's names share their
+     `var` line) and its selection is its name; the detail is a variable's
+     or function's type, or what a class or state extends. While the file
+     is broken, a symbol whose name an edit has touched is left out with
+     what it holds, and a declaration an edit changed inside stretches over
+     the edit (`Edits::forward_near`), so typing in a function keeps it;
    - hover and go-to-definition across the project (built), in
      `classes.rs`, for what the file's table can't resolve: an inherited
      name (`unresolved_uses`), another object's member (`member_uses`:

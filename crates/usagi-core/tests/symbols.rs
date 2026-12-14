@@ -753,3 +753,42 @@ fn reading_what_was_trimmed_is_a_mistake() {
     trimmed.trim();
     let _ = trimmed.calls();
 }
+
+#[test]
+fn declaration_spans_of_types_variables_and_states() {
+    let source = "class Foo extends Actor;\n\
+                  var int A, B;\n\
+                  enum EKind { K_One };\n\
+                  struct S { var float X; };\n\
+                  state Idle { function G() {} }\n\
+                  function F(int Arg) { local int L; }\n";
+    let table = table(source);
+    let text = |scope, ns, name| {
+        let span = table.declaration_span(find(&table, scope, ns, name));
+        span.map(|s| &source[s.start..s.end])
+    };
+    let class = ScopeId::CLASS;
+    assert_eq!(text(class, Namespace::Value, "A"), Some("var int A, B;"));
+    assert_eq!(text(class, Namespace::Value, "B"), Some("var int A, B;"));
+    assert_eq!(
+        text(class, Namespace::Type, "EKind"),
+        Some("enum EKind { K_One }")
+    );
+    assert_eq!(text(class, Namespace::Value, "K_One"), None);
+    assert_eq!(
+        text(class, Namespace::Type, "S"),
+        Some("struct S { var float X; }")
+    );
+    let struct_ = find(&table, class, Namespace::Type, "S");
+    let (s, _) = (table.scopes())
+        .find(|(_, scope)| scope.kind == ScopeKind::Struct(struct_))
+        .unwrap();
+    assert_eq!(text(s, Namespace::Value, "X"), Some("var float X;"));
+    assert_eq!(
+        text(class, Namespace::State, "Idle"),
+        Some("state Idle { function G() {} }")
+    );
+    let f = scope_named(&table, source, "function ", "F");
+    assert_eq!(text(f, Namespace::Value, "Arg"), None);
+    assert_eq!(text(f, Namespace::Value, "L"), None);
+}
