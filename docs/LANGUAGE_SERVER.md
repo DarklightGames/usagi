@@ -370,14 +370,18 @@ the packages, reporting a reference that no object matches, or several do.
    - chunked reparsing;
    - hover, go-to-definition and references within the file (built), in
      `navigation.rs`, from the last tree's `SymbolTable`: the name at the
-     cursor (or just before it) is a reference (`reference_at`) or a
-     declaration (`symbol_at`).
+     cursor (or just before it) is a reference (`reference_at`), a
+     declaration (`symbol_at`), or a struct or enum named alone as a type
+     in a declaration (`written_names`: a variable's, argument's, local's
+     or return type, `array<E>`, a struct's `extends`) that the file
+     declares.
      - **Hover** shows the declaration as written, over all its lines
        (from its modifiers to the `;` or the `{` that opens its body, found
        with the lexer), what kind of symbol it is, and the comments just
        above the declaration. A blank line between a comment and the
        declaration makes the comment not its documentation.
-     - **References** are the declaration and `references_to`.
+     - **References** are the declaration and `references_to`, and for a
+       struct or enum, the declarations that name it as a type.
      - **While the file is broken,** the cursor's offset is moved back
        through the edits since the tree (`Edits::backward`) and the spans
        found are moved forward. A name an edit has touched gives nothing.
@@ -397,8 +401,11 @@ the packages, reporting a reference that no object matches, or several do.
      `classes.rs`, for what the file's table can't resolve: an inherited
      name (`unresolved_uses`), another object's member (`member_uses`:
      `Other.X`, `class'C'.static.F`, `default.X`, `Super.F`,
-     `Super(C).F`), a word that names a class, or a struct or enum named
-     with its class (`DarkestHourGame.ArtilleryResponse`). The project's source
+     `Super(C).F`), a type named in a declaration that the file doesn't
+     declare (looked up as a struct or enum through the class's chain, or
+     else a class: `var EPhysics P`), a word that names a class, or a
+     struct or enum named with its class
+     (`DarkestHourGame.ArtilleryResponse`). The project's source
      is read lazily, only the classes a lookup walks into:
      - **The index** of class names is a folder listing of each source
        root's `<Package>/Classes/*.uc` (the mod's root first, then the
