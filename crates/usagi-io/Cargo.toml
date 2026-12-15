@@ -16,8 +16,8 @@ name = "usagi_io"
 [dependencies]
 png = "0.18.1"
 skrifa = "0.50.0"
-usagi-pkg = { path = "../usagi-pkg", version = "0.7.0" }
-usagi-runtime = { path = "../usagi-runtime", version = "0.7.0" }
+usagi-pkg = { path = "../usagi-pkg", version = "0.8.0" }
+usagi-runtime = { path = "../usagi-runtime", version = "0.8.0" }
 zeno = "0.3.3"
 
 [dev-dependencies]
