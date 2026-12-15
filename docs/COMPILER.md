@@ -454,6 +454,15 @@ to the `.ini`), each package was byte-identical to compiling it.
 `Compiling <class>`, `Importing Defaults for <class>`), which `usagi build`
 shows as it shows UCC's.
 
+A `CompileError` carries its file and line when they're known: a statement's
+error is at the innermost statement that failed, and one outside a statement
+at the function, state, replication block or declaration it's in; an `#exec`
+line's at that line, a `defaultproperties` error at the block, and anything
+else about a class at its `class` declaration. `Make::package` returns it as
+`path:line: error: message` (`path: error: message` without a line, the
+package's `Classes` folder if it's in no file), the form its warnings and UCC's
+rewritten messages take.
+
 ## Testing
 
 The round-trip checks give an exact reference: compile a game's source and

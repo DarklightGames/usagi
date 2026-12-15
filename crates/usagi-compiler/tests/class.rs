@@ -89,9 +89,12 @@ fn native_classes_and_their_limits() {
     let h = header("class A extends B intrinsic;", Some(&native)).unwrap();
     assert!(h.native);
     let e = header("class A extends B native;", Some(&parent())).unwrap_err();
-    assert!(e.0.contains("Native classes cannot expand non-native classes"));
+    assert!(
+        e.message
+            .contains("Native classes cannot expand non-native classes")
+    );
     let e = header("class A extends B noexport;", Some(&parent())).unwrap_err();
-    assert!(e.0.contains("noexport"));
+    assert!(e.message.contains("noexport"));
 }
 
 #[test]
@@ -136,7 +139,7 @@ fn bad_modifiers_are_errors() {
         ),
     ] {
         match header(source, Some(&parent())) {
-            Err(e) => assert!(e.0.contains(message), "{source}: {e}"),
+            Err(e) => assert!(e.message.contains(message), "{source}: {e}"),
             Ok(_) => panic!("{source} compiled"),
         }
     }

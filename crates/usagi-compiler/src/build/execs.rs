@@ -7,7 +7,9 @@ use usagi_pkg::archive::{LazyArray, NameRef, Saver, Serialize};
 use usagi_pkg::{ObjectFlags, ObjectRef};
 
 use super::{Builder, OBJECT_FLAGS, Source};
-use crate::exec::{Command, command, exec_lines, file_extension, is_this_package, resolve};
+use crate::exec::{
+    Command, ExecLine, command, exec_lines, file_extension, is_this_package, resolve,
+};
 use crate::{Result, bail};
 
 /// The licensee version from which a sound's native data has a
@@ -20,51 +22,62 @@ impl<'a> Builder<'a> {
     /// nothing here (`Make` deals with them).
     pub(super) fn run_execs(&mut self, source: &'a Source) -> Result<()> {
         for line in exec_lines(&source.text) {
-            match command(&line.command, &self.name) {
-                Command::Load {
-                    file,
-                    package: Some(package),
-                } if is_this_package(&package, &self.name) => {
-                    self.merge_file(&package, &file)
-                        .map_err(|e| crate::CompileError(format!("`{}`: {e}", line.text)))?;
-                }
-                Command::Load { .. } | Command::Nothing(_) => {}
-                Command::New {
-                    class,
-                    flags,
-                    package,
-                    file,
-                    name,
-                    ..
-                } if class.eq_ignore_ascii_case("Sound") => {
-                    self.import_sound(&line.text, flags, &package, &file, &name)
-                        .map_err(|e| crate::CompileError(format!("`{}`: {e}", line.text)))?;
-                }
-                Command::TextureImport {
-                    package,
-                    file,
-                    name,
-                    options,
-                } => {
-                    self.import_texture(&package, &file, &name, &options)
-                        .map_err(|e| crate::CompileError(format!("`{}`: {e}", line.text)))?;
-                }
-                Command::New {
-                    class,
-                    flags,
-                    package,
-                    name,
-                    parameters,
-                    ..
-                } if class.eq_ignore_ascii_case("TrueTypeFontFactory") => {
-                    self.import_font(flags, &package, &name, &parameters)
-                        .map_err(|e| crate::CompileError(format!("`{}`: {e}", line.text)))?;
-                }
-                Command::New { class, .. } => {
-                    bail!("`{}` isn't supported yet (`NEW {class}`)", line.text)
-                }
-                Command::Other(words) => bail!("`{}` isn't supported yet (`{words}`)", line.text),
+            self.run_exec(&line)
+                .map_err(|e| e.at(&source.path, line.line))?;
+        }
+        Ok(())
+    }
+
+    /// Runs one `#exec` line.
+    fn run_exec(&mut self, line: &ExecLine) -> Result<()> {
+        // What failed, after the line that ran it.
+        let quoted = |e: crate::CompileError| crate::CompileError {
+            message: format!("`{}`: {}", line.text, e.message),
+            ..e
+        };
+        match command(&line.command, &self.name) {
+            Command::Load {
+                file,
+                package: Some(package),
+            } if is_this_package(&package, &self.name) => {
+                self.merge_file(&package, &file).map_err(quoted)?;
             }
+            Command::Load { .. } | Command::Nothing(_) => {}
+            Command::New {
+                class,
+                flags,
+                package,
+                file,
+                name,
+                ..
+            } if class.eq_ignore_ascii_case("Sound") => {
+                self.import_sound(&line.text, flags, &package, &file, &name)
+                    .map_err(quoted)?;
+            }
+            Command::TextureImport {
+                package,
+                file,
+                name,
+                options,
+            } => {
+                self.import_texture(&package, &file, &name, &options)
+                    .map_err(quoted)?;
+            }
+            Command::New {
+                class,
+                flags,
+                package,
+                name,
+                parameters,
+                ..
+            } if class.eq_ignore_ascii_case("TrueTypeFontFactory") => {
+                self.import_font(flags, &package, &name, &parameters)
+                    .map_err(quoted)?;
+            }
+            Command::New { class, .. } => {
+                bail!("`{}` isn't supported yet (`NEW {class}`)", line.text)
+            }
+            Command::Other(words) => bail!("`{}` isn't supported yet (`{words}`)", line.text),
         }
         Ok(())
     }
@@ -99,7 +112,7 @@ impl<'a> Builder<'a> {
             bail!("there's no file `{file}` in {}", folder.display());
         };
         let bytes = std::fs::read(&path)
-            .map_err(|e| crate::CompileError(format!("{}: {e}", path.display())))?;
+            .map_err(|e| crate::CompileError::new(format!("{}: {e}", path.display())))?;
         let class = self.object("Engine.Sound")?;
         let outer = self.group_export(&group)?;
         if self.editor.find_export(outer, name).is_some() {
@@ -185,7 +198,7 @@ impl<'a> Builder<'a> {
         let source = match found {
             Some(path) => {
                 let mut source = usagi_pkg::Package::open(&path)
-                    .map_err(|e| crate::CompileError(format!("{}: {e}", path.display())))?;
+                    .map_err(|e| crate::CompileError::new(format!("{}: {e}", path.display())))?;
                 source.name = name;
                 Arc::new(source)
             }
@@ -200,7 +213,7 @@ impl<'a> Builder<'a> {
             .merge(source, &self.packages, move || {
                 hooks.lock().expect("the hooks").clone()
             })
-            .map_err(|e| crate::CompileError(e.to_string()))?;
+            .map_err(|e| crate::CompileError::new(e.to_string()))?;
         for i in before..self.editor.exports().len() {
             self.made.push(self.context.clone());
             let path = self.editor_path(ObjectRef::Export(i));
@@ -232,7 +245,7 @@ impl<'a> Builder<'a> {
         let outer = self
             .editor
             .group(group)
-            .map_err(|e| crate::CompileError(e.to_string()))?;
+            .map_err(|e| crate::CompileError::new(e.to_string()))?;
         for i in before..self.editor.exports().len() {
             self.made.push(self.context.clone());
             let path = self.editor_path(ObjectRef::Export(i));
@@ -305,6 +318,7 @@ mod tests {
         .unwrap()
         .program;
         Source {
+            path: std::path::PathBuf::new(),
             text: text.to_string(),
             program,
         }
@@ -333,7 +347,7 @@ mod tests {
         .unwrap()
         .with_folder(folder);
         let source = Box::leak(Box::new(source(text)));
-        builder.run_execs(source).map_err(|e| e.0)?;
+        builder.run_execs(source).map_err(|e| e.message)?;
         let bytes = builder.editor.to_bytes(&packages).unwrap();
         Ok(Package::from_bytes(&bytes).unwrap())
     }
@@ -510,7 +524,7 @@ mod tests {
         ] {
             let got = run(&format!("class A extends Object;\n{line}\n"))
                 .unwrap_err()
-                .0;
+                .message;
             assert!(got.contains(error), "{line}: {got}");
         }
     }
@@ -522,7 +536,7 @@ mod tests {
         let source = Box::leak(Box::new(source(
             "class A extends Object;\n#exec AUDIO IMPORT FILE=a.wav\n",
         )));
-        let error = builder.run_execs(source).unwrap_err().0;
+        let error = builder.run_execs(source).unwrap_err().message;
         assert!(
             error.contains("there's no folder to find `a.wav` in"),
             "{error}"

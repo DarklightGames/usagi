@@ -43,7 +43,7 @@ impl<'a> Builder<'a> {
             }
             for file in files {
                 let bytes = std::fs::read(&file)
-                    .map_err(|e| CompileError(format!("{}: {e}", file.display())))?;
+                    .map_err(|e| CompileError::new(format!("{}: {e}", file.display())))?;
                 options.file_text.extend(load_file_to_string(&bytes));
             }
         }
@@ -52,9 +52,9 @@ impl<'a> Builder<'a> {
         };
         let found = fonts
             .find(&options.font_name, options.style, options.italic)
-            .map_err(CompileError)?;
+            .map_err(CompileError::new)?;
         let made = true_type_font(name, &found, &options)
-            .map_err(|e| CompileError(format!("{}: {e}", found.path.display())))?;
+            .map_err(|e| CompileError::new(format!("{}: {e}", found.path.display())))?;
         let outer = self.group_export(&group)?;
         if self.editor.find_export(outer, name).is_some() {
             bail!("there's an object `{name}` in `{package}` already, from an earlier line");
@@ -67,7 +67,7 @@ impl<'a> Builder<'a> {
             .iter()
             .map(|page| {
                 let tags =
-                    font_page_tags(&classes, page).map_err(|e| CompileError(e.to_string()))?;
+                    font_page_tags(&classes, page).map_err(|e| CompileError::new(e.to_string()))?;
                 Ok((page, tags))
             })
             .collect::<Result<Vec<_>>>()?;

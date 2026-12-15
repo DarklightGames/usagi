@@ -186,7 +186,9 @@ pub fn compile_state(
     let state_scope = env
         .packages
         .find_state(class, &state.name.string)
-        .ok_or_else(|| crate::CompileError(format!("state '{}' not found", state.name.string)))?;
+        .ok_or_else(|| {
+            crate::CompileError::new(format!("state '{}' not found", state.name.string))
+        })?;
     let function = FunctionDecl {
         name: state.name.string.clone(),
         friendly_name: state.name.string.clone(),
@@ -589,15 +591,9 @@ impl Compiler<'_> {
     }
 
     fn statement(&mut self, statement: &AstNode<CodeStatement>) -> Result<()> {
-        self.statement_inner(statement).map_err(|e| {
-            // The line of the innermost statement that failed.
-            if e.0.contains(" [line ") {
-                e
-            } else {
-                let line = self.line(statement.span.start);
-                crate::CompileError(format!("{} [line {line}]", e.0))
-            }
-        })
+        // The line of the innermost statement that failed.
+        self.statement_inner(statement)
+            .map_err(|e| e.at_line(usize::from(self.line(statement.span.start))))
     }
 
     fn statement_inner(&mut self, statement: &AstNode<CodeStatement>) -> Result<()> {
@@ -974,7 +970,7 @@ impl Compiler<'_> {
             bail!("Can't switch on arrays");
         }
         let size = u8::try_from(selector.ty.size(self.env)?)
-            .map_err(|_| crate::CompileError("'Switch': Variable is too large".to_string()))?;
+            .map_err(|_| crate::CompileError::new("'Switch': Variable is too large".to_string()))?;
         let required = selector.ty.without_out();
         self.push(node(1, vec![selector.frag], |mut s| Expr::Switch {
             size,
@@ -2004,7 +2000,7 @@ impl Compiler<'_> {
     ) -> Result<Typed> {
         let size = member.ty.size(self.env)?;
         let size = u8::try_from(size).map_err(|_| {
-            crate::CompileError("Context expression: Variable is too large".to_string())
+            crate::CompileError::new("Context expression: Variable is too large".to_string())
         })?;
         let mut inner = member.frag.clone();
         let skip = match skip {
@@ -2885,7 +2881,7 @@ fn parse_const(text: &str) -> Result<Const> {
             let mut v = [0.0f32; 3];
             for (v, part) in v.iter_mut().zip([a, b, c]) {
                 *v = part.parse().map_err(|_| {
-                    crate::CompileError(format!("Missing component of vector: '{part}'"))
+                    crate::CompileError::new(format!("Missing component of vector: '{part}'"))
                 })?;
             }
             Ok(Const::Vector(v))
@@ -2893,7 +2889,7 @@ fn parse_const(text: &str) -> Result<Const> {
             let mut r = [0i32; 3];
             for (r, part) in r.iter_mut().zip([a, b, c]) {
                 *r = part.parse().map_err(|_| {
-                    crate::CompileError(format!("Missing component of rotation: '{part}'"))
+                    crate::CompileError::new(format!("Missing component of rotation: '{part}'"))
                 })?;
             }
             Ok(Const::Rotator(r))

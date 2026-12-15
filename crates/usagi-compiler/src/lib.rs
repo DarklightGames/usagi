@@ -45,13 +45,65 @@ pub use make::Make;
 pub use types::{Cls, Kind, Ty};
 
 /// Why code couldn't be compiled: the message UCC would give, or the
-/// reason usagi can't compile it yet.
+/// reason usagi can't compile it yet, and where in the sources, when that's
+/// known.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CompileError(pub String);
+pub struct CompileError {
+    pub message: String,
+    /// The source file.
+    pub file: Option<std::path::PathBuf>,
+    /// The line in the file, counted from 1.
+    pub line: Option<usize>,
+}
 
+impl CompileError {
+    /// An error with no place yet.
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            file: None,
+            line: None,
+        }
+    }
+
+    /// The error at `line`, unless it has a line already: the innermost
+    /// place that failed is kept.
+    pub fn at_line(mut self, line: usize) -> Self {
+        if self.file.is_none() {
+            self.line.get_or_insert(line);
+        }
+        self
+    }
+
+    /// The error in `file`, at `line` unless it has a line already, if it
+    /// has no file yet.
+    pub fn at(mut self, file: &std::path::Path, line: usize) -> Self {
+        if self.file.is_none() {
+            self.file = Some(file.to_path_buf());
+            self.line.get_or_insert(line);
+        }
+        self
+    }
+
+    /// The error with `context` (the object it's about) before its message,
+    /// if it has no file to say where it is.
+    pub fn context(mut self, context: impl std::fmt::Display) -> Self {
+        if self.file.is_none() {
+            self.message = format!("{context}: {}", self.message);
+        }
+        self
+    }
+}
+
+/// The message, after its place when it has one: `path:line: message`.
 impl std::fmt::Display for CompileError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        match (&self.file, self.line) {
+            (Some(file), Some(line)) => write!(f, "{}:{line}: {}", file.display(), self.message),
+            (Some(file), None) => write!(f, "{}: {}", file.display(), self.message),
+            (None, Some(line)) => write!(f, "{} [line {line}]", self.message),
+            (None, None) => f.write_str(&self.message),
+        }
     }
 }
 
@@ -62,7 +114,7 @@ pub type Result<T> = std::result::Result<T, CompileError>;
 /// An error, from a format string.
 macro_rules! bail {
     ($($arg:tt)*) => {
-        return Err($crate::CompileError(format!($($arg)*)))
+        return Err($crate::CompileError::new(format!($($arg)*)))
     };
 }
 pub(crate) use bail;

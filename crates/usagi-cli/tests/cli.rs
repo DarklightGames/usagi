@@ -6675,3 +6675,41 @@ fn build_strict_overrides_the_setting() {
     assert_eq!(code, 0, "{}", out);
     assert_eq!(made(root), "A\nB\nC\n");
 }
+
+/// usagi's compiler reports an error as `path:line: error: message`, at the
+/// statement or declaration that failed.
+#[cfg(unix)]
+#[test]
+fn build_with_usagis_compiler_reports_where_errors_are() {
+    let dir = game();
+    let root = dir.path();
+    fs::write(root.join("System/Core.u"), flagged_package(0)).unwrap();
+    fs::write(
+        root.join("Mod/System/Mod.ini"),
+        "[Editor.EditorEngine]\nEditPackages=Core\nEditPackages=A\n",
+    )
+    .unwrap();
+    let at = Path::new("A").join("Classes").join("A.uc");
+    for (source, error) in [
+        (
+            "class A;\n\nvar int X;\n\nfunction F()\n{\n    X = 1;\n    Bogus();\n}\n",
+            ":8: error: Unknown function 'Bogus'",
+        ),
+        (
+            "class A;\n\nvar int X;\nvar Bogus Y;\n",
+            ":4: error: Unrecognized type 'Bogus'",
+        ),
+    ] {
+        fs::write(root.join("A/Classes/A.uc"), source).unwrap();
+        let (code, out) = build(root, &["--compiler", "usagi", "--no-cache"]);
+        assert_eq!(code, 1, "{out}");
+        let line = out
+            .lines()
+            .find(|line| line.contains(": error: "))
+            .unwrap_or_else(|| panic!("{out}"));
+        assert!(
+            line.starts_with(&format!("{}{error}", at.display())),
+            "{out}"
+        );
+    }
+}

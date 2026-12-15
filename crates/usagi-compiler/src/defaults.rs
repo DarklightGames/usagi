@@ -546,7 +546,7 @@ pub(crate) fn tags(
             .get(change.property, change.index)
             .expect("a change is of an element");
         let (kind, struct_name, value) = convert(&property.ty, value, object)
-            .map_err(|e| crate::CompileError(format!("{}: {}", property.name, e)))?;
+            .map_err(|e| crate::CompileError::new(format!("{}: {}", property.name, e)))?;
         out.push(tag(&property.name, kind, struct_name, change.index, value));
     }
     Ok(out)
@@ -599,7 +599,7 @@ fn members(
                 bail!("{} isn't in the struct's value", property.name);
             };
             let (kind, struct_name, value) = convert(&property.ty, value, object)
-                .map_err(|e| crate::CompileError(format!("{}: {}", property.name, e)))?;
+                .map_err(|e| crate::CompileError::new(format!("{}: {}", property.name, e)))?;
             out.push(tag(&property.name, kind, struct_name, index, value));
         }
     }
@@ -648,7 +648,7 @@ fn convert(
                     .and_then(|i| layout.slot(i, 0))
                     .and_then(|slot| slots.get(slot))
             };
-            let bad = || crate::CompileError(format!("a {} that isn't whole", layout.name()));
+            let bad = || crate::CompileError::new(format!("a {} that isn't whole", layout.name()));
             let byte = |name| match member(name) {
                 Some(Value::Byte(b)) => Ok(*b),
                 _ => Err(bad()),

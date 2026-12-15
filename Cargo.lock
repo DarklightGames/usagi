@@ -2238,6 +2238,7 @@ version = "0.8.1"
 dependencies = [
  "flate2",
  "kurbo",
+ "pest",
  "rayon",
  "tempfile",
  "usagi-core",

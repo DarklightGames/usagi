@@ -236,7 +236,7 @@ pub fn function_header(
                     })
                 {
                     native = u16::try_from(n)
-                        .map_err(|_| crate::CompileError("Missing native id".to_string()))?;
+                        .map_err(|_| crate::CompileError::new("Missing native id".to_string()))?;
                 }
             }
             FunctionModifierType::Static => flags |= FUNC_STATIC,

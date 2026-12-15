@@ -47,11 +47,11 @@ impl<'a> Builder<'a> {
         let Some(path) = resolve(folder, file) else {
             bail!("there's no file `{file}` in {}", folder.display());
         };
-        let bytes =
-            std::fs::read(&path).map_err(|e| CompileError(format!("{}: {e}", path.display())))?;
+        let bytes = std::fs::read(&path)
+            .map_err(|e| CompileError::new(format!("{}: {e}", path.display())))?;
         let extension = file_extension(file);
         let image = usagi_io::texture_factory(extension, &bytes)
-            .map_err(|e| CompileError(format!("{}: {e}", path.display())))?;
+            .map_err(|e| CompileError::new(format!("{}: {e}", path.display())))?;
         let paletted = image.format == TextureFormat::P8;
         let bmp = extension.eq_ignore_ascii_case("bmp");
         if paletted && image.palette.iter().any(|c| c.a != 255) {
@@ -75,7 +75,7 @@ impl<'a> Builder<'a> {
                 dxt,
             },
         )
-        .map_err(|e| CompileError(format!("{}: {e}", path.display())))?;
+        .map_err(|e| CompileError::new(format!("{}: {e}", path.display())))?;
 
         let outer = self.group_export(&group)?;
         if self.editor.find_export(outer, name).is_some() {
@@ -132,7 +132,7 @@ impl<'a> Builder<'a> {
             },
             palette_ref,
         )
-        .map_err(|e| CompileError(e.to_string()))?;
+        .map_err(|e| CompileError::new(e.to_string()))?;
         let none = NameRef(self.editor.name("None") as i32);
         let write_texture = self.tagged_writer(tags, editor_texture_data(&made).texture);
         let (version, licensee) = (
@@ -292,6 +292,7 @@ mod tests {
         .unwrap()
         .program;
         Source {
+            path: std::path::PathBuf::new(),
             text: text.to_string(),
             program,
         }
@@ -512,7 +513,7 @@ mod tests {
         }
         let text = format!("class A extends Object;\n{lines}\n");
         let source = Box::leak(Box::new(source(&text)));
-        builder.run_execs(source).map_err(|e| e.0)?;
+        builder.run_execs(source).map_err(|e| e.message)?;
         let bytes = builder.editor.to_bytes(packages).unwrap();
         let mut package = Package::from_bytes(&bytes).unwrap();
         package.name = "Mod".into();
