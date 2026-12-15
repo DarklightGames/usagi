@@ -296,22 +296,20 @@ A build does the following:
    has no `System/Default.ini`, `<Mod>.ini` is removed, and UCC makes a new
    one. Without a mod, `--clean` rebuilds every package and exports
    localization.
-5. Fails if two files with the same name (in any letter case) are in the
-   INI's `Paths`.
-6. Finds the out-of-date packages, in `EditPackages` order. A package is out
+5. Finds the out-of-date packages, in `EditPackages` order. A package is out
    of date when its sources changed since it was last built (a `.uc` file was
    added, removed, renamed or edited), or it hasn't been built by usagi yet.
    Every package after an out-of-date package is rebuilt too, since it may
    depend on it, unless `--ignore-dependencies` is given. A package without
    sources is never rebuilt; if it isn't compiled either, that's an error.
-7. Checks the locked packages (see below).
-8. With `--check`, parses the sources of the packages it will compile, and
+6. Checks the locked packages (see below).
+7. With `--check`, parses the sources of the packages it will compile, and
    stops if a file doesn't parse. `strict` applies. Without it, the
    compiler reports what doesn't parse.
-9. Removes the out-of-date packages and runs UCC. UCC's progress messages
+8. Removes the out-of-date packages and runs UCC. UCC's progress messages
    are hidden unless `--verbose` is given; on a terminal, they drive the
    progress bars (see [Output](#output)).
-10. With `--dumpint`, exports the localization (`.int` files) of the
+9. With `--dumpint`, exports the localization (`.int` files) of the
     packages whose sources changed and compiled, once UCC is done, as
     [`pkg dumpint`](#usagi-pkg-dumpint-paths) does: in-process, `--jobs` at
     once, without running UCC. An `.int` left in `System/` for one of them
@@ -346,9 +344,9 @@ A build does the following:
     sometimes writes every string of a package in doubled quotes
     (`Title=""Options""`, which the game reads as `"Options"`, quotes
     included); see [DEFAULTS.md](DEFAULTS.md#in-a-build).
-11. With a mod, moves the compiled packages to `<root>/<Mod>/System`, once
+10. With a mod, moves the compiled packages to `<root>/<Mod>/System`, once
     every export is done.
-12. Records each compiled package's sources in `.usagi-build.toml`, in the
+11. Records each compiled package's sources in `.usagi-build.toml`, in the
     mod folder or the game directory. A package that failed to compile isn't
     recorded, so it's rebuilt next time.
 
