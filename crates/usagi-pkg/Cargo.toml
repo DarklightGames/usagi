@@ -4,7 +4,6 @@ description = "Reader for Unreal Engine 2 package files"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-homepage.workspace = true
 readme = "../../README.md"
 keywords = ["unreal", "package", "modding", "file-format"]
 categories = ["parser-implementations", "game-development"]

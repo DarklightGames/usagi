@@ -4,7 +4,6 @@ description = "Unreal Engine 2 runtime: classes and objects from packages, their
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-homepage.workspace = true
 readme = "../../README.md"
 keywords = ["unreal", "unrealscript", "modding", "defaults"]
 categories = ["game-development"]
