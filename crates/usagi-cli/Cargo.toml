@@ -4,7 +4,6 @@ description = "Command-line parser, linter and mod build tool for Unreal Engine 
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-homepage.workspace = true
 readme = "../../README.md"
 keywords = ["unrealscript", "unreal", "linter", "modding", "cli"]
 categories = ["development-tools", "command-line-utilities"]

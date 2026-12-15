@@ -4,7 +4,6 @@ description = "Language server for Unreal Engine 2 UnrealScript, run by `usagi l
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-homepage.workspace = true
 readme = "../../README.md"
 keywords = ["unrealscript", "unreal", "lsp", "language-server"]
 categories = ["development-tools"]

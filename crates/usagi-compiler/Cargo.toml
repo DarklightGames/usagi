@@ -4,7 +4,6 @@ description = "An UnrealScript compiler: UnrealScript source to packages, as UCC
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-homepage.workspace = true
 repository.workspace = true
 
 [lib]

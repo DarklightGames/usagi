@@ -4,7 +4,6 @@ description = "Terminal UI for browsing Unreal Engine 2 games' packages and clas
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-homepage.workspace = true
 readme = "../../README.md"
 keywords = ["unreal", "package", "modding", "tui"]
 categories = ["game-development", "command-line-utilities"]
