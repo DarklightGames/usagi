@@ -1640,6 +1640,40 @@ fn build_compiles_only_what_changed() {
     assert_eq!(made(root), "A\nB\nC\n");
 }
 
+/// A package whose compiled file is missing is rebuilt, with the ones after
+/// it, even though its sources haven't changed: with a mod and without.
+#[cfg(unix)]
+#[test]
+fn build_rebuilds_a_missing_package() {
+    let dir = game();
+    let root = dir.path();
+    let (code, out) = build(root, &[]);
+    assert_eq!(code, 0, "{}", out);
+    assert_eq!(made(root), "A\nB\nC\n");
+    fs::remove_file(root.join("Mod/System/B.u")).unwrap();
+    let (code, out) = build(root, &[]);
+    assert_eq!(code, 0, "{}", out);
+    assert_eq!(made(root), "B\nC\n");
+    assert!(root.join("Mod/System/B.u").is_file());
+    let (code, out) = build(root, &[]);
+    assert_eq!(code, 0, "{}", out);
+    assert!(out.contains("3 up-to-date"), "{}", out);
+
+    fs::write(
+        root.join("System/Game.ini"),
+        "[Editor.EditorEngine]\nEditPackages=Core\nEditPackages=A\nEditPackages=B\nEditPackages=C\n",
+    )
+    .unwrap();
+    let (code, out) = build(root, &["--no-mod"]);
+    assert_eq!(code, 0, "{}", out);
+    assert_eq!(made(root), "A\nB\nC\n");
+    fs::remove_file(root.join("System/C.u")).unwrap();
+    let (code, out) = build(root, &["--no-mod"]);
+    assert_eq!(code, 0, "{}", out);
+    assert_eq!(made(root), "C\n");
+    assert!(root.join("System/C.u").is_file());
+}
+
 #[cfg(unix)]
 #[test]
 fn build_retries_packages_that_failed() {
@@ -1703,7 +1737,14 @@ fn build_shows_live_progress() {
     let root = dir.path();
     let (code, out) = build_live(root, &["--check"], "C.UTF-8");
     assert_eq!(code, 0, "{}", out);
-    assert!(out.contains("usagi build mod: Mod"), "{}", out);
+    assert!(
+        out.contains(&format!(
+            "usagi build v{} mod: Mod",
+            env!("CARGO_PKG_VERSION")
+        )),
+        "{}",
+        out
+    );
     assert!(out.contains("(3 of 3 packages out of date)"), "{}", out);
     assert!(out.contains("✓ Checked sources"), "{}", out);
     assert!(out.contains("3 files"), "{}", out);
@@ -2288,7 +2329,14 @@ fn modless_build_compiles_into_system() {
     let root = dir.path();
     let (code, out) = build(root, &["--dumpint"]);
     assert_eq!(code, 0, "{}", out);
-    assert!(out.contains("Build started for Game.ini"), "{}", out);
+    assert!(
+        out.contains(&format!(
+            "Build started for Game.ini (usagi {})",
+            env!("CARGO_PKG_VERSION")
+        )),
+        "{}",
+        out
+    );
     assert!(
         out.contains("3 succeeded, 0 failed, 0 skipped, 2 up-to-date"),
         "{}",
@@ -6712,4 +6760,73 @@ fn build_with_usagis_compiler_reports_where_errors_are() {
             "{out}"
         );
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn build_requires_the_minimum_usagi_version() {
+    let current = env!("CARGO_PKG_VERSION");
+    let newer = "999.0.0";
+
+    // Met: the build runs.
+    let dir = modless_game(&format!("minimum-usagi-version = \"{}\"\n", current));
+    let (code, out) = build(dir.path(), &[]);
+    assert_eq!(code, 0, "{}", out);
+
+    // Not met: nothing is built.
+    let dir = modless_game(&format!("minimum-usagi-version = \"{}\"\n", newer));
+    let (code, out) = build(dir.path(), &[]);
+    assert_eq!(code, 2, "{}", out);
+    assert!(
+        out.contains(&format!(
+            "this project needs usagi {} or later (build.minimum-usagi-version), but this is usagi {}",
+            newer, current
+        )),
+        "{}",
+        out
+    );
+    assert_eq!(made(dir.path()), "");
+
+    // Not a version.
+    let dir = modless_game("minimum-usagi-version = \"1.2\"\n");
+    let (code, out) = build(dir.path(), &[]);
+    assert_eq!(code, 2, "{}", out);
+    assert!(
+        out.contains("invalid build.minimum-usagi-version \"1.2\": expected MAJOR.MINOR.PATCH"),
+        "{}",
+        out
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_mods_minimum_usagi_version_is_checked_too() {
+    let dir = game();
+    let root = dir.path();
+    fs::write(
+        root.join("Mod/usagi.toml"),
+        "[build]\nminimum-usagi-version = \"999.0.0\"\n",
+    )
+    .unwrap();
+    let (code, out) = build(root, &[]);
+    assert_eq!(code, 2, "{}", out);
+    assert!(out.contains("Mod"), "{}", out);
+    assert!(out.contains("needs usagi 999.0.0 or later"), "{}", out);
+    assert_eq!(made(root), "");
+
+    // The game directory's minimum still applies when the mod's is met.
+    fs::write(
+        root.join("Mod/usagi.toml"),
+        "[build]\nminimum-usagi-version = \"0.0.1\"\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("usagi.toml"),
+        "[build]\nmod = \"Mod\"\nwine = \"sh\"\nminimum-usagi-version = \"999.0.0\"\n",
+    )
+    .unwrap();
+    let (code, out) = build(root, &[]);
+    assert_eq!(code, 2, "{}", out);
+    assert!(out.contains("needs usagi 999.0.0 or later"), "{}", out);
+    assert_eq!(made(root), "");
 }

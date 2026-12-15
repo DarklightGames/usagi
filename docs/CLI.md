@@ -304,7 +304,8 @@ A build does the following:
    before usagi kept them is taken to be UCC's, for 3369.
 5. Finds the out-of-date packages, in `EditPackages` order. A package is out
    of date when its sources changed since it was last built (a `.uc` file was
-   added, removed, renamed or edited), or it hasn't been built by usagi yet.
+   added, removed, renamed or edited), it hasn't been built by usagi yet, or
+   its compiled package is missing.
    Every package after an out-of-date package is rebuilt too, since it may
    depend on it, unless `--ignore-dependencies` is given. A package without
    sources is never rebuilt; if it isn't compiled either, that's an error.
@@ -495,7 +496,7 @@ GDI (see `docs/COMPILER.md`).
 #### Output
 
 When standard output isn't a terminal (a pipe, an editor or CI), or with
-`--progress never`, the build prints plain lines: `Build started for ...`,
+`--progress never`, the build prints plain lines: `Build started for ... (usagi VERSION)`,
 each package to compile and why, UCC's output apart from its progress
 messages, and at the end `Build: N succeeded, N failed, 0 skipped, N
 up-to-date`.
@@ -550,7 +551,7 @@ that can't be written, say) is `path: error: message`, at the package's
 On a terminal, or with `--progress always`, it shows live progress instead:
 
 ```
- usagi build mod: MyMod  (3 of 7 packages out of date)
+ usagi build v0.8.2 mod: MyMod  (3 of 7 packages out of date)
  ✓ Checked sources  142 files      0.4s
  ✓ MyModCore        38 classes     2.1s  ⚠ 1 warning
  ⠹ MyModWeapons     compiling
@@ -1937,6 +1938,7 @@ fonts = ["Fonts"]         # TrueType files or folders for #exec NEW TrueTypeFont
 compiler = "ucc"          # what compiles the packages: ucc or usagi (experimental). Default: ucc
 target = "3369"           # with compiler = "usagi", the UCC build whose code it writes: "3369" or "3374". Default: "3369"
 progress = "auto"         # live progress bars: auto (on a terminal), always or never
+minimum-usagi-version = "0.8.2"  # an older usagi refuses to build (exit code 2)
 # Without a mod, the version class is set here (with a mod, in the mod's file):
 # version = "1.2.3"
 # version-class = "MyPackage/Classes/MyBuildManifest.uc"
@@ -1959,6 +1961,13 @@ Flags take precedence over the file:
 
 An unknown key, an invalid glob or an unknown lint selector is an error
 (exit code 2), reported with the file and the key.
+
+`build.minimum-usagi-version` is the oldest usagi that may build the project,
+as `MAJOR.MINOR.PATCH`. `usagi build` with an older one stops before building
+anything (exit code 2), naming the version it needs. Only the numbers are
+compared, so a prerelease counts as its release. With a mod, the game
+directory's file and the mod's are each checked. A usagi from before this
+setting refuses it too, as an unknown key.
 
 ### Mod configuration
 
@@ -1993,7 +2002,7 @@ mod = "MyMod"
 ```
 
 `include`, `exclude`, `strict`, `jobs`, `lint.select`, the `format` settings, `build.wine`,
-`build.compiler`, `build.target` and `build.progress` in the mod's file replace the game directory's; `lint.extend-select`, `lint.ignore`,
+`build.compiler`, `build.target`, `build.progress` and `build.minimum-usagi-version` in the mod's file replace the game directory's; `lint.extend-select`, `lint.ignore`,
 `lint.per-path`, `build.locked` and `build.fonts` are added to them. Globs in both files are
 relative to the game directory. When building a mod, `version` and
 `version-class` can only be set in its file, and `mod`, `root` and `ini` only

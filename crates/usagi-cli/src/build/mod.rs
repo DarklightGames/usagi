@@ -880,8 +880,11 @@ fn find_out_of_date(
         let rebuilding = result.iter().any(|p| p.status != Status::UpToDate);
         let recorded = target.manifest.packages.get(name);
         // A locked package with no record is taken as it is, and its CRC
-        // recorded, so that later changes to its sources can be noticed.
-        let changed = if locked && recorded.is_none() && !target.clean {
+        // recorded, so that later changes to its sources can be noticed. A
+        // package that isn't compiled is rebuilt whatever its record says.
+        let changed = if !in_out.contains(&file_name) {
+            true
+        } else if locked && recorded.is_none() && !target.clean {
             false
         } else {
             recorded != Some(&crc)

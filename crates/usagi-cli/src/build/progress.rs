@@ -20,6 +20,9 @@ use super::ucc::{DumpResult, is_noise, line_color};
 use super::{Package, print_header};
 use crate::cli::ProgressChoice;
 
+/// This usagi's version, shown when a build starts.
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 /// Ticks a progress bar from any thread, if there is one.
 #[derive(Default, Clone)]
 pub struct Ticker(Option<ProgressBar>);
@@ -136,7 +139,7 @@ impl Reporter for Plain {
     }
 
     fn plan(&mut self, label: &str, packages: &[&Package], _up_to_date: usize) {
-        self.plan = std::iter::once(format!(" Build started for {} ", label))
+        self.plan = std::iter::once(format!(" Build started for {} (usagi {}) ", label, VERSION))
             .chain(
                 packages
                     .iter()
@@ -648,8 +651,9 @@ impl Reporter for Live {
             .collect();
         let total = packages.len() + up_to_date;
         self.println(format!(
-            "\n {} {}  {}\n",
+            "\n {} {} {}  {}\n",
             style("usagi build").bold().cyan(),
+            style(format!("v{}", VERSION)).cyan(),
             style(label).bold(),
             style(format!(
                 "({} of {} {} out of date)",
