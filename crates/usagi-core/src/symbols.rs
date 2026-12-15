@@ -571,9 +571,9 @@ pub struct SymbolTable {
     unresolved_uses: Vec<UnresolvedUse>,
     /// The members used in code of anything but `Self`.
     member_uses: Vec<MemberUse>,
-    /// The span of each function's whole declaration, from its first
-    /// modifier to its body's closing brace or its `;`.
-    function_spans: HashMap<SymbolId, AstSpan>,
+    /// The span of each function's and const's whole declaration (see
+    /// [`SymbolTable::declaration_span`]).
+    declaration_spans: HashMap<SymbolId, AstSpan>,
     /// The names in states' `ignores` lists, which the class may inherit.
     ignored_functions: Vec<Identifier>,
     /// Where each function first uses a variable or non-static function that
@@ -790,7 +790,7 @@ impl SymbolTable {
             unresolved_defaults: Vec::new(),
             unresolved_uses: Vec::new(),
             member_uses: Vec::new(),
-            function_spans: HashMap::new(),
+            declaration_spans: HashMap::new(),
             ignored_functions: Vec::new(),
             instance_uses: HashMap::new(),
             switches: Vec::new(),
@@ -927,11 +927,14 @@ impl SymbolTable {
         &self.member_uses
     }
 
-    /// The span of `function`'s whole declaration, from its first modifier
-    /// to its body's closing brace or its `;`: `None` if it isn't a
-    /// function.
-    pub fn function_span(&self, function: SymbolId) -> Option<AstSpan> {
-        self.function_spans.get(&function).copied()
+    /// The span of `symbol`'s whole declaration: a function's, from its
+    /// first modifier to its body's closing brace or its `;`; a const's,
+    /// from `const` to its `;`; a variable's or struct member's, its whole
+    /// `var` line (shared by the names it declares); an enum's, struct's or
+    /// state's, through its closing brace. `None` for arguments, locals,
+    /// enum values and labels.
+    pub fn declaration_span(&self, symbol: SymbolId) -> Option<AstSpan> {
+        self.declaration_spans.get(&symbol).copied()
     }
 
     /// The names in states' `ignores` lists, in order, whether or not the
@@ -1128,7 +1131,7 @@ impl SymbolTable {
         for argument in &mut self.default_arguments {
             argument.span.line = Some(line_of(argument.span.start));
         }
-        for span in self.function_spans.values_mut() {
+        for span in self.declaration_spans.values_mut() {
             span.line = Some(line_of(span.start));
         }
         for member in &mut self.member_uses {
@@ -1214,7 +1217,8 @@ impl SymbolTable {
             },
             _ => ConstValue::Other,
         };
-        self.add(scope, &c.name, SymbolKind::Const { value }, Access::Public);
+        let id = self.add(scope, &c.name, SymbolKind::Const { value }, Access::Public);
+        self.declaration_spans.insert(id, c.span);
     }
 
     /// Records a name written in a declaration.
@@ -1248,6 +1252,7 @@ impl SymbolTable {
 
     fn declare_enum(&mut self, e: &AstNode<EnumDeclaration>) {
         let enum_ = self.add(ScopeId::CLASS, &e.name, SymbolKind::Enum, Access::Public);
+        self.declaration_spans.insert(enum_, e.span);
         for (index, value) in e.values.iter().enumerate() {
             self.add(
                 ScopeId::CLASS,
@@ -1260,6 +1265,7 @@ impl SymbolTable {
 
     fn declare_struct(&mut self, s: &AstNode<StructDeclaration>) {
         let id = self.add(ScopeId::CLASS, &s.name, SymbolKind::Struct, Access::Public);
+        self.declaration_spans.insert(id, s.span);
         if let Some(parent) = &s.parent {
             self.struct_parents.insert(id, parent.data.clone());
             self.write_name(parent, NameRole::StructParent);
@@ -1274,7 +1280,8 @@ impl SymbolTable {
                     type_: (&member.type_).into(),
                     array_size: self.resolve_size(scope, &name.size),
                 };
-                self.add(scope, &name.identifier, kind, access);
+                let member_id = self.add(scope, &name.identifier, kind, access);
+                self.declaration_spans.insert(member_id, member.span);
             }
         }
     }
@@ -1297,7 +1304,7 @@ impl SymbolTable {
             self.write_type(return_type);
         }
         let id = self.add(scope, &f.name, kind, access);
-        self.function_spans.insert(id, f.span);
+        self.declaration_spans.insert(id, f.span);
         let function_scope = self.add_scope(ScopeKind::Function(id), Some(scope));
         self.scopes_by_declaration
             .insert(f.name.span.start, function_scope);
@@ -1341,7 +1348,7 @@ impl SymbolTable {
         }
     }
 
-    fn declare_state(&mut self, state: &StateDeclaration) {
+    fn declare_state(&mut self, state: &StateDeclaration, declaration: AstSpan) {
         let id = self.add(
             ScopeId::CLASS,
             &state.name,
@@ -1350,6 +1357,7 @@ impl SymbolTable {
             },
             Access::Public,
         );
+        self.declaration_spans.insert(id, declaration);
         if let Some(parent) = &state.parent {
             self.write_name(parent, NameRole::StateParent);
         }
@@ -1480,13 +1488,14 @@ impl SymbolTable {
                             modifiers: modifiers.clone(),
                             category: v.category.as_ref().map(|category| category.data.clone()),
                         };
-                        self.add(ScopeId::CLASS, &name.identifier, kind, access);
+                        let id = self.add(ScopeId::CLASS, &name.identifier, kind, access);
+                        self.declaration_spans.insert(id, v.span);
                     }
                 }
                 ProgramStatement::FunctionDeclaration(f) => {
                     self.declare_function(ScopeId::CLASS, f)
                 }
-                ProgramStatement::StateDeclaration(s) => self.declare_state(s),
+                ProgramStatement::StateDeclaration(s) => self.declare_state(s, statement.span),
                 _ => {}
             }
         }

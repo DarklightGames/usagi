@@ -12,17 +12,18 @@ use lsp_types::notification::{
     Notification as _, PublishDiagnostics,
 };
 use lsp_types::request::{
-    CodeActionRequest, Completion, Formatting, GotoDefinition, HoverRequest, InlayHintRequest,
-    PrepareRenameRequest, References, Rename, Request as _, ResolveCompletionItem,
-    SemanticTokensFullRequest, SemanticTokensRefresh, SignatureHelpRequest,
+    CodeActionRequest, Completion, DocumentSymbolRequest, Formatting, GotoDefinition, HoverRequest,
+    InlayHintRequest, PrepareRenameRequest, References, Rename, Request as _,
+    ResolveCompletionItem, SemanticTokensFullRequest, SemanticTokensRefresh, SignatureHelpRequest,
 };
 use lsp_types::{
     CodeAction, CodeActionKind, CodeActionOrCommand, CodeActionParams, CompletionItem,
     CompletionParams, Diagnostic, DiagnosticSeverity, DocumentFormattingParams,
-    GotoDefinitionParams, Hover, HoverContents, HoverParams, InlayHintParams, Location,
-    MarkupContent, MarkupKind, NumberOrString, PrepareRenameResponse, PublishDiagnosticsParams,
-    Range, ReferenceParams, RenameParams, SemanticTokens, SemanticTokensParams,
-    SignatureHelpParams, TextDocumentPositionParams, TextEdit, Uri, WorkspaceEdit,
+    DocumentSymbolParams, DocumentSymbolResponse, GotoDefinitionParams, Hover, HoverContents,
+    HoverParams, InlayHintParams, Location, MarkupContent, MarkupKind, NumberOrString,
+    PrepareRenameResponse, PublishDiagnosticsParams, Range, ReferenceParams, RenameParams,
+    SemanticTokens, SemanticTokensParams, SignatureHelpParams, TextDocumentPositionParams,
+    TextEdit, Uri, WorkspaceEdit,
 };
 use usagi_core::{Applicability, Fix, Lint, ProgramError, ProgramErrorSeverity};
 
@@ -362,6 +363,15 @@ impl Server {
                     _ => Response::new_ok(id, Vec::<lsp_types::InlayHint>::new()),
                 }
             }
+            DocumentSymbolRequest::METHOD => match params::<DocumentSymbolParams>(request) {
+                Ok(params) => {
+                    let uri = &params.text_document.uri;
+                    let symbols = (self.documents.get(uri).zip(self.trees.get(uri)))
+                        .map(|(document, tree)| crate::outline::symbols(document, tree));
+                    Response::new_ok(id, symbols.map(DocumentSymbolResponse::Nested))
+                }
+                Err(response) => response,
+            },
             SemanticTokensFullRequest::METHOD => match params::<SemanticTokensParams>(request) {
                 Ok(params) => {
                     let uri = &params.text_document.uri;

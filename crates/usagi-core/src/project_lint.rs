@@ -49,9 +49,9 @@ pub struct Context<'p> {
     /// The uses of functions in the project's code, worked out when R020
     /// first needs them.
     function_uses: OnceLock<FunctionUses>,
-    /// The uses of variables in the project, worked out when R021 or R022
-    /// first needs them.
-    variable_uses: OnceLock<VariableUses>,
+    /// The uses of variables and consts in the project, worked out when
+    /// R021, R022 or R023 first needs them.
+    value_uses: OnceLock<ValueUses>,
     /// Whether the game's compiled packages declare a class of a name,
     /// when they were given: C022 checks calls only then, since a call may
     /// be a cast to such a class.
@@ -91,7 +91,7 @@ impl<'p> Context<'p> {
             project,
             defaults: Defaults::new(SourceClasses::new(project, library)),
             function_uses: OnceLock::new(),
-            variable_uses: OnceLock::new(),
+            value_uses: OnceLock::new(),
             compiled: None,
             objects: None,
             source_packages: OnceLock::new(),
@@ -107,10 +107,9 @@ impl<'p> Context<'p> {
         &self.defaults
     }
 
-    /// The uses of variables in the project.
-    fn variable_uses(&self) -> &VariableUses {
-        self.variable_uses
-            .get_or_init(|| VariableUses::of(self.project))
+    /// The uses of variables and consts in the project.
+    fn value_uses(&self) -> &ValueUses {
+        self.value_uses.get_or_init(|| ValueUses::of(self.project))
     }
 
     /// The packages the project has source for, in lowercase.
@@ -231,6 +230,9 @@ fn checks(
     }
     if any(&[Lint::UnresolvedObjectReference]) {
         unresolved_object_references(context, class, &mut errors);
+    }
+    if any(&[Lint::UnusedConst]) {
+        unused_consts(context, class, source, &mut errors);
     }
     errors.retain(|error| error.lint.is_none_or(enabled));
     errors
@@ -1949,7 +1951,7 @@ fn unused_functions(
             .filter(|_| context.function_uses().removable(project, function))
             .map(|source| {
                 let span = table
-                    .function_span(id)
+                    .declaration_span(id)
                     .expect("a function's declaration has a span");
                 Fix {
                     title: format!("Remove the function `{}`", symbol.name.as_str()),
@@ -2011,12 +2013,13 @@ fn function_deletion(source: &str, span: std::ops::Range<usize>) -> std::ops::Ra
     start..end
 }
 
-/// How the project uses its variables.
+/// How the project uses its variables and consts.
 #[derive(Default)]
-struct VariableUses {
-    /// The variables whose value is read in code.
+struct ValueUses {
+    /// The variables and consts whose value is read in code.
     read: HashSet<Declaration>,
-    /// The variables assigned in code, or stepped, without being read there.
+    /// The variables (or consts, which doesn't compile) assigned in code, or
+    /// stepped, without being read there.
     written: HashSet<Declaration>,
     /// The variables `defaultproperties` sets.
     defaulted: HashSet<Declaration>,
@@ -2027,12 +2030,12 @@ struct VariableUses {
     defaulted_names: HashSet<Name>,
 }
 
-impl VariableUses {
-    /// The uses of variables in every class of `project`. Being named in the
+impl ValueUses {
+    /// The uses of variables and consts in every class of `project`. Being named in the
     /// replication block isn't a use, and neither is a string that happens
     /// to hold a name: native code and `GetPropertyText` aren't looked for.
-    fn of(project: &Project) -> VariableUses {
-        let mut uses = VariableUses::default();
+    fn of(project: &Project) -> ValueUses {
+        let mut uses = ValueUses::default();
         for class in project.classes() {
             let table = project.table(class);
             let mut add = |used: Used, name: &str, kind: ReferenceKind| {
@@ -2047,20 +2050,23 @@ impl VariableUses {
                     ReferenceKind::Replication | ReferenceKind::Name => return,
                 };
                 match used {
-                    Used::Declared(variable)
-                        if matches!(project.symbol(variable).kind, SymbolKind::Variable { .. }) =>
+                    Used::Declared(value)
+                        if matches!(
+                            project.symbol(value).kind,
+                            SymbolKind::Variable { .. } | SymbolKind::Const { .. }
+                        ) =>
                     {
-                        declared.insert(variable);
+                        declared.insert(value);
                     }
                     Used::Unknown => names.extend(project.interned(name)),
-                    // A function, const or the like.
+                    // A function, enum value or the like.
                     _ => {}
                 }
             };
             for reference in table.references() {
                 if matches!(
                     table.symbol(reference.symbol).kind,
-                    SymbolKind::Variable { .. }
+                    SymbolKind::Variable { .. } | SymbolKind::Const { .. }
                 ) {
                     add(
                         Used::Declared(Declaration {
@@ -2096,8 +2102,12 @@ impl VariableUses {
         uses
     }
 
-    fn is_read(&self, variable: Declaration, name: Name) -> bool {
-        self.read.contains(&variable) || self.read_names.contains(&name)
+    fn is_read(&self, value: Declaration, name: Name) -> bool {
+        self.read.contains(&value) || self.read_names.contains(&name)
+    }
+
+    fn is_written(&self, value: Declaration, name: Name) -> bool {
+        self.written.contains(&value) || self.written_names.contains(&name)
     }
 }
 
@@ -2146,11 +2156,11 @@ fn unused_variables(context: &Context, class: ClassId, errors: &mut Vec<ProgramE
         let name = project
             .interned(symbol.name.as_str())
             .expect("a declared name is interned");
-        let uses = context.variable_uses();
+        let uses = context.value_uses();
         if uses.is_read(variable, name) {
             continue;
         }
-        let written = uses.written.contains(&variable) || uses.written_names.contains(&name);
+        let written = uses.is_written(variable, name);
         let defaulted = uses.defaulted.contains(&variable) || uses.defaulted_names.contains(&name);
         let (lint, message) = match (written, defaulted) {
             (false, false) => (
@@ -2179,6 +2189,68 @@ fn unused_variables(context: &Context, class: ClassId, errors: &mut Vec<ProgramE
             severity: lint.severity(),
             lint: Some(lint),
             fix: None,
+            choices: Vec::new(),
+        });
+    }
+}
+
+/// R023: a const nothing in the project uses. Unlike a variable, a const can
+/// only be used by name in UnrealScript: in its class's code (or its state's
+/// or function's, where it's declared there), in the code of the classes
+/// that extend it, or as a member, `Obj.NAME`, of an object of one of those
+/// classes. A use is looked up as R020's are; where what it's of isn't
+/// known, any const of that name is kept. Consts of native classes aren't
+/// reported: they're exported to C++ as `UCONST_` macros. Unlike R020's and
+/// R021's, a class whose parent isn't in the project is checked: nothing
+/// outside it can use a const it declares, except its subclasses.
+///
+/// The fix, which is safe (nothing refers to the const, so the code means
+/// the same without it), removes the declaration's line. It's offered when
+/// `source` is given and nothing else, and no comment, is on the line.
+fn unused_consts(
+    context: &Context,
+    class: ClassId,
+    source: Option<&str>,
+    errors: &mut Vec<ProgramError>,
+) {
+    let lint = Lint::UnusedConst;
+    let project = context.project;
+    let table = project.table(class);
+    if table.class().is_some_and(|c| c.is_native) {
+        return;
+    }
+    for (id, symbol) in table.iter() {
+        if !matches!(symbol.kind, SymbolKind::Const { .. }) {
+            continue;
+        }
+        let constant = Declaration { class, symbol: id };
+        let name = project
+            .interned(symbol.name.as_str())
+            .expect("a declared name is interned");
+        let uses = context.value_uses();
+        if uses.is_read(constant, name) || uses.is_written(constant, name) {
+            continue;
+        }
+        let fix = source.and_then(|source| {
+            let span = table
+                .declaration_span(id)
+                .expect("a const's declaration has a span");
+            line_deletion(source, span.start..span.end).map(|range| {
+                Fix::safe(
+                    format!("Remove the const `{}`", symbol.name.as_str()),
+                    vec![Edit::delete(range)],
+                )
+            })
+        });
+        errors.push(ProgramError {
+            message: format!(
+                "`{}` is never used: nothing in the project refers to it",
+                symbol.name.as_str()
+            ),
+            span: symbol.span,
+            severity: lint.severity(),
+            lint: Some(lint),
+            fix,
             choices: Vec::new(),
         });
     }

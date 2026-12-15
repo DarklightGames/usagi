@@ -551,7 +551,7 @@ pub(crate) fn resolve(classes: &Classes, id: RequestId, mut item: CompletionItem
 fn scope_at(table: &SymbolTable, offset: usize) -> ScopeId {
     let functions = table.scopes().filter_map(|(id, scope)| match scope.kind {
         ScopeKind::Function(function) => {
-            let span = table.function_span(function)?;
+            let span = table.declaration_span(function)?;
             (span.start <= offset && offset < span.end).then_some((span.end - span.start, id))
         }
         _ => None,
@@ -907,7 +907,7 @@ fn declared_item(session: &Session, declaration: Declaration, group: u8, depth: 
 }
 
 /// A type as it's written.
-fn type_name(type_: &TypeRef) -> String {
+pub(crate) fn type_name(type_: &TypeRef) -> String {
     match type_ {
         TypeRef::Pod(pod) => format!("{pod:?}").to_lowercase(),
         TypeRef::Array(inner) => format!("array<{}>", type_name(inner)),

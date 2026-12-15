@@ -99,7 +99,7 @@ The index is also built when a lint that looks at other classes is selected
 `S020 unassigned-out-argument`, `S023 default-as-out-argument`,
 `S024 implicit-narrowing`, `R019 redundant-default-property`,
 `R020 unused-function`, `R021 unused-variable`,
-`R022 variable-set-but-never-read`, and `C022 undeclared-name`,
+`R022 variable-set-but-never-read`, `R023 unused-const`, and `C022 undeclared-name`,
 `C023 missing-argument`, `C024 too-many-arguments`,
 `C025 type-mismatch`, `C026 unresolved-object-reference` and
 `S025 ambiguous-object-reference`, which are selected by default, so the index
@@ -150,7 +150,7 @@ the encoding they were read in, with their line endings unchanged. A fix whose
 text that encoding can't store (e.g. a character above U+00FF in a Latin-1
 file) is not applied.
 
-Fixes from lints that look at other classes (R019, R020) are applied once, after
+Fixes from lints that look at other classes (R019, R020, R023) are applied once, after
 those lints have run on every class, on top of the file's own fixes. When
 any is applied, `--fix` lints the files again to report what's left where it
 now is.
@@ -302,22 +302,20 @@ A build does the following:
    a locked one, which is taken as it is. It says which changed: `The
    target changed from 3369 to 3374: rebuilding everything`. A record from
    before usagi kept them is taken to be UCC's, for 3369.
-5. Fails if two files with the same name (in any letter case) are in the
-   INI's `Paths`.
-6. Finds the out-of-date packages, in `EditPackages` order. A package is out
+5. Finds the out-of-date packages, in `EditPackages` order. A package is out
    of date when its sources changed since it was last built (a `.uc` file was
    added, removed, renamed or edited), or it hasn't been built by usagi yet.
    Every package after an out-of-date package is rebuilt too, since it may
    depend on it, unless `--ignore-dependencies` is given. A package without
    sources is never rebuilt; if it isn't compiled either, that's an error.
-7. Checks the locked packages (see below).
-8. With `--check`, parses the sources of the packages it will compile, and
+6. Checks the locked packages (see below).
+7. With `--check`, parses the sources of the packages it will compile, and
    stops if a file doesn't parse. `strict` applies. Without it, the
    compiler reports what doesn't parse.
-9. Removes the out-of-date packages and runs UCC. UCC's progress messages
+8. Removes the out-of-date packages and runs UCC. UCC's progress messages
    are hidden unless `--verbose` is given; on a terminal, they drive the
    progress bars (see [Output](#output)).
-10. With `--dumpint`, exports the localization (`.int` files) of the
+9. With `--dumpint`, exports the localization (`.int` files) of the
     packages whose sources changed and compiled, once UCC is done, as
     [`pkg dumpint`](#usagi-pkg-dumpint-paths) does: in-process, `--jobs` at
     once, without running UCC. An `.int` left in `System/` for one of them
@@ -352,9 +350,9 @@ A build does the following:
     sometimes writes every string of a package in doubled quotes
     (`Title=""Options""`, which the game reads as `"Options"`, quotes
     included); see [DEFAULTS.md](DEFAULTS.md#in-a-build).
-11. With a mod, moves the compiled packages to `<root>/<Mod>/System`, once
+10. With a mod, moves the compiled packages to `<root>/<Mod>/System`, once
     every export is done.
-12. Records each compiled package's sources in `.usagi-build.toml`, in the
+11. Records each compiled package's sources in `.usagi-build.toml`, in the
     mod folder or the game directory, with the compiler and its target. A
     package that failed to compile isn't recorded, so it's rebuilt next
     time.

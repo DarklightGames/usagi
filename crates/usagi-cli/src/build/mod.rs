@@ -30,7 +30,6 @@ mod progress;
 mod ucc;
 mod version;
 
-use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -237,52 +236,6 @@ fn package_crc(classes: Option<&Path>) -> Result<(u32, Vec<PathBuf>), String> {
         hasher.finalize(),
         files.into_iter().map(|(_, p)| p).collect(),
     ))
-}
-
-/// Checks that no two of the files that the mod's `Paths` find have the same
-/// name, which would make UCC load one of them unpredictably.
-fn check_ambiguous_files(mod_dir: &Path, paths: &[String]) -> Result<(), String> {
-    let mut found: HashMap<String, Vec<PathBuf>> = HashMap::new();
-    for pattern in paths {
-        let pattern = pattern.replace('\\', "/");
-        let (dir, file_glob) = pattern.rsplit_once('/').unwrap_or((".", &pattern));
-        let Some(dir) = std::path::absolute(mod_dir.join(dir))
-            .ok()
-            .and_then(|d| d.canonicalize().ok())
-        else {
-            continue;
-        };
-        let Ok(glob) = GlobBuilder::new(file_glob).case_insensitive(true).build() else {
-            continue;
-        };
-        let matcher = glob.compile_matcher();
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if entry.path().is_file() && matcher.is_match(&name) {
-                let paths = found.entry(name.to_lowercase()).or_default();
-                if !paths.contains(&entry.path()) {
-                    paths.push(entry.path());
-                }
-            }
-        }
-    }
-    let mut ambiguous: Vec<_> = found.into_values().filter(|p| p.len() > 1).collect();
-    if ambiguous.is_empty() {
-        return Ok(());
-    }
-    ambiguous.sort();
-    let mut message =
-        String::from("files with the same name are in more than one of the mod's Paths:");
-    for paths in ambiguous {
-        for path in paths {
-            message.push_str(&format!("\n    {}", path.display()));
-        }
-    }
-    message.push_str("\nThis is usually a file saved to the wrong folder.");
-    Err(message)
 }
 
 /// Prints `text` centred in a line of dashes.
@@ -710,9 +663,6 @@ fn mod_target(
         .then(|| Ini::read(&config_path))
         .transpose()
         .map_err(|e| format!("{}: {}", config_path.display(), e))?;
-    if let Some(config) = &config {
-        check_ambiguous_files(&mod_dir, &config.values("Core.System", "Paths", Op::Set))?;
-    }
     let packages = match &config {
         Some(config) => config.values(EDITOR_SECTION, "EditPackages", Op::Set),
         None => mod_packages.clone(),
@@ -743,7 +693,6 @@ fn game_target(root: &Path, sys_dir: PathBuf, options: &Options) -> Result<Targe
         None => find_game_ini(&sys_dir)?,
     };
     let ini = Ini::read(&ini_path).map_err(|e| format!("{}: {}", ini_path.display(), e))?;
-    check_ambiguous_files(&sys_dir, &ini.values("Core.System", "Paths", Op::Set))?;
     let ini_name = ini_path
         .file_name()
         .expect("a file name")
@@ -1045,25 +994,5 @@ mod tests {
         fs::write(classes.join("notes.txt"), "ignored").unwrap();
         assert_eq!(package_crc(Some(classes)).unwrap().0, renamed);
         assert_eq!(package_crc(None).unwrap(), (0, Vec::new()));
-    }
-
-    #[test]
-    fn ambiguous_files_are_errors() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let root = dir.path();
-        for path in ["System/A.u", "Mod/System/a.U", "Mod/System/B.u"] {
-            let path = root.join(path);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, "").unwrap();
-        }
-        let mod_dir = root.join("Mod");
-        let one = vec![
-            "../Mod/System/*.u".to_string(),
-            "../Mod/System/*.u".to_string(),
-        ];
-        assert!(check_ambiguous_files(&mod_dir, &one).is_ok());
-        let both = vec!["../System/*.u".to_string(), "../Mod/System/*.u".to_string()];
-        let error = check_ambiguous_files(&mod_dir, &both).unwrap_err();
-        assert!(error.contains("A.u") && !error.contains("B.u"), "{}", error);
     }
 }

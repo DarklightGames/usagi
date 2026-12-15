@@ -2066,3 +2066,112 @@ fn hovering_over_an_objects_path_shows_it_and_a_textures_picture() {
     );
     client.shutdown();
 }
+
+#[test]
+fn the_outline_from_the_last_tree() {
+    use lsp_types::request::DocumentSymbolRequest;
+    use lsp_types::{DocumentSymbol, DocumentSymbolParams, SymbolKind};
+
+    let dir = tempfile::tempdir().unwrap();
+    let foo = uri(&dir.path().join("Foo.uc"));
+    let mut client = Client::start(None);
+    let outline = |client: &mut Client| {
+        let params = DocumentSymbolParams {
+            text_document: TextDocumentIdentifier::new(foo.clone()),
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        };
+        let found = client
+            .request(DocumentSymbolRequest::METHOD, params)
+            .unwrap();
+        serde_json::from_value::<Option<Vec<DocumentSymbol>>>(found).unwrap()
+    };
+    // Nothing before the document is open.
+    assert_eq!(outline(&mut client), None);
+
+    let text = "class Foo extends Actor;\n\
+                const Max = 3;\n\
+                var int A, B;\n\
+                enum EKind { K_One, K_Two };\n\
+                struct S { var float X; };\n\
+                function int F(int Arg) { local int L; return Arg; }\n\
+                state Idle extends Base\n\
+                {\n\
+                    function G() {}\n\
+                Begin:\n\
+                    Sleep(1);\n\
+                }\n";
+    client.open(&foo, text);
+    client.diagnostics();
+    // (name, kind, detail, range, children), flattened depth first.
+    fn flat(symbols: &[DocumentSymbol], out: &mut Vec<String>, depth: usize) {
+        for s in symbols {
+            out.push(format!(
+                "{}{} {:?} {:?} {}:{}-{}:{}",
+                "  ".repeat(depth),
+                s.name,
+                s.kind,
+                s.detail,
+                s.range.start.line,
+                s.range.start.character,
+                s.range.end.line,
+                s.range.end.character,
+            ));
+            assert!(s.range.start <= s.selection_range.start);
+            assert!(s.selection_range.end <= s.range.end);
+            flat(s.children.as_deref().unwrap_or_default(), out, depth + 1);
+        }
+    }
+    let mut lines = Vec::new();
+    flat(&outline(&mut client).unwrap(), &mut lines, 0);
+    let expected = [
+        format!(
+            "Foo {:?} Some(\"extends Actor\") 0:0-12:0",
+            SymbolKind::CLASS
+        ),
+        format!("  Max {:?} None 1:0-1:14", SymbolKind::CONSTANT),
+        format!("  A {:?} Some(\"int\") 2:0-2:13", SymbolKind::FIELD),
+        format!("  B {:?} Some(\"int\") 2:0-2:13", SymbolKind::FIELD),
+        format!("  EKind {:?} None 3:0-3:27", SymbolKind::ENUM),
+        format!("    K_One {:?} None 3:13-3:18", SymbolKind::ENUM_MEMBER),
+        format!("    K_Two {:?} None 3:20-3:25", SymbolKind::ENUM_MEMBER),
+        format!("  S {:?} None 4:0-4:25", SymbolKind::STRUCT),
+        format!("    X {:?} Some(\"float\") 4:11-4:23", SymbolKind::FIELD),
+        format!("  F {:?} Some(\"int\") 5:0-5:52", SymbolKind::METHOD),
+        format!(
+            "  Idle {:?} Some(\"extends Base\") 6:0-11:1",
+            SymbolKind::NAMESPACE
+        ),
+        format!("    G {:?} None 8:0-8:15", SymbolKind::METHOD),
+        format!("    Begin {:?} None 9:0-9:5", SymbolKind::KEY),
+    ];
+    assert_eq!(lines, expected);
+
+    // Typing a broken line into `F` keeps the last tree: `F` stretches over
+    // it and what follows moves down.
+    client.change(&foo, 2, range((5, 25), (5, 25)), "\n    x = ;\n");
+    client.diagnostics();
+    let mut lines = Vec::new();
+    flat(&outline(&mut client).unwrap(), &mut lines, 0);
+    assert!(lines.contains(&format!(
+        "  F {:?} Some(\"int\") 5:0-7:27",
+        SymbolKind::METHOD
+    )));
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("  Idle") && l.ends_with("8:0-13:1"))
+    );
+
+    // A name edited since is left out, with what it holds.
+    client.change(&foo, 3, range((4, 7), (4, 8)), "T");
+    client.diagnostics();
+    let mut lines = Vec::new();
+    flat(&outline(&mut client).unwrap(), &mut lines, 0);
+    assert!(
+        !lines
+            .iter()
+            .any(|l| l.trim_start().starts_with("S ") || l.contains(" X "))
+    );
+    assert_eq!(lines.len(), expected.len() - 2);
+}
