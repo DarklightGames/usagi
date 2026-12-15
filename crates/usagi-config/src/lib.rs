@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use usagi_core::{LintSelection, Precedences};
 
 use usagi_runtime::game::find_ci;
@@ -137,7 +137,7 @@ pub struct BuildConfig {
 }
 
 /// What `usagi build` compiles packages with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[cfg_attr(feature = "clap", derive(clap::ValueEnum))]
 #[serde(rename_all = "lowercase")]
 pub enum Compiler {
@@ -151,7 +151,7 @@ pub enum Compiler {
 
 /// The build of UCC whose code usagi's compiler writes, where builds
 /// differ.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[cfg_attr(feature = "clap", derive(clap::ValueEnum))]
 pub enum Target {
     /// UT2004's last build from Epic, and the engines made from it.
@@ -163,6 +163,26 @@ pub enum Target {
     #[serde(rename = "3374")]
     #[cfg_attr(feature = "clap", value(name = "3374"))]
     Ucc3374,
+}
+
+impl Compiler {
+    /// The name `build.compiler` gives it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Compiler::Ucc => "ucc",
+            Compiler::Usagi => "usagi",
+        }
+    }
+}
+
+impl Target {
+    /// The name `build.target` gives it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Target::Ucc3369 => "3369",
+            Target::Ucc3374 => "3374",
+        }
+    }
 }
 
 /// When `usagi build` shows live progress bars.

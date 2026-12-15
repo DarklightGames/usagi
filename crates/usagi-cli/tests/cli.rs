@@ -2322,6 +2322,52 @@ fn locked_packages_are_never_rebuilt() {
     assert_eq!(made(root), "");
 }
 
+/// The manifest records the compiler and its target: when either changes,
+/// every package is rebuilt, but a locked one is still taken as it is.
+#[cfg(unix)]
+#[test]
+fn a_new_compiler_or_target_rebuilds_everything() {
+    let dir = modless_game("locked = [\"Core\"]\n");
+    let root = dir.path();
+    assert_eq!(build(root, &[]).0, 0);
+    made(root);
+    let manifest = root.join(".usagi-build.toml");
+    let text = fs::read_to_string(&manifest).unwrap();
+    assert!(text.contains("compiler = \"ucc\"\n"), "{text}");
+    assert!(text.contains("target = \"3369\"\n"), "{text}");
+
+    let (code, out) = build(root, &["--target", "3374"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("The target changed from 3369 to 3374: rebuilding everything"),
+        "{out}"
+    );
+    assert_eq!(made(root), "A\nB\nC\n");
+    assert_eq!(
+        fs::read_to_string(root.join("System/Core.u")).unwrap(),
+        "stock"
+    );
+    let (code, out) = build(root, &["--target", "3374"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("rebuilding everything"), "{out}");
+    assert_eq!(made(root), "");
+
+    // As if usagi's compiler had made them.
+    let text = fs::read_to_string(&manifest).unwrap();
+    fs::write(
+        &manifest,
+        text.replace("compiler = \"ucc\"", "compiler = \"usagi\""),
+    )
+    .unwrap();
+    let (code, out) = build(root, &["--target", "3374"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("The compiler changed from usagi to ucc: rebuilding everything"),
+        "{out}"
+    );
+    assert_eq!(made(root), "A\nB\nC\n");
+}
+
 #[cfg(unix)]
 #[test]
 fn locked_packages_stop_a_cascade() {
@@ -6463,11 +6509,12 @@ fn build_compiler_setting() {
     build(root, &[]);
     assert_eq!(made(root), "");
     assert!(cache.exists());
-    // The flag overrides both.
+    // The flag overrides both. UCC didn't make the packages last, so it
+    // makes them all.
     fs::write(root.join("C/Classes/C.uc"), "class C extends B; // 2\n").unwrap();
     let (code, out) = build(root, &["--compiler", "ucc"]);
     assert_eq!(code, 0, "{}", out);
-    assert_eq!(made(root), "C\n");
+    assert_eq!(made(root), "A\nB\nC\n");
 }
 
 #[test]

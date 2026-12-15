@@ -296,6 +296,12 @@ A build does the following:
    has no `System/Default.ini`, `<Mod>.ini` is removed, and UCC makes a new
    one. Without a mod, `--clean` rebuilds every package and exports
    localization.
+
+   Otherwise, if the compiler (`--compiler`) or its target (`--target`)
+   isn't the one that made the packages last, rebuilds every package, except
+   a locked one, which is taken as it is. It says which changed: `The
+   target changed from 3369 to 3374: rebuilding everything`. A record from
+   before usagi kept them is taken to be UCC's, for 3369.
 5. Fails if two files with the same name (in any letter case) are in the
    INI's `Paths`.
 6. Finds the out-of-date packages, in `EditPackages` order. A package is out
@@ -349,8 +355,9 @@ A build does the following:
 11. With a mod, moves the compiled packages to `<root>/<Mod>/System`, once
     every export is done.
 12. Records each compiled package's sources in `.usagi-build.toml`, in the
-    mod folder or the game directory. A package that failed to compile isn't
-    recorded, so it's rebuilt next time.
+    mod folder or the game directory, with the compiler and its target. A
+    package that failed to compile isn't recorded, so it's rebuilt next
+    time.
 
 #### Ambiguous object references
 
@@ -477,7 +484,7 @@ GDI (see `docs/COMPILER.md`).
 | `--break-lock` | Build even if another build holds the build lock, rather than waiting for it. |
 | `--dumpint` | Export localization for the packages that changed. |
 | `--compiler <ucc\|usagi>` | What compiles the packages: `ucc` (UCC under Wine) or `usagi`, usagi's own compiler (default: `build.compiler`, or `ucc`). `usagi` is experimental: no Wine, but not every UnrealScript feature works yet. `#exec AUDIO IMPORT` makes its sound, `#exec TEXTURE IMPORT` its texture (from a PCX, BMP or TGA file, with a palette for an 8-bit one), and `#exec OBJ LOAD FILE=... PACKAGE=<the package>` puts the file's objects in the package; a package with an `#exec` that imports anything else (see [COMPILER.md](COMPILER.md#7-exec-commands)) fails to compile; any other `OBJ LOAD FILE=`, and commands UCC itself runs nothing for (or warns about and skips, as a `TEXTURE IMPORT` with no `FILE=`), are ignored with a warning. The packages it writes aren't byte-for-byte UCC's (the order of their name, import and export tables can differ), though their contents are the same. It reports the same progress messages as UCC (`Parsing`, `Compiling`, `Importing Defaults for`), so the output and progress bars are the same. |
-| `--target <3369\|3374>` | With `--compiler=usagi`, the build of UCC whose code it writes (default: `build.target`, or `3369`). `3374` is OldUnreal's UT2004 patch, for mods built and played on it: its UCC compiles `foreach` through an object (`foreach A.B.AllActors(...)`) so that a `None` object on the way skips the whole loop (see [COMPILER.md](COMPILER.md#6-matching-ucc)). After changing it, build with `--clean`: it doesn't make a package out of date. |
+| `--target <3369\|3374>` | With `--compiler=usagi`, the build of UCC whose code it writes (default: `build.target`, or `3369`). `3374` is OldUnreal's UT2004 patch, for mods built and played on it: its UCC compiles `foreach` through an object (`foreach A.B.AllActors(...)`) so that a `None` object on the way skips the whole loop (see [COMPILER.md](COMPILER.md#6-matching-ucc)). Changing it rebuilds every package, as changing `--compiler` does. |
 | `--ucc-dumpint` | Export localization with UCC's DumpInt commandlet, one UCC for each package, rather than in-process. |
 | `--debug` | Compile debug packages, for UDebugger. |
 | `--ignore-dependencies` | Don't rebuild the packages after one that changed. |
