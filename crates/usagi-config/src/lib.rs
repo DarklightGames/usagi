@@ -97,7 +97,7 @@ pub fn format_options_with(
 /// configuration found as usual. `version` and `version-class` are read from
 /// the mod's own configuration file, `<root>/<Mod>/usagi.toml`, when building
 /// a mod, and from the usual one otherwise. `wine`, `compiler`, `target`,
-/// `progress`, `locked` and `fonts` can be in either.
+/// `progress`, `locked`, `fonts` and `minimum-usagi-version` can be in either.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct BuildConfig {
@@ -134,6 +134,8 @@ pub struct BuildConfig {
     pub target: Option<Target>,
     /// When to show live progress bars. Default: auto, on a terminal.
     pub progress: Option<ProgressChoice>,
+    /// The oldest usagi that may build the project, `MAJOR.MINOR.PATCH`.
+    pub minimum_usagi_version: Option<String>,
 }
 
 /// What `usagi build` compiles packages with.
@@ -268,8 +270,8 @@ pub fn game_precedences(dir: &Path) -> Precedences {
 
 /// The configuration for a mod: `config` with the settings of the mod's own
 /// file, `<game_root>/<mod_name>/usagi.toml`, if it has one, on top.
-/// `include`, `exclude`, `strict`, `jobs`, `lint.select`, `build.wine`, `build.compiler`, `build.target` and `build.progress` in the
-/// mod's file replace `config`'s; `lint.extend-select`, `lint.ignore` and
+/// `include`, `exclude`, `strict`, `jobs`, `lint.select`, `build.wine`, `build.compiler`, `build.target`, `build.progress` and
+/// `build.minimum-usagi-version` in the mod's file replace `config`'s; `lint.extend-select`, `lint.ignore` and
 /// `lint.per-path` are added to them. Globs in both files are then relative
 /// to the game directory.
 pub fn merge_mod(
@@ -319,6 +321,10 @@ pub fn merge_mod(
             compiler: modded.build.compiler.or(root.build.compiler),
             target: modded.build.target.or(root.build.target),
             progress: modded.build.progress.or(root.build.progress),
+            minimum_usagi_version: modded
+                .build
+                .minimum_usagi_version
+                .or(root.build.minimum_usagi_version),
         },
     };
     Ok(LoadedConfig {
@@ -362,6 +368,44 @@ pub fn check_root_build(config: &LoadedConfig, building_mod: bool) -> Result<(),
         }
     }
     Ok(())
+}
+
+/// Checks that `current`, this usagi's version, is at least the
+/// configuration's `build.minimum-usagi-version`, if it sets one. Only the
+/// version's numbers are compared: a prerelease counts as its release.
+pub fn check_usagi_version(config: &LoadedConfig, current: &str) -> Result<(), ConfigError> {
+    let Some(minimum) = &config.file.build.minimum_usagi_version else {
+        return Ok(());
+    };
+    let path = config
+        .path
+        .as_deref()
+        .map_or_else(|| "usagi.toml".to_string(), |p| p.display().to_string());
+    let Some(required) = version_numbers(minimum) else {
+        return Err(ConfigError(format!(
+            "{}: invalid build.minimum-usagi-version {:?}: expected MAJOR.MINOR.PATCH",
+            path, minimum
+        )));
+    };
+    let running = version_numbers(current).unwrap_or_default();
+    if running < required {
+        return Err(ConfigError(format!(
+            "{}: this project needs usagi {} or later (build.minimum-usagi-version), but this is usagi {}; update it with `cargo install usagi-cli`",
+            path, minimum, current
+        )));
+    }
+    Ok(())
+}
+
+/// The numbers of a `MAJOR.MINOR.PATCH` version, ignoring any
+/// `-PRERELEASE` or `+BUILD` after them.
+fn version_numbers(version: &str) -> Option<[u64; 3]> {
+    let numbers = version.split(['-', '+']).next().unwrap_or_default();
+    let parts: Vec<u64> = numbers
+        .split('.')
+        .map(|n| n.parse().ok())
+        .collect::<Option<_>>()?;
+    parts.try_into().ok()
 }
 
 #[derive(Debug, Default, Deserialize)]

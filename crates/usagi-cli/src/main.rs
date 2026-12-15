@@ -273,6 +273,10 @@ fn run(cli: Cli) -> Result<bool, String> {
                     .or_else(|| config.file.build.mod_name.clone())
             };
             config::check_root_build(&config, mod_name.is_some()).map_err(|ConfigError(e)| e)?;
+            // Each file's minimum must be met: the game directory's here, the
+            // mod's (which replaces it) once merged.
+            config::check_usagi_version(&config, env!("CARGO_PKG_VERSION"))
+                .map_err(|ConfigError(e)| e)?;
             let root = match &args.root {
                 Some(root) => std::path::absolute(cwd.join(root)).unwrap_or(cwd.join(root)),
                 None => config::game_root(&config),
@@ -283,6 +287,8 @@ fn run(cli: Cli) -> Result<bool, String> {
                 }
                 None => config,
             };
+            config::check_usagi_version(&config, env!("CARGO_PKG_VERSION"))
+                .map_err(|ConfigError(e)| e)?;
             let build = &config.file.build;
             build::run(&build::Options {
                 root,
