@@ -630,6 +630,9 @@ mod tests {
         assert_eq!(options.chars, "0123456789:/|-+£");
         // What isn't given is the factory's default.
         assert_eq!((options.u_size, options.y_pad), (256, 1));
+        assert!(options.mipmaps);
+        // usagi's own `Mipmaps`, read as the factory's properties are.
+        assert!(!true_type_options(" Name=F Compression=8 Mipmaps=0").mipmaps);
         // `Name=` is the object's, not a property; `FontName=` isn't found
         // in `XFontName=`.
         let options = true_type_options(" XFontName=A Height=9");

@@ -2284,6 +2284,7 @@ dependencies = [
  "flate2",
  "kurbo",
  "png",
+ "rayon",
  "skrifa",
  "tempfile",
  "usagi-pkg",

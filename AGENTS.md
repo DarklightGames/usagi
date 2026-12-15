@@ -59,6 +59,7 @@ same change as the code:
 | The language server | `docs/LANGUAGE_SERVER.md` |
 | The TUI's panes and keys | `docs/TUI.md` |
 | A surprising UCC type rule found by a check | `docs/UCC_TYPE_QUIRKS.md` |
+| Where usagi's compiler differs from UCC (an extension, different output, stricter) | `docs/UCC_DIFFERENCES.md` |
 | The index of uses behind renaming | `docs/RENAME.md` |
 | Analysis across classes (the project index) | `docs/PROJECT_ANALYSIS.md` |
 

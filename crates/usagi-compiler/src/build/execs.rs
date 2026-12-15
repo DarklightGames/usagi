@@ -6,6 +6,9 @@ use std::sync::Arc;
 use usagi_pkg::archive::{LazyArray, NameRef, Saver, Serialize};
 use usagi_pkg::{ObjectFlags, ObjectRef};
 
+use usagi_io::TrueTypeFont;
+
+use super::fonts::render_font;
 use super::{Builder, OBJECT_FLAGS, Source};
 use crate::exec::{
     Command, ExecLine, command, exec_lines, file_extension, is_this_package, resolve,
@@ -20,16 +23,46 @@ impl<'a> Builder<'a> {
     /// Runs the `#exec` lines of `source`'s class, in order. An `OBJ LOAD`
     /// into another package, and the lines UCC runs nothing for, make
     /// nothing here (`Make` deals with them).
+    ///
+    /// Its fonts (`NEW TrueTypeFontFactory`) are drawn first, all at once:
+    /// drawing one depends on nothing an earlier line makes. The objects
+    /// are still made line by line, and a font's error is the error of its
+    /// line, met in order.
     pub(super) fn run_execs(&mut self, source: &'a Source) -> Result<()> {
-        for line in exec_lines(&source.text) {
-            self.run_exec(&line)
+        let lines = exec_lines(&source.text);
+        let mut fonts = self.render_fonts(&lines);
+        for (line, font) in lines.iter().zip(&mut fonts) {
+            self.run_exec(line, font.take())
                 .map_err(|e| e.at(&source.path, line.line))?;
         }
         Ok(())
     }
 
-    /// Runs one `#exec` line.
-    fn run_exec(&mut self, line: &ExecLine) -> Result<()> {
+    /// The font each of `lines` that's a `NEW TrueTypeFontFactory` draws
+    /// (see [`render_font`]), in parallel; `None` for the others.
+    fn render_fonts(&self, lines: &[ExecLine]) -> Vec<Option<Result<TrueTypeFont>>> {
+        use rayon::prelude::*;
+        let (folder, fonts) = (self.folder.as_deref(), self.fonts.as_deref());
+        let package = self.name.as_str();
+        lines
+            .par_iter()
+            .map(|line| match command(&line.command, package) {
+                Command::New {
+                    class,
+                    name,
+                    parameters,
+                    ..
+                } if class.eq_ignore_ascii_case("TrueTypeFontFactory") => {
+                    Some(render_font(folder, fonts, &name, &parameters))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Runs one `#exec` line, with the font it draws if it's a
+    /// `NEW TrueTypeFontFactory` (see [`Builder::render_fonts`]).
+    fn run_exec(&mut self, line: &ExecLine, font: Option<Result<TrueTypeFont>>) -> Result<()> {
         // What failed, after the line that ran it.
         let quoted = |e: crate::CompileError| crate::CompileError {
             message: format!("`{}`: {}", line.text, e.message),
@@ -71,7 +104,15 @@ impl<'a> Builder<'a> {
                 parameters,
                 ..
             } if class.eq_ignore_ascii_case("TrueTypeFontFactory") => {
-                self.import_font(flags, &package, &name, &parameters)
+                let font = font.unwrap_or_else(|| {
+                    render_font(
+                        self.folder.as_deref(),
+                        self.fonts.as_deref(),
+                        &name,
+                        &parameters,
+                    )
+                });
+                self.import_font(flags, &package, &name, font)
                     .map_err(quoted)?;
             }
             Command::New { class, .. } => {

@@ -115,7 +115,8 @@ Where the engine depends on UCC's choices, the compiler must make the same
 ones: names and flags, the order of fields, `FriendlyName`, `ClassGuid`,
 the dependencies' `ScriptTextCRC`, and when `EX_DebugInfo` is written.
 Where it doesn't, the compiler can differ, but the closer it is, the easier
-it is to test.
+it is to test. Where it does differ, [UCC_DIFFERENCES.md](UCC_DIFFERENCES.md)
+lists it.
 
 It writes 3369's code, unless told to write another build's (`Target`, on
 `Make`, `Builder` and `Env`; `usagi build --target`). Where they differ:
@@ -271,8 +272,9 @@ part of its path in any case, as Windows finds it.
   has the line's flags (`RF_Public|RF_Standalone`) and the package's; its
   pages, `<Font>_PageA` on (`_PageAA` from the 27th), are `Texture`s
   inside it with the package's flags only, as in the fonts UCC saved
-  (`ROFontsTwo.utx`), `RGBA8` (or `DXT` by `Compression`), one mipmap,
-  `LODSET_None` by name. The package's key includes the bytes of each font
+  (`ROFontsTwo.utx`), `RGBA8` with one mipmap (or `DXT` by `Compression`,
+  with every mipmap, or only the first with usagi's own `Mipmaps=False`;
+  see [UCC_DIFFERENCES.md](UCC_DIFFERENCES.md)), `LODSET_None` by name. The package's key includes the bytes of each font
   file drawn from, and of each file its characters are read from. A `Path`
   and `Wildcard` that match no files are an error (UCC draws the font
   without them). Errors, as not yet supported: `Underline`, and sizes that

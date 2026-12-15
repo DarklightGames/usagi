@@ -397,15 +397,24 @@ fn describe(package: &Arc<Package>, probe: &Packages, i: usize) -> String {
                     write_property(package, &property?, &mut text);
                 }
                 let rest = &package.export_data(i)[list.offset()..];
-                format!("{text} {rest:?}")
+                format!("{text} {}", digest_of(rest))
             }
         })
     })();
     match described {
         Ok(text) => resolve(package, &text),
         // As bytes, which differ whenever anything does.
-        Err(e) => format!("unreadable {e} {:?}", package.export_data(i)),
+        Err(e) => format!("unreadable {e} {}", digest_of(package.export_data(i))),
     }
+}
+
+/// A digest of `bytes`, for [`describe`]: an export's native data can be
+/// large (a font's pages are tens of megabytes), and none of it is a
+/// reference that `resolve` would write out.
+fn digest_of(bytes: &[u8]) -> Digest {
+    let mut hasher = Hasher::new();
+    hasher.bytes(bytes);
+    hasher.finish()
 }
 
 /// Export `i`'s tagged properties.

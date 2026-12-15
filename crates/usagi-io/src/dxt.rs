@@ -43,33 +43,48 @@ pub(crate) fn decode(format: TextureFormat, width: usize, height: usize, data: &
 /// blocks in `format` (`Dxt1`, `Dxt3` or anything else for `Dxt5`). The
 /// pixels of blocks past the image's edges are left out of the fit.
 pub(crate) fn encode(format: TextureFormat, width: usize, height: usize, rgba: &[u8]) -> Vec<u8> {
-    let block_size = if format == TextureFormat::Dxt1 { 8 } else { 16 };
-    let mut out = Vec::with_capacity(width.div_ceil(4) * height.div_ceil(4) * block_size);
-    for by in (0..height).step_by(4) {
-        for bx in (0..width).step_by(4) {
-            let pixels: Vec<(usize, Rgba)> = (0..16)
-                .filter_map(|j| {
-                    let (x, y) = (bx + j % 4, by + j / 4);
-                    (x < width && y < height).then(|| {
-                        let at = (y * width + x) * 4;
-                        (j, rgba[at..at + 4].try_into().expect("4 bytes"))
+    use rayon::prelude::*;
+    // Blocks wholly of transparent black, most of a font's page, all
+    // encode the same: fitted once.
+    let empty = encode_block(format, &std::array::from_fn::<_, 16, _>(|j| (j, [0; 4])));
+    (0..height.div_ceil(4))
+        .into_par_iter()
+        .flat_map_iter(|row| {
+            let by = row * 4;
+            let empty = &empty;
+            (0..width).step_by(4).flat_map(move |bx| {
+                let pixels: Vec<(usize, Rgba)> = (0..16)
+                    .filter_map(|j| {
+                        let (x, y) = (bx + j % 4, by + j / 4);
+                        (x < width && y < height).then(|| {
+                            let at = (y * width + x) * 4;
+                            (j, rgba[at..at + 4].try_into().expect("4 bytes"))
+                        })
                     })
-                })
-                .collect();
-            match format {
-                TextureFormat::Dxt1 => out.extend(encode_colors(&pixels, true)),
-                TextureFormat::Dxt3 => {
-                    out.extend(encode_explicit_alpha(&pixels));
-                    out.extend(encode_colors(&pixels, false));
+                    .collect();
+                if pixels.len() == 16 && pixels.iter().all(|(_, p)| *p == [0; 4]) {
+                    empty.clone()
+                } else {
+                    encode_block(format, &pixels)
                 }
-                _ => {
-                    out.extend(encode_interpolated_alpha(&pixels));
-                    out.extend(encode_colors(&pixels, false));
-                }
-            }
+            })
+        })
+        .collect()
+}
+
+/// One block of `pixels` (each with its place in the block) in `format`.
+fn encode_block(format: TextureFormat, pixels: &[(usize, Rgba)]) -> Vec<u8> {
+    match format {
+        TextureFormat::Dxt1 => encode_colors(pixels, true).to_vec(),
+        TextureFormat::Dxt3 => {
+            [encode_explicit_alpha(pixels), encode_colors(pixels, false)].concat()
         }
+        _ => [
+            encode_interpolated_alpha(pixels),
+            encode_colors(pixels, false),
+        ]
+        .concat(),
     }
-    out
 }
 
 /// A 5:6:5 colour as 8 bits a channel, the high bits repeated in the low.
