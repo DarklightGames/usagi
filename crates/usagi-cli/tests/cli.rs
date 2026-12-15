@@ -1640,6 +1640,40 @@ fn build_compiles_only_what_changed() {
     assert_eq!(made(root), "A\nB\nC\n");
 }
 
+/// A package whose compiled file is missing is rebuilt, with the ones after
+/// it, even though its sources haven't changed: with a mod and without.
+#[cfg(unix)]
+#[test]
+fn build_rebuilds_a_missing_package() {
+    let dir = game();
+    let root = dir.path();
+    let (code, out) = build(root, &[]);
+    assert_eq!(code, 0, "{}", out);
+    assert_eq!(made(root), "A\nB\nC\n");
+    fs::remove_file(root.join("Mod/System/B.u")).unwrap();
+    let (code, out) = build(root, &[]);
+    assert_eq!(code, 0, "{}", out);
+    assert_eq!(made(root), "B\nC\n");
+    assert!(root.join("Mod/System/B.u").is_file());
+    let (code, out) = build(root, &[]);
+    assert_eq!(code, 0, "{}", out);
+    assert!(out.contains("3 up-to-date"), "{}", out);
+
+    fs::write(
+        root.join("System/Game.ini"),
+        "[Editor.EditorEngine]\nEditPackages=Core\nEditPackages=A\nEditPackages=B\nEditPackages=C\n",
+    )
+    .unwrap();
+    let (code, out) = build(root, &["--no-mod"]);
+    assert_eq!(code, 0, "{}", out);
+    assert_eq!(made(root), "A\nB\nC\n");
+    fs::remove_file(root.join("System/C.u")).unwrap();
+    let (code, out) = build(root, &["--no-mod"]);
+    assert_eq!(code, 0, "{}", out);
+    assert_eq!(made(root), "C\n");
+    assert!(root.join("System/C.u").is_file());
+}
+
 #[cfg(unix)]
 #[test]
 fn build_retries_packages_that_failed() {
