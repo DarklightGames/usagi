@@ -10,6 +10,11 @@
 # crate has to be published once by hand first, since Trusted Publishing can
 # only be set up for a crate that exists. Versions already on crates.io are
 # skipped.
+#
+# The VS Code extension is published to the Visual Studio Marketplace the same
+# way, with `vsce publish --oidc`: the `darklightgames` publisher must trust
+# this repository's `release.yml` workflow. A version already on the
+# Marketplace is skipped.
 name: Release
 
 on:
@@ -117,3 +122,28 @@ jobs:
           fi
           cargo publish --locked -p "$crate"
         done
+
+  publish-vscode:
+    needs: release
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: editors/vscode
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 22
+    - name: Install dependencies
+      run: npm install --no-audit --no-fund
+    - uses: actions/download-artifact@v4
+      with:
+        name: vscode-extension
+        path: editors/vscode/dist
+    # The .vsix built by vscode.yml, the same file attached to the release.
+    - name: Publish
+      run: npx vsce publish --oidc --skip-duplicate --packagePath dist/*.vsix
