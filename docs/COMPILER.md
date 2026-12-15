@@ -117,6 +117,28 @@ the dependencies' `ScriptTextCRC`, and when `EX_DebugInfo` is written.
 Where it doesn't, the compiler can differ, but the closer it is, the easier
 it is to test.
 
+It writes 3369's code, unless told to write another build's (`Target`, on
+`Make`, `Builder` and `Env`; `usagi build --target`). Where they differ:
+
+- **`foreach` through an object context (3374).** 3369 compiles
+  `foreach A.AllActors(...)` as `EX_Iterator`, then `EX_Context` with a
+  skip over the call alone. When `A` is `None`, the context skips the call
+  (`UObject::execContext`, `Core/Src/UnCorSc.cpp`), and the interpreter
+  goes on into the iterator's end offset, which the call would have read
+  (`PRE_ITERATOR`), as if it were code. OldUnreal's 3374 skips the whole
+  loop instead: the context around the iterator's call, and every context
+  in the object it's called on, at any depth (in a function's argument or
+  an array's index there too, and `EX_ClassContext`s), skip to just past
+  the loop's `EX_IteratorPop`. Contexts in the iterator's own arguments
+  keep their skip, and so does one through `Outer` that UCC adds by itself
+  in a class `within` another (`EmitOuterContext`, always 5), though not
+  one written out (`Outer.A`). Only the skips change: the result's size,
+  the iterator's end offset and the loop's code are as 3369's. Worked out
+  from 3374's packages and a test package its UCC compiled, whose code
+  usagi's matches; a package compiled this way runs the same on 3369.
+  `skip_loop` (`compile.rs`) does it once the loop is laid out, telling
+  UCC's `Outer` contexts apart by a skip they're given meanwhile.
+
 ### 7. `#exec` commands
 
 A class's `#exec`, `#AlwaysExec` and `#ForceExec` lines are commands to
@@ -371,7 +393,7 @@ again, rather than compiling it, when nothing it was made from has changed.
 
 A compiled package is kept under a key, a digest of everything it was made
 from that's known before compiling it: the compiler's file (its size and
-time), the package's name and where it's written, the game's paths, the
+time) and target, the package's name and where it's written, the game's paths, the
 `.ini` files, the packages that are visible and loaded, its sources,
 with their names, and the files its `#exec` lines import or load into it. Along with it, its entry says what else it was made from:
 each package it asked `Packages` for, in order (`Packages::record_requests`,

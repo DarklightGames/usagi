@@ -30,7 +30,7 @@ read-only.
 | `src/properties.rs` | Tagged properties (`Package::properties`), read by their declarations when found, and as T3D. |
 | `src/tagged.rs` | `write_properties`: tagged properties written as the engine writes them. |
 | `src/class.rs` | Classes, states, functions, structs, properties, enums, constants, text buffers (`Package::class`, `Package::read_native`). |
-| `src/script.rs` | Bytecode (`Script`, `Expr`) and expression offsets (`Script::offsets`). |
+| `src/script.rs` | Bytecode (`Script`, `Expr`), expression offsets (`Script::offsets`) and a walk over an expression with them (`Expr::visit_mut`). |
 | `src/disasm.rs` | Bytecode disassembled (`disassemble`, `Listing`, `Node`), with jump labels and natives from `Packages::natives`. |
 | `src/declaration.rs` | What a script object declares, and its code's lines, for `pkg diff`. |
 | `src/diff.rs` | Comparing two versions of a package (`diff`, `diff_with`). |

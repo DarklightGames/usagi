@@ -36,7 +36,7 @@ pub use declare::{
     struct_header, struct_member_types, struct_parent, struct_size, type_has_flag,
     variable_headers, variable_types,
 };
-pub use env::{Env, EnvCache, Field, LayoutItem, layout_size};
+pub use env::{Env, EnvCache, Field, LayoutItem, Target, layout_size};
 pub use import::{
     ClassText, Positions, class_text, code_position, replication_position, token_position,
 };

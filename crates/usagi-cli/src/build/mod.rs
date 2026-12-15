@@ -71,6 +71,8 @@ pub struct Options {
     /// than in-process.
     pub ucc_dumpint: bool,
     pub compiler: crate::cli::Compiler,
+    /// With usagi's compiler, the build of UCC whose code it writes.
+    pub target: crate::cli::Target,
     pub debug: bool,
     pub ignore_dependencies: bool,
     /// With usagi's compiler, use packages compiled before again (see
@@ -297,6 +299,7 @@ pub fn run(options: &Options) -> Result<bool, String> {
 
     if to_compile.is_empty() {
         target.manifest.default_ini_crc = target.default_ini_crc;
+        record_compiler(&mut target.manifest, options);
         target.manifest.write(&target.manifest_path)?;
         reporter.finish(0, 0, up_to_date, None);
         return Ok(true);
@@ -471,6 +474,7 @@ pub fn run(options: &Options) -> Result<bool, String> {
             .insert(package.name.clone(), package.crc);
     }
     target.manifest.default_ini_crc = target.default_ini_crc;
+    record_compiler(&mut target.manifest, options);
     target.manifest.write(&target.manifest_path)?;
 
     let failed = to_compile.len() - compiled.len();
@@ -507,6 +511,10 @@ fn usagi_make(
         usagi_compiler::Make::new(&game, &target.packages, &system_ini, user_ini.as_ref());
     // Strict: an object reference that several objects match is an error.
     make.strict = options.strict;
+    make.target = match options.target {
+        crate::cli::Target::Ucc3369 => usagi_compiler::Target::Ucc3369,
+        crate::cli::Target::Ucc3374 => usagi_compiler::Target::Ucc3374,
+    };
     make = make.with_fonts(options.fonts.iter().map(|f| root.join(f)).collect());
     if options.cache {
         let dir = target.manifest_path.with_file_name(CACHE_DIR_NAME);
@@ -565,6 +573,36 @@ fn move_to(path: &Path, out_dir: Option<&Path>) -> Result<(), String> {
     move_file(path, &target).map_err(|e| format!("{}: {}", path.display(), e))
 }
 
+/// Forgets every package's record if the compiler or its target isn't
+/// the one the manifest says compiled them, so that all are rebuilt. A
+/// locked package is still taken as it is, as when it has no record.
+fn rebuild_for_compiler(manifest: &mut Manifest, options: &Options) {
+    let changed = if manifest.packages.is_empty() {
+        // Nothing to rebuild: the first build, or one after a clean.
+        None
+    } else if manifest.compiler != options.compiler {
+        Some((
+            "compiler",
+            manifest.compiler.name(),
+            options.compiler.name(),
+        ))
+    } else if manifest.target != options.target {
+        Some(("target", manifest.target.name(), options.target.name()))
+    } else {
+        None
+    };
+    if let Some((what, was, is)) = changed {
+        println!("The {what} changed from {was} to {is}: rebuilding everything");
+        manifest.packages.clear();
+    }
+}
+
+/// Records in the manifest what compiled its packages.
+fn record_compiler(manifest: &mut Manifest, options: &Options) {
+    manifest.compiler = options.compiler;
+    manifest.target = options.target;
+}
+
 /// Prepares a mod's build: cleans up, updates the mod's INI if needed, and
 /// reads its packages.
 fn mod_target(
@@ -616,6 +654,8 @@ fn mod_target(
     if clean {
         manifest.packages.clear();
         update_mod_config(&sys_dir, &mod_default, &config_path)?;
+    } else {
+        rebuild_for_compiler(&mut manifest, options);
     }
 
     let config = config_path
@@ -659,11 +699,14 @@ fn game_target(root: &Path, sys_dir: PathBuf, options: &Options) -> Result<Targe
         .to_string_lossy()
         .into_owned();
     let manifest_path = root.join(MANIFEST_FILE_NAME);
-    let manifest = if options.clean {
+    let mut manifest = if options.clean {
         Manifest::default()
     } else {
         Manifest::load(&manifest_path)
     };
+    if !options.clean {
+        rebuild_for_compiler(&mut manifest, options);
+    }
     Ok(Target {
         label: ini_name.clone(),
         sys_dir,

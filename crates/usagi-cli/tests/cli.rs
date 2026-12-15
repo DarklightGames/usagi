@@ -2366,6 +2366,52 @@ fn locked_packages_are_never_rebuilt() {
     assert_eq!(made(root), "");
 }
 
+/// The manifest records the compiler and its target: when either changes,
+/// every package is rebuilt, but a locked one is still taken as it is.
+#[cfg(unix)]
+#[test]
+fn a_new_compiler_or_target_rebuilds_everything() {
+    let dir = modless_game("locked = [\"Core\"]\n");
+    let root = dir.path();
+    assert_eq!(build(root, &[]).0, 0);
+    made(root);
+    let manifest = root.join(".usagi-build.toml");
+    let text = fs::read_to_string(&manifest).unwrap();
+    assert!(text.contains("compiler = \"ucc\"\n"), "{text}");
+    assert!(text.contains("target = \"3369\"\n"), "{text}");
+
+    let (code, out) = build(root, &["--target", "3374"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("The target changed from 3369 to 3374: rebuilding everything"),
+        "{out}"
+    );
+    assert_eq!(made(root), "A\nB\nC\n");
+    assert_eq!(
+        fs::read_to_string(root.join("System/Core.u")).unwrap(),
+        "stock"
+    );
+    let (code, out) = build(root, &["--target", "3374"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("rebuilding everything"), "{out}");
+    assert_eq!(made(root), "");
+
+    // As if usagi's compiler had made them.
+    let text = fs::read_to_string(&manifest).unwrap();
+    fs::write(
+        &manifest,
+        text.replace("compiler = \"ucc\"", "compiler = \"usagi\""),
+    )
+    .unwrap();
+    let (code, out) = build(root, &["--target", "3374"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("The compiler changed from usagi to ucc: rebuilding everything"),
+        "{out}"
+    );
+    assert_eq!(made(root), "A\nB\nC\n");
+}
+
 #[cfg(unix)]
 #[test]
 fn locked_packages_stop_a_cascade() {
@@ -6507,11 +6553,12 @@ fn build_compiler_setting() {
     build(root, &[]);
     assert_eq!(made(root), "");
     assert!(cache.exists());
-    // The flag overrides both.
+    // The flag overrides both. UCC didn't make the packages last, so it
+    // makes them all.
     fs::write(root.join("C/Classes/C.uc"), "class C extends B; // 2\n").unwrap();
     let (code, out) = build(root, &["--compiler", "ucc"]);
     assert_eq!(code, 0, "{}", out);
-    assert_eq!(made(root), "C\n");
+    assert_eq!(made(root), "A\nB\nC\n");
 }
 
 #[test]
@@ -6527,6 +6574,50 @@ fn build_compiler_must_be_ucc_or_usagi() {
         stderr.contains("ucc") && stderr.contains("usagi"),
         "{stderr}"
     );
+}
+
+/// `--target` and `build.target` take the builds of UCC whose code usagi's
+/// compiler can write, and nothing else.
+#[test]
+fn build_target_must_be_3369_or_3374() {
+    let dir = tempfile::tempdir().unwrap();
+    // `build` without its Unix-only helper: neither run gets as far as UCC.
+    let build = |args: &[&str]| {
+        let output = usagi(dir.path())
+            .args(["build", "--color", "never"])
+            .args(args)
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&output.stdout).to_string()
+            + &String::from_utf8_lossy(&output.stderr);
+        (output.status.code().unwrap(), out)
+    };
+    let output = usagi(dir.path())
+        .args(["build", "--target", "3370"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("3369") && stderr.contains("3374"),
+        "{stderr}"
+    );
+    fs::write(
+        dir.path().join("usagi.toml"),
+        "[build]\ntarget = \"3370\"\n",
+    )
+    .unwrap();
+    let (code, out) = build(&[]);
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains("3370"), "{out}");
+    // Both are read: this build gets as far as looking for the game.
+    fs::write(
+        dir.path().join("usagi.toml"),
+        "[build]\ntarget = \"3374\"\n",
+    )
+    .unwrap();
+    let (_, out) = build(&["--target", "3369"]);
+    assert!(out.contains("System directory not found"), "{out}");
 }
 
 /// `usagi lsp` speaks the language server protocol on standard input and

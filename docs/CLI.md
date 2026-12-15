@@ -296,6 +296,12 @@ A build does the following:
    has no `System/Default.ini`, `<Mod>.ini` is removed, and UCC makes a new
    one. Without a mod, `--clean` rebuilds every package and exports
    localization.
+
+   Otherwise, if the compiler (`--compiler`) or its target (`--target`)
+   isn't the one that made the packages last, rebuilds every package, except
+   a locked one, which is taken as it is. It says which changed: `The
+   target changed from 3369 to 3374: rebuilding everything`. A record from
+   before usagi kept them is taken to be UCC's, for 3369.
 5. Finds the out-of-date packages, in `EditPackages` order. A package is out
    of date when its sources changed since it was last built (a `.uc` file was
    added, removed, renamed or edited), or it hasn't been built by usagi yet.
@@ -347,8 +353,9 @@ A build does the following:
 10. With a mod, moves the compiled packages to `<root>/<Mod>/System`, once
     every export is done.
 11. Records each compiled package's sources in `.usagi-build.toml`, in the
-    mod folder or the game directory. A package that failed to compile isn't
-    recorded, so it's rebuilt next time.
+    mod folder or the game directory, with the compiler and its target. A
+    package that failed to compile isn't recorded, so it's rebuilt next
+    time.
 
 #### Ambiguous object references
 
@@ -376,7 +383,7 @@ With `--compiler=usagi`, a build keeps each package it compiles in
 `.usagi-cache`, next to `.usagi-build.toml` (in the mod folder or the game
 directory), with a `.gitignore` that leaves the folder out of Git. A package
 that's out of date is used again, rather than compiled, when nothing it was
-made from has changed: its sources, the `.ini` files, the compiler, and what
+made from has changed: its sources, the `.ini` files, the compiler and its target, and what
 it could see of the packages it was compiled against. What it can see of an
 earlier package of the build is its declarations and defaults, not the code
 of its functions and states: so after changing only a function's body, the
@@ -475,6 +482,7 @@ GDI (see `docs/COMPILER.md`).
 | `--break-lock` | Build even if another build holds the build lock, rather than waiting for it. |
 | `--dumpint` | Export localization for the packages that changed. |
 | `--compiler <ucc\|usagi>` | What compiles the packages: `ucc` (UCC under Wine) or `usagi`, usagi's own compiler (default: `build.compiler`, or `ucc`). `usagi` is experimental: no Wine, but not every UnrealScript feature works yet. `#exec AUDIO IMPORT` makes its sound, `#exec TEXTURE IMPORT` its texture (from a PCX, BMP or TGA file, with a palette for an 8-bit one), and `#exec OBJ LOAD FILE=... PACKAGE=<the package>` puts the file's objects in the package; a package with an `#exec` that imports anything else (see [COMPILER.md](COMPILER.md#7-exec-commands)) fails to compile; any other `OBJ LOAD FILE=`, and commands UCC itself runs nothing for (or warns about and skips, as a `TEXTURE IMPORT` with no `FILE=`), are ignored with a warning. The packages it writes aren't byte-for-byte UCC's (the order of their name, import and export tables can differ), though their contents are the same. It reports the same progress messages as UCC (`Parsing`, `Compiling`, `Importing Defaults for`), so the output and progress bars are the same. |
+| `--target <3369\|3374>` | With `--compiler=usagi`, the build of UCC whose code it writes (default: `build.target`, or `3369`). `3374` is OldUnreal's UT2004 patch, for mods built and played on it: its UCC compiles `foreach` through an object (`foreach A.B.AllActors(...)`) so that a `None` object on the way skips the whole loop (see [COMPILER.md](COMPILER.md#6-matching-ucc)). Changing it rebuilds every package, as changing `--compiler` does. |
 | `--ucc-dumpint` | Export localization with UCC's DumpInt commandlet, one UCC for each package, rather than in-process. |
 | `--debug` | Compile debug packages, for UDebugger. |
 | `--ignore-dependencies` | Don't rebuild the packages after one that changed. |
@@ -1920,6 +1928,7 @@ ini = "MyGame.ini"        # without a mod: the INI in System whose EditPackages 
 locked = ["Core", "Engine"]  # globs of packages never to delete or rebuild; ["*"] for all
 fonts = ["Fonts"]         # TrueType files or folders for #exec NEW TrueTypeFontFactory (--compiler usagi)
 compiler = "ucc"          # what compiles the packages: ucc or usagi (experimental). Default: ucc
+target = "3369"           # with compiler = "usagi", the UCC build whose code it writes: "3369" or "3374". Default: "3369"
 progress = "auto"         # live progress bars: auto (on a terminal), always or never
 # Without a mod, the version class is set here (with a mod, in the mod's file):
 # version = "1.2.3"
@@ -1939,6 +1948,7 @@ Flags take precedence over the file:
 - `--extend-select` and `--ignore` add to them.
 - `--strict` overrides `strict`.
 - `--compiler` overrides `build.compiler`.
+- `--target` overrides `build.target`.
 
 An unknown key, an invalid glob or an unknown lint selector is an error
 (exit code 2), reported with the file and the key.
@@ -1976,7 +1986,7 @@ mod = "MyMod"
 ```
 
 `include`, `exclude`, `strict`, `jobs`, `lint.select`, the `format` settings, `build.wine`,
-`build.compiler` and `build.progress` in the mod's file replace the game directory's; `lint.extend-select`, `lint.ignore`,
+`build.compiler`, `build.target` and `build.progress` in the mod's file replace the game directory's; `lint.extend-select`, `lint.ignore`,
 `lint.per-path`, `build.locked` and `build.fonts` are added to them. Globs in both files are
 relative to the game directory. When building a mod, `version` and
 `version-class` can only be set in its file, and `mod`, `root` and `ini` only

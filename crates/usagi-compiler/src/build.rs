@@ -374,6 +374,8 @@ pub struct Builder<'a> {
     /// stderr), not an error: for sources that aren't what the packages
     /// were compiled from.
     lenient: bool,
+    /// The build of UCC whose code is written.
+    target: crate::Target,
     /// Classes (`package.class`, lower case) in the order UCC's global object
     /// array holds them, which orders a class's subclasses; what it doesn't
     /// name keeps the packages' order. See `with_global_order`.
@@ -485,6 +487,7 @@ impl<'a> Builder<'a> {
             queries: None,
             epoch: Arc::default(),
             lenient: false,
+            target: crate::Target::default(),
             global_order: HashMap::new(),
             global_names: HashMap::new(),
             defaults_order: HashMap::new(),
@@ -617,6 +620,12 @@ impl<'a> Builder<'a> {
 
     pub fn lenient(mut self) -> Self {
         self.lenient = true;
+        self
+    }
+
+    /// Writes the code `target` writes (default: 3369's).
+    pub fn with_target(mut self, target: crate::Target) -> Self {
+        self.target = target;
         self
     }
 
@@ -1100,6 +1109,7 @@ impl<'a> Builder<'a> {
         Env::with_visible(Arc::clone(&self.packages), self.visible.clone())
             .with_cache(Arc::clone(&self.env_cache))
             .with_recency(Arc::clone(&self.global_objects))
+            .with_target(self.target)
     }
 
     /// The package as it is, if `fresh`; else as it was last written.
@@ -1546,7 +1556,8 @@ impl<'a> Builder<'a> {
         Ok(
             Env::with_visible(Arc::clone(&self.packages), self.visible.clone())
                 .with_cache(Arc::clone(&self.env_cache))
-                .with_recency(Arc::clone(&self.global_objects)),
+                .with_recency(Arc::clone(&self.global_objects))
+                .with_target(self.target),
         )
     }
 

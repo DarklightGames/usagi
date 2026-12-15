@@ -32,6 +32,8 @@ pub struct Make<'a> {
     /// build to another: an object reference that several objects match
     /// (S025). Otherwise it's a warning.
     pub strict: bool,
+    /// The build of UCC whose code is written.
+    pub target: crate::Target,
     /// Dumps of UCC's global tables (see `Builder::with_global_tables`).
     pub global_order: Vec<String>,
     pub global_names: Vec<String>,
@@ -120,6 +122,7 @@ impl<'a> Make<'a> {
             user_ini,
             lenient: false,
             strict: false,
+            target: crate::Target::default(),
             global_order: Vec::new(),
             global_names: Vec::new(),
             global_objects: Vec::new(),
@@ -380,6 +383,7 @@ impl<'a> Make<'a> {
         if self.lenient {
             builder = builder.lenient();
         }
+        builder = builder.with_target(self.target);
         // The system's fonts are read only for a package that draws one.
         if !true_type_fonts(&sources, name).is_empty() {
             builder = builder.with_fonts(self.font_library());
@@ -555,6 +559,7 @@ impl<'a> Make<'a> {
             }
         }
         hasher.str(if self.lenient { "lenient" } else { "strict" });
+        hasher.str(&format!("{:?}", self.target));
         hasher.bytes(&self.system_ini.to_bytes());
         match self.user_ini {
             Some(ini) => hasher.bytes(&ini.to_bytes()),
