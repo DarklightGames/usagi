@@ -304,7 +304,8 @@ A build does the following:
    before usagi kept them is taken to be UCC's, for 3369.
 5. Finds the out-of-date packages, in `EditPackages` order. A package is out
    of date when its sources changed since it was last built (a `.uc` file was
-   added, removed, renamed or edited), or it hasn't been built by usagi yet.
+   added, removed, renamed or edited), it hasn't been built by usagi yet, or
+   its compiled package is missing.
    Every package after an out-of-date package is rebuilt too, since it may
    depend on it, unless `--ignore-dependencies` is given. A package without
    sources is never rebuilt; if it isn't compiled either, that's an error.
