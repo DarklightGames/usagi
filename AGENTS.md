@@ -114,8 +114,8 @@ local install, under these rules:
 Releases are built by `.github/workflows/release.yml` when a `v*` tag is
 pushed; it publishes the crates to crates.io (`usagi-pkg`, `usagi-runtime`,
 `usagi-core`, `usagi-io`, `usagi-compiler`, `usagi-config`, `usagi-lsp`,
-then `usagi-cli`) and attaches the VS Code extension's `.vsix`. Before
-tagging, set to the tag's version:
+then `usagi-cli`), attaches the VS Code extension's `.vsix` and publishes
+it to the Visual Studio Marketplace. Before tagging, set to the tag's version:
 
 - `version` in the root `Cargo.toml` (the crates inherit it);
 - the `version` of every internal `usagi-*` dependency in the crates'
