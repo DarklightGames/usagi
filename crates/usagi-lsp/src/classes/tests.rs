@@ -193,6 +193,37 @@ fn structs_and_enums_named_with_their_class() {
     assert!(found.is_none());
 }
 
+/// A type named alone in a declaration that the file doesn't declare: an
+/// inherited struct or enum, or else a class.
+#[test]
+fn inherited_types_named_in_declarations() {
+    let project = project();
+    let root = project.path();
+    let mut classes = Classes::default();
+    let as_type = |name: &str| {
+        Target::Use(UnresolvedUse {
+            name: usagi_core::ast::Identifier::new(name),
+            span: usagi_core::ast::AstSpan {
+                start: 0,
+                end: 0,
+                line: None,
+            },
+            scope: usagi_core::symbols::ScopeId::CLASS,
+            namespaces: vec![Namespace::Type],
+            kind: ReferenceKind::Name,
+            instance: false,
+        })
+    };
+    let (markdown, file, text) = resolve(&mut classes, root, as_type("EMood")).unwrap();
+    assert_eq!((file.as_str(), text.as_str()), ("Pawn.uc", "EMood"));
+    assert!(markdown.contains("*enum in Pawn*"), "{markdown}");
+    let (_, file, text) = resolve(&mut classes, root, as_type("Wound")).unwrap();
+    assert_eq!((file.as_str(), text.as_str()), ("Pawn.uc", "Wound"));
+    let (markdown, file, _) = resolve(&mut classes, root, as_type("Gun")).unwrap();
+    assert_eq!(file, "Gun.uc");
+    assert!(markdown.contains("*class*"), "{markdown}");
+}
+
 /// `Thing` declares an enum and a function that takes a `Mod.Gun` whose
 /// class `Gun` declares nothing it uses: values of another class's enum are
 /// found through the classes the document declares things with.

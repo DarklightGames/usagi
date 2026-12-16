@@ -13,7 +13,10 @@ use std::sync::Arc;
 use usagi_core::ProgramResult;
 use usagi_core::ast::AstSpan;
 use usagi_core::lexer::{Token, TokenKind, lex};
-use usagi_core::symbols::{Namespace, SymbolId, SymbolKind};
+use usagi_core::symbols::{
+    NameRole, Namespace, ReferenceKind, ScopeId, SymbolId, SymbolKind, SymbolTable, UnresolvedUse,
+    WrittenName,
+};
 
 use crate::classes::Target;
 use crate::edits::Edits;
@@ -42,8 +45,12 @@ impl Tree {
             if let Some(reference) = symbols.reference_at(offset) {
                 return Some((reference.symbol, span(&reference.span)));
             }
-            let id = symbols.symbol_at(offset)?;
-            Some((id, span(&symbols.symbol(id).span)))
+            if let Some(id) = symbols.symbol_at(offset) {
+                return Some((id, span(&symbols.symbol(id).span)));
+            }
+            let written = written_type_at(symbols, offset)?;
+            let id = symbols.lookup(ScopeId::CLASS, Namespace::Type, &written.name)?;
+            Some((id, span(&written.span)))
         };
         let (id, name) = at(offset).or_else(|| at(offset.checked_sub(1)?))?;
         // A name edited since isn't the one in the tree.
@@ -67,8 +74,21 @@ impl Tree {
         };
         let symbols = &self.result.symbols;
         let declared = declaration.then(|| span(&symbols.symbol(id).span));
+        // A struct or enum is also named as a type in declarations.
+        let written = (symbols.symbol(id).kind.namespace() == Namespace::Type)
+            .then(|| {
+                (symbols.written_names().iter())
+                    .filter(|w| is_type_name(w))
+                    .filter(|w| {
+                        symbols.lookup(ScopeId::CLASS, Namespace::Type, &w.name) == Some(id)
+                    })
+                    .map(|w| span(&w.span))
+            })
+            .into_iter()
+            .flatten();
         (declared.into_iter())
             .chain(symbols.references_to(id).map(|r| span(&r.span)))
+            .chain(written)
             .filter_map(|name| self.edits.forward_span(name))
             .collect()
     }
@@ -211,12 +231,39 @@ impl Tree {
             {
                 return Some((Target::Default(member.clone()), span(&member.span)));
             }
-            let member = (symbols.member_uses().iter()).find(|m| contains(&m.span, offset))?;
-            Some((Target::Member(member.clone()), span(&member.span)))
+            if let Some(member) = (symbols.member_uses().iter()).find(|m| contains(&m.span, offset))
+            {
+                return Some((Target::Member(member.clone()), span(&member.span)));
+            }
+            // A type the file doesn't declare: an inherited struct or enum,
+            // or else a class.
+            let written = written_type_at(symbols, offset)?;
+            let used = UnresolvedUse {
+                name: written.name.clone(),
+                span: written.span,
+                scope: ScopeId::CLASS,
+                namespaces: vec![Namespace::Type],
+                kind: ReferenceKind::Name,
+                instance: false,
+            };
+            Some((Target::Use(used), span(&written.span)))
         };
         let (target, name) = at(offset).or_else(|| at(offset.checked_sub(1)?))?;
         Some((target, self.edits.forward_span(name)?))
     }
+}
+
+/// Whether a name written in a declaration is a struct or enum named
+/// alone (not `Class.Name`), as a type or a struct's parent.
+fn is_type_name(written: &WrittenName) -> bool {
+    matches!(written.role, NameRole::Type | NameRole::StructParent)
+        && !written.name.as_str().contains('.')
+}
+
+/// The type named alone in a declaration at `offset`.
+fn written_type_at(symbols: &SymbolTable, offset: usize) -> Option<&WrittenName> {
+    (symbols.written_names().iter())
+        .find(|w| is_type_name(w) && w.span.start <= offset && offset < w.span.end)
 }
 
 /// Whether `name` can be a name to rename to: a word that isn't one the
@@ -256,7 +303,6 @@ pub fn check_name(name: &str) -> Result<(), String> {
 pub fn default_uses(
     symbols: &usagi_core::symbols::SymbolTable,
 ) -> Vec<usagi_core::symbols::UnresolvedUse> {
-    use usagi_core::symbols::{Namespace, ReferenceKind, ScopeId, UnresolvedUse};
     (symbols.unresolved_default_properties().iter())
         .map(|property| UnresolvedUse {
             name: property.name.clone(),
@@ -686,6 +732,56 @@ function Hurt(int Amount)
         // Nothing named there.
         assert_eq!(tree.definition(at("= Left", 0, 0)), None);
         assert!(tree.references(0, true).is_empty());
+    }
+
+    #[test]
+    fn structs_and_enums_named_as_types() {
+        let text = "class Foo extends Actor;
+struct S { var int X; };
+struct T extends S { var E Y; };
+enum E { A, B };
+var S MyS;
+var array<E> Es;
+var EPhysics P;
+var Actor.EDrawType D;
+function S F(S a) { local E e; }
+";
+        let tree = Tree {
+            result: Arc::new(usagi_core::parse_program(text).unwrap()),
+            text: text.into(),
+            problems: Vec::new(),
+            edits: Edits::default(),
+        };
+        let at = |needle: &str, plus: usize| text.find(needle).unwrap() + plus;
+        let s = at("S {", 0);
+        let e = at("E {", 0);
+        for offset in [
+            at("var S", 4),
+            at("extends S", 8),
+            at("function S", 9),
+            at("(S a", 1),
+        ] {
+            assert_eq!(tree.definition(offset), Some(s..s + 1), "{offset}");
+        }
+        for offset in [at("var E", 4), at("<E>", 1), at("local E", 6)] {
+            assert_eq!(tree.definition(offset), Some(e..e + 1), "{offset}");
+        }
+        // Its declaration, then where declarations name it.
+        let all = tree.references(at("var S", 4), true);
+        assert_eq!(all[0], s..s + 1);
+        assert_eq!(texts(&all, text), vec!["S"; 5]);
+        assert!(tree.hover(at("local E", 6)).is_some());
+        // An inherited one is left to the project's source, as a type.
+        let p = at("EPhysics", 0);
+        assert_eq!(tree.definition(p), None);
+        let Some((Target::Use(used), name)) = tree.target_at(p) else {
+            panic!("no target");
+        };
+        assert_eq!(used.namespaces, vec![Namespace::Type]);
+        assert_eq!(name, p..p + "EPhysics".len());
+        // A qualified one is left to the words around it.
+        assert!(tree.target_at(at("EDrawType", 0)).is_none());
+        assert!(tree.definition(at("EDrawType", 0)).is_none());
     }
 
     #[test]
