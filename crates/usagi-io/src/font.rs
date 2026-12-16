@@ -798,7 +798,13 @@ impl<'a> Drawer<'a> {
     /// fills the cell (the character's advance by the font's height) with
     /// the black background, wiping out what earlier characters drew over
     /// it: one taller than the font (`〲`) reaches into the row below.
-    fn draw(&self, canvas: &mut Canvas, c: u16, x: i32, y: i32) {
+    ///
+    /// Unlike GDI, nothing is drawn above `top`, the top of the
+    /// character's box: ink there (an accent past the font's ascent, as
+    /// `Ǻ`'s, or a glyph rounded a pixel above it) can't be seen in the
+    /// character's box, and would be in the bottom of the boxes above it,
+    /// or next to them, where filtering reads it.
+    fn draw(&self, canvas: &mut Canvas, c: u16, x: i32, y: i32, top: i32) {
         let (commands, advance) = self.outline(c, x as f32, y as f32);
         let columns =
             x.clamp(0, canvas.width as i32)..(x + advance.max(0)).clamp(0, canvas.width as i32);
@@ -815,7 +821,11 @@ impl<'a> Drawer<'a> {
         for row in 0..place.height as i64 {
             for column in 0..place.width as i64 {
                 let (px, py) = (i64::from(place.left) + column, i64::from(place.top) + row);
-                if px < 0 || py < 0 || px >= canvas.width as i64 || py >= canvas.height as i64 {
+                if px < 0
+                    || py < i64::from(top)
+                    || px >= canvas.width as i64
+                    || py >= canvas.height as i64
+                {
                     continue;
                 }
                 let coverage = mask[(row * i64::from(place.width) + column) as usize];
@@ -1012,7 +1022,7 @@ pub fn true_type_font(
         character.v_size = (cy + options.extend_box_top + options.extend_box_bottom)
             .clamp(0, v_size - character.start_v);
         character.texture_index = current as u8;
-        drawer.draw(&mut canvas, c, x, y);
+        drawer.draw(&mut canvas, c, x, y, character.start_v);
         x += cx + options.x_pad;
     }
     pages.push((canvas, y + row_height));
