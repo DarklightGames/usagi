@@ -13,7 +13,7 @@ repository.workspace = true
 name = "usagi_runtime"
 
 [dependencies]
-usagi-pkg = { path = "../usagi-pkg", version = "0.8.1" }
+usagi-pkg = { path = "../usagi-pkg", version = "0.8.2" }
 
 [dev-dependencies]
 flate2 = "1"

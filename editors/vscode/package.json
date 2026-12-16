@@ -2,7 +2,7 @@
   "name": "usagi",
   "displayName": "usagi (UnrealScript)",
   "description": "UnrealScript (Unreal Engine 2) diagnostics, fixes and formatting from usagi's language server",
-  "version": "0.8.1",
+  "version": "0.8.2",
   "publisher": "darklightgames",
   "preview": true,
   "icon": "icon.png",

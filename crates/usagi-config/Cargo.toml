@@ -17,9 +17,9 @@ name = "usagi_config"
 clap = ["dep:clap"]
 
 [dependencies]
-usagi-core = { path = "../usagi-core", version = "0.8.1" }
-usagi-pkg = { path = "../usagi-pkg", version = "0.8.1" }
-usagi-runtime = { path = "../usagi-runtime", version = "0.8.1" }
+usagi-core = { path = "../usagi-core", version = "0.8.2" }
+usagi-pkg = { path = "../usagi-pkg", version = "0.8.2" }
+usagi-runtime = { path = "../usagi-runtime", version = "0.8.2" }
 clap = { version = "4", features = ["derive"], optional = true }
 globset = "0.4"
 serde = { version = "1", features = ["derive"] }

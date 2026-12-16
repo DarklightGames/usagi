@@ -14,14 +14,14 @@ name = "usagi"
 path = "src/main.rs"
 
 [dependencies]
-usagi-core = { path = "../usagi-core", version = "0.8.1" }
-usagi-config = { path = "../usagi-config", version = "0.8.1", features = ["clap"] }
-usagi-lsp = { path = "../usagi-lsp", version = "0.8.1" }
-usagi-pkg = { path = "../usagi-pkg", version = "0.8.1", features = ["serde"] }
-usagi-io = { path = "../usagi-io", version = "0.8.1" }
-usagi-runtime = { path = "../usagi-runtime", version = "0.8.1" }
+usagi-core = { path = "../usagi-core", version = "0.8.2" }
+usagi-config = { path = "../usagi-config", version = "0.8.2", features = ["clap"] }
+usagi-lsp = { path = "../usagi-lsp", version = "0.8.2" }
+usagi-pkg = { path = "../usagi-pkg", version = "0.8.2", features = ["serde"] }
+usagi-io = { path = "../usagi-io", version = "0.8.2" }
+usagi-runtime = { path = "../usagi-runtime", version = "0.8.2" }
 # Not published yet: a release needs it published first (see docs/COMPILER.md).
-usagi-compiler = { path = "../usagi-compiler", version = "0.8.1" }
+usagi-compiler = { path = "../usagi-compiler", version = "0.8.2" }
 annotate-snippets = "0.11"
 clap = { version = "4", features = ["derive"] }
 globset = "0.4"

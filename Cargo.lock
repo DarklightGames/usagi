@@ -2202,7 +2202,7 @@ checksum = "81e544489bf3d8ef66c953931f56617f423cd4b5494be343d9b9d3dda037b9a3"
 
 [[package]]
 name = "usagi-cli"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "annotate-snippets",
  "assert_cmd",
@@ -2234,7 +2234,7 @@ dependencies = [
 
 [[package]]
 name = "usagi-compiler"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "flate2",
  "kurbo",
@@ -2250,7 +2250,7 @@ dependencies = [
 
 [[package]]
 name = "usagi-config"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "clap",
  "globset",
@@ -2263,7 +2263,7 @@ dependencies = [
 
 [[package]]
 name = "usagi-core"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "convert_case 0.12.0",
  "pest",
@@ -2279,7 +2279,7 @@ dependencies = [
 
 [[package]]
 name = "usagi-io"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "flate2",
  "kurbo",
@@ -2295,7 +2295,7 @@ dependencies = [
 
 [[package]]
 name = "usagi-lsp"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "crossbeam-channel",
  "flate2",
@@ -2314,7 +2314,7 @@ dependencies = [
 
 [[package]]
 name = "usagi-pkg"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "flate2",
  "memmap2",
@@ -2325,7 +2325,7 @@ dependencies = [
 
 [[package]]
 name = "usagi-runtime"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "flate2",
  "tempfile",
@@ -2334,7 +2334,7 @@ dependencies = [
 
 [[package]]
 name = "usagi-tui"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "clap",
  "crossterm",

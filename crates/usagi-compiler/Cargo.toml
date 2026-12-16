@@ -10,10 +10,10 @@ repository.workspace = true
 name = "usagi_compiler"
 
 [dependencies]
-usagi-core = { path = "../usagi-core", version = "0.8.1" }
-usagi-pkg = { path = "../usagi-pkg", version = "0.8.1" }
-usagi-io = { path = "../usagi-io", version = "0.8.1" }
-usagi-runtime = { path = "../usagi-runtime", version = "0.8.1" }
+usagi-core = { path = "../usagi-core", version = "0.8.2" }
+usagi-pkg = { path = "../usagi-pkg", version = "0.8.2" }
+usagi-io = { path = "../usagi-io", version = "0.8.2" }
+usagi-runtime = { path = "../usagi-runtime", version = "0.8.2" }
 pest = "2.9"
 rayon = "1"
 
