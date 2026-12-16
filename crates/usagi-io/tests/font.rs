@@ -547,9 +547,42 @@ fn all_256_are_drawn_without_chars() {
         ..Default::default()
     };
     let made = true_type_font("F", &found, &options).unwrap();
-    // Character 0 is drawn too, as `.notdef`; `B` has no outline.
+    // Character 0 has a cell too, `.notdef`'s; `B` has no outline.
     assert!(made.characters[0].u_size > 0);
     assert!(made.characters[usize::from(b'B')].u_size > 0);
+}
+
+#[test]
+fn control_characters_are_blank_cells() {
+    let (_dir, library) = library();
+    let found = library.find("Test", 400, false).unwrap();
+    // `C` isn't in the font: it's drawn as `.notdef`, a box. The control
+    // characters aren't in it either, but are drawn as nothing, in a cell
+    // as wide as `.notdef`'s.
+    for c in ['\u{1}', '\u{4}', '\u{1f}', '\u{7f}', '\u{80}', '\u{9f}'] {
+        let options = TrueTypeOptions {
+            chars: format!("C{c}"),
+            height: 12.0,
+            u_size: 32,
+            v_size: 32,
+            ..Default::default()
+        };
+        let made = true_type_font("F", &found, &options).unwrap();
+        let (notdef, control) = (
+            made.characters[usize::from(b'C')],
+            made.characters[c as usize],
+        );
+        assert_eq!(control.u_size, notdef.u_size, "{c:?}");
+        assert_eq!(control.v_size, notdef.v_size, "{c:?}");
+        let level = &made.pages[0].image.levels[0];
+        let alpha = |x: i32, y: i32| level.data[((y * level.width as i32 + x) * 4 + 3) as usize];
+        let ink = |b: &FontCharacter| {
+            (b.start_v..(b.start_v + b.v_size).min(level.height as i32))
+                .any(|y| (b.start_u..b.start_u + b.u_size).any(|x| alpha(x, y) != 0))
+        };
+        assert!(ink(&notdef), "{c:?}");
+        assert!(!ink(&control), "{c:?}");
+    }
 }
 
 #[test]

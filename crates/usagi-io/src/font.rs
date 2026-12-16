@@ -762,7 +762,9 @@ impl<'a> Drawer<'a> {
     }
 
     /// The glyph's outline at `(x, y)` (the top of its cell), and its
-    /// advance in whole pixels.
+    /// advance in whole pixels. A control character (C0, `DEL` or C1) has
+    /// its glyph's advance but no outline: GDI draws nothing for one, where
+    /// a font's `.notdef` would be a box.
     fn outline(&self, c: u16, x: f32, y: f32) -> (Vec<zeno::Command>, i32) {
         let glyph = self.glyph(c);
         let mut pen = Path2 {
@@ -784,6 +786,9 @@ impl<'a> Drawer<'a> {
                 let metrics = self.font.glyph_metrics(self.hinting.size(), &self.location);
                 metrics.advance_width(glyph).unwrap_or(0.0)
             });
+        if is_control(c) {
+            pen.commands.clear();
+        }
         (pen.commands, advance.round() as i32)
     }
 
@@ -829,6 +834,12 @@ impl<'a> Drawer<'a> {
             }
         }
     }
+}
+
+/// A control character: C0 (below space), `DEL`, or C1 (`0x80` to
+/// `0x9F`).
+fn is_control(c: u16) -> bool {
+    c < 0x20 || (0x7F..=0x9F).contains(&c)
 }
 
 /// `appCeilLogTwo`.
