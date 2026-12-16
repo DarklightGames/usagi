@@ -57,8 +57,9 @@ impl Default for Spec<'_> {
 
 /// A font of 1,000 units to the em, ascent 800 and descent 200, with
 /// glyphs: `.notdef` (a box, 500 wide), `A` (a square of 600, 700 wide),
-/// `a` (a narrow bar, 300 wide), space (nothing, 250 wide), and `B` (no
-/// outline, 400 wide).
+/// `a` (a narrow bar, 300 wide), space (nothing, 250 wide), `B` (no
+/// outline, 400 wide), and `T` (a bar up to 1,000, past the ascent, 300
+/// wide).
 pub fn font(spec: &Spec) -> Vec<u8> {
     let square = |r: Rect| -> SimpleGlyph {
         let mut path = BezPath::new();
@@ -78,8 +79,10 @@ pub fn font(spec: &Spec) -> Vec<u8> {
         .unwrap();
     glyf.add_glyph(&write_fonts::tables::glyf::Glyph::Empty)
         .unwrap();
+    glyf.add_glyph(&square(Rect::new(100.0, 0.0, 200.0, 1000.0)))
+        .unwrap();
     let (glyf, loca, format) = glyf.build();
-    let advances = [500u16, 700, 300, 250, 400];
+    let advances = [500u16, 700, 300, 250, 400, 300];
     let hmtx = Hmtx::new(
         advances
             .iter()
@@ -95,6 +98,7 @@ pub fn font(spec: &Spec) -> Vec<u8> {
         ('a', GlyphId::new(2)),
         (' ', GlyphId::new(3)),
         ('B', GlyphId::new(4)),
+        ('T', GlyphId::new(5)),
         ('\u{0410}', GlyphId::new(1)),
         // A glyph the font doesn't have.
         ('Z', GlyphId::new(9)),
@@ -108,7 +112,7 @@ pub fn font(spec: &Spec) -> Vec<u8> {
     let hhea = Hhea {
         ascender: 800.into(),
         descender: (-200).into(),
-        number_of_h_metrics: 5,
+        number_of_h_metrics: 6,
         ..Default::default()
     };
     let mut names = vec![
@@ -173,7 +177,7 @@ pub fn font(spec: &Spec) -> Vec<u8> {
         .unwrap()
         .add_table(&hhea)
         .unwrap()
-        .add_table(&Maxp::new(5))
+        .add_table(&Maxp::new(6))
         .unwrap()
         .add_table(&hmtx)
         .unwrap()

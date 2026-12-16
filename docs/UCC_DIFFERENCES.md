@@ -34,6 +34,13 @@ or isn't needed.
   every system, but its glyphs' pixels aren't bit for bit GDI's. The layout,
   boxes and the factory's quirks are UCC's (see
   [COMPILER.md](COMPILER.md#7-exec-commands)).
+- **Fonts' glyphs are clipped to the top of their boxes.** GDI draws a
+  glyph whole, so ink above its cell (an accent past the font's ascent, as
+  `Ǻ`'s, or a glyph rounded a pixel above it) lands in the bottom of the
+  boxes of the row above, or in the row just below them, which filtering
+  reads: faint marks under other characters. A box starts a row below its
+  cell (`StartV = Y+1`), so that ink is never seen in its own character,
+  and usagi doesn't draw above the top of a character's box.
 - **Name and object tables' order** without dumps of UCC's tables
   (`--global-order`, `--global-names`, `--global-objects`): the exports'
   content is the same (see

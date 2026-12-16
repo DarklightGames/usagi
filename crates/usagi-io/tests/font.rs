@@ -821,6 +821,38 @@ fn system_folders_come_from_the_environment() {
 }
 
 #[test]
+fn nothing_is_drawn_above_a_characters_box() {
+    let (_dir, library) = library();
+    let found = library.find("Test", 400, false).unwrap();
+    // A cell is 16 tall, its baseline 13 down. `A` (11 wide) fills the
+    // first row; `T` (5 wide) starts the next, its cell at 17 and its box
+    // at 18. `T` reaches 16 above its baseline, 3 above its cell, where
+    // GDI would draw it into the bottom of `A`'s box (1 to 16).
+    let options = TrueTypeOptions {
+        chars: "AT".into(),
+        height: 12.0,
+        u_size: 16,
+        v_size: 64,
+        anti_alias: true,
+        ..Default::default()
+    };
+    let made = true_type_font("F", &found, &options).unwrap();
+    let (a, t) = (
+        made.characters[usize::from(b'A')],
+        made.characters[usize::from(b'T')],
+    );
+    assert_eq!((a.start_v, a.v_size, t.start_v), (1, 16, 18));
+    let level = &made.pages[0].image.levels[0];
+    let alpha = |x: usize, y: usize| level.data[(y * 16 + x) * 4 + 3];
+    // Below `A` (which ends at its baseline) and above `T`'s box: nothing.
+    for y in 14..18 {
+        assert!((0..16).all(|x| alpha(x, y) == 0), "row {y}");
+    }
+    // `T` is drawn from the top of its box.
+    assert!((0..16).any(|x| alpha(x, 18) == 255));
+}
+
+#[test]
 fn below_the_bitmap_a_page_is_what_getpixel_gives_there() {
     let (_dir, library) = library();
     let found = library.find("Test", 400, false).unwrap();
