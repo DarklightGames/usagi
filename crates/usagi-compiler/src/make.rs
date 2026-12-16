@@ -356,7 +356,7 @@ impl<'a> Make<'a> {
             if std::env::var("USAGI_BUILD_TRACE").is_ok_and(|v| v == "cache") {
                 eprintln!("cache: {name}: reused");
             }
-            std::fs::write(&file, &bytes).map_err(|e| format!("{}: {e}", file.display()))?;
+            std::fs::write(&file, &bytes).map_err(|e| format!("{}: error: {e}", file.display()))?;
             let written = self.written(name, &bytes)?;
             self.remember(name, out, &file, written.clone(), Some(entry.interface));
             packages.add(written);
@@ -367,7 +367,7 @@ impl<'a> Make<'a> {
             packages.record_requests();
         }
         let mut builder = Builder::new(Arc::clone(&packages), name, visible)
-            .map_err(|e| format!("{name}: {e}"))?
+            .map_err(|e| error_line(classes, e))?
             .with_global_order(self.global_order.clone())
             .with_global_tables(self.global_names.clone(), self.global_objects.clone())
             .with_obj_loaded(obj_loaded)
@@ -391,11 +391,11 @@ impl<'a> Make<'a> {
         let built = builder.build(&sources);
         let requests = packages.requests();
         packages.stop_recording();
-        let editor = built.map_err(|e| format!("{name}: {e}"))?;
+        let editor = built.map_err(|e| error_line(classes, e))?;
         let bytes = editor
             .to_bytes(&packages)
-            .map_err(|e| format!("{name}: {e}"))?;
-        std::fs::write(&file, &bytes).map_err(|e| format!("{}: {e}", file.display()))?;
+            .map_err(|e| format!("{}: error: {e}", file.display()))?;
+        std::fs::write(&file, &bytes).map_err(|e| format!("{}: error: {e}", file.display()))?;
         // The later packages see it as it was written, as they would read
         // it from the file.
         let written = self.written(name, &bytes)?;
@@ -445,7 +445,7 @@ impl<'a> Make<'a> {
     /// The package in `bytes`, named `name`.
     fn written(&self, name: &str, bytes: &[u8]) -> Result<usagi_pkg::Package, String> {
         let mut written =
-            usagi_pkg::Package::from_bytes(bytes).map_err(|e| format!("{name}: {e}"))?;
+            usagi_pkg::Package::from_bytes(bytes).map_err(|e| format!("{name}: error: {e}"))?;
         written.name = name.to_string();
         Ok(written)
     }
@@ -682,6 +682,38 @@ fn check_references(
     Ok(())
 }
 
+/// `e` as a line of the build's output: `path:line: error: message`, or
+/// `path: error: message` without a line. An error in no file is in the
+/// package's `classes` folder.
+fn error_line(classes: &Path, e: crate::CompileError) -> String {
+    let file = e.file.as_deref().unwrap_or(classes);
+    match e.line {
+        Some(line) => format!("{}:{line}: error: {}", file.display(), e.message),
+        None => format!("{}: error: {}", file.display(), e.message),
+    }
+}
+
+/// Why `file`, whose text is `text`, couldn't be parsed, as a line of the
+/// build's output.
+fn parse_error(file: &Path, text: &str, e: usagi_core::ParsingError) -> String {
+    let (offset, message) = match e {
+        usagi_core::ParsingError::PestError(e) => {
+            let offset = match e.location {
+                pest::error::InputLocation::Pos(p) => p,
+                pest::error::InputLocation::Span((start, _)) => start,
+            };
+            (Some(offset), e.variant.message().to_string())
+        }
+        other => (None, format!("{other:?}")),
+    };
+    let e = crate::CompileError {
+        message,
+        file: Some(file.to_path_buf()),
+        line: offset.map(|offset| usagi_core::LineIndex::new(text).line(offset)),
+    };
+    error_line(file, e)
+}
+
 /// Reads and parses each source file in `classes`, all at once, in the
 /// order UCC imports them.
 fn parse_folder(classes: &Path) -> Parsed {
@@ -703,7 +735,8 @@ fn parse_folder(classes: &Path) -> Parsed {
             let mut references = Vec::new();
             let mut misread = Vec::new();
             let source = (|| {
-                let bytes = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
+                let bytes =
+                    std::fs::read(file).map_err(|e| format!("{}: error: {e}", file.display()))?;
                 let text = decode(&bytes);
                 check_execs(file, &text, &package, &mut |w| warnings.push(w), &mut |p| {
                     loads.push(p)
@@ -713,7 +746,7 @@ fn parse_folder(classes: &Path) -> Parsed {
                     &Default::default(),
                     &precedences,
                 )
-                .map_err(|e| format!("{}: {e:?}", file.display()))?;
+                .map_err(|e| parse_error(file, &text, e))?;
                 let lines = usagi_core::LineIndex::new(&text);
                 let at = |start| format!("{}:{}", file.display(), lines.line(start));
                 for error in &parsed.errors {
@@ -732,6 +765,7 @@ fn parse_folder(classes: &Path) -> Parsed {
                     });
                 }
                 Ok(Source {
+                    path: file.clone(),
                     text,
                     program: parsed.program,
                 })
@@ -1071,6 +1105,7 @@ mod tests {
         // Only the `OBJ LOAD` is ignored.
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         let source = Source {
+            path: PathBuf::new(),
             text: text.to_string(),
             program: usagi_core::parse_program(text).unwrap().program,
         };
@@ -1112,6 +1147,7 @@ mod tests {
         )
         .unwrap();
         let source = Source {
+            path: PathBuf::new(),
             text: text.to_string(),
             program: usagi_core::parse_program(text).unwrap().program,
         };
@@ -1147,6 +1183,7 @@ mod tests {
         assert_eq!(loads, ["Other"]);
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         let source = Source {
+            path: PathBuf::new(),
             text: text.to_string(),
             program: usagi_core::parse_program(text).unwrap().program,
         };

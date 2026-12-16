@@ -539,6 +539,13 @@ MyMod/Classes/Foo.uc:87: error: defaultproperties: Unknown property in defaults:
   classes. It stays in `UCC.log`, and `usagi lint` reports it as N007
   (`class-name-ends-in-digit`).
 
+With `--compiler=usagi`, usagi's compiler gives its errors and warnings in
+the same form, with the path relative to the current directory if it's under
+it: an error in a function's code is at the statement that failed, and one in
+a declaration at its line. One that isn't about a line of a file (a package
+that can't be written, say) is `path: error: message`, at the package's
+`Classes` folder.
+
 `System/UCC.log` keeps UCC's own output.
 
 On a terminal, or with `--progress always`, it shows live progress instead:

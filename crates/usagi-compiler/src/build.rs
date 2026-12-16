@@ -59,8 +59,41 @@ const CPF_NEED_CTOR_LINK: u32 = 0x0040_0000;
 
 /// A class's source, parsed.
 pub struct Source {
+    /// The file it was read from, for messages.
+    pub path: std::path::PathBuf,
     pub text: String,
     pub program: Program,
+}
+
+impl Source {
+    /// The line of byte `offset` in the text, from 1.
+    fn line(&self, offset: usize) -> usize {
+        let before = &self.text.as_bytes()[..offset.min(self.text.len())];
+        before.iter().filter(|&&b| b == b'\n').count() + 1
+    }
+
+    /// The line of the first statement that `is` picks, or of the class's
+    /// declaration (line 1 if it has none).
+    fn line_of(&self, is: impl Fn(&ProgramStatement) -> bool) -> usize {
+        let class = |s: &ProgramStatement| matches!(s, ProgramStatement::ClassDeclaration(_));
+        let statements = &self.program.statements;
+        statements
+            .iter()
+            .find(|s| is(&s.data))
+            .or_else(|| statements.iter().find(|s| class(&s.data)))
+            .map_or(1, |s| self.line(s.span.start))
+    }
+
+    /// The error in this file, at `line` if it has no line yet.
+    fn locate(&self, line: usize) -> impl Fn(crate::CompileError) -> crate::CompileError + '_ {
+        move |e| e.at(&self.path, line)
+    }
+
+    /// The error in this file, at the class's declaration if it has no line
+    /// yet.
+    fn locate_in_class(&self) -> impl Fn(crate::CompileError) -> crate::CompileError + '_ {
+        self.locate(self.line_of(|_| false))
+    }
 }
 
 /// A record that's written when the package is, and can be changed until
@@ -459,7 +492,7 @@ impl<'a> Builder<'a> {
             summary.version(),
             summary.licensee_version(),
         )
-        .map_err(|e| crate::CompileError(e.to_string()))?;
+        .map_err(|e| crate::CompileError::new(e.to_string()))?;
         let changes = editor.track_changes();
         Ok(Builder {
             packages,
@@ -740,7 +773,7 @@ impl<'a> Builder<'a> {
                 let name_of = class_name_of(source).unwrap_or_default();
                 if let Err(e) = self.declarations(source, object, &record) {
                     if !self.lenient {
-                        return Err(crate::CompileError(format!("{name_of}: {e}")));
+                        return Err(e);
                     }
                     eprintln!("left out {name_of}: {e}");
                     self.synced = false;
@@ -765,8 +798,9 @@ impl<'a> Builder<'a> {
             self.context = (2, class_name.to_lowercase());
             if let Err(e) = self.second_pass(&mut class) {
                 let path = self.editor_path(object);
+                let e = (class.source.locate_in_class())(e);
                 if !self.lenient {
-                    return Err(crate::CompileError(format!("{path}: {e}")));
+                    return Err(e);
                 }
                 eprintln!("left out the code of {path}: {e}");
                 self.synced = false;
@@ -1088,7 +1122,18 @@ impl<'a> Builder<'a> {
                     eprintln!("left out the defaults of {name}: {e}");
                     continue;
                 }
-                Err(e) => return Err(crate::CompileError(format!("{name}: {e}"))),
+                Err(e) => {
+                    // At the class's `defaultproperties`.
+                    let e = match self.sources.get(&name.to_lowercase()) {
+                        Some(source) => {
+                            let line = source
+                                .line_of(|s| matches!(s, ProgramStatement::DefaultProperties(_)));
+                            e.at(&source.path, line)
+                        }
+                        None => e.context(&name),
+                    };
+                    return Err(e);
+                }
             };
             if list.is_empty() {
                 continue;
@@ -1464,7 +1509,7 @@ impl<'a> Builder<'a> {
         self.bump_epoch();
         self.editor
             .to_bytes(&self.packages)
-            .map_err(|e| crate::CompileError(format!("can't write {}: {e}", self.name)))?;
+            .map_err(|e| crate::CompileError::new(format!("can't write {}: {e}", self.name)))?;
         // `Ar << Class` for every export, as the tagging does.
         let core_class = self.editor.imports().iter().position(|import| {
             self.editor.names()[import.object_name]
@@ -1540,7 +1585,7 @@ impl<'a> Builder<'a> {
         );
         self.editor
             .reorder(&reorder)
-            .map_err(|e| crate::CompileError(e.to_string()))?;
+            .map_err(|e| crate::CompileError::new(e.to_string()))?;
         *self.hooks.lock().expect("the hooks") = Some(Arc::new(Remap(reorder)));
         self.bump_epoch();
         self.synced = false;
@@ -1572,7 +1617,7 @@ impl<'a> Builder<'a> {
         let mut package = self
             .editor
             .snapshot(&self.packages)
-            .map_err(|e| crate::CompileError(format!("can't write {}: {e}", self.name)))?;
+            .map_err(|e| crate::CompileError::new(format!("can't write {}: {e}", self.name)))?;
         package.name = self.name.clone();
         let size = package.size;
         let t1 = std::time::Instant::now();
@@ -1773,7 +1818,7 @@ impl<'a> Builder<'a> {
         let mut outer = self
             .editor
             .import("Core", "Package", ObjectRef::Null, package)
-            .map_err(|e| crate::CompileError(e.to_string()))?;
+            .map_err(|e| crate::CompileError::new(e.to_string()))?;
         let mut so_far = package.to_string();
         for segment in segments {
             so_far = format!("{so_far}.{segment}");
@@ -1796,7 +1841,7 @@ impl<'a> Builder<'a> {
             outer = self
                 .editor
                 .import(&class_package, &class_name, outer, segment)
-                .map_err(|e| crate::CompileError(e.to_string()))?;
+                .map_err(|e| crate::CompileError::new(e.to_string()))?;
         }
         Ok(outer)
     }
@@ -2077,7 +2122,7 @@ impl<'a> Builder<'a> {
         )?;
         self.editor
             .set_super_struct(object, super_ref)
-            .map_err(|e| crate::CompileError(e.to_string()))?;
+            .map_err(|e| crate::CompileError::new(e.to_string()))?;
         self.classes.insert(class_name.to_lowercase());
         // Its text.
         let imported = self.class_text(source);
@@ -2111,7 +2156,9 @@ impl<'a> Builder<'a> {
         let class_name = class_name_of(source).unwrap_or_default();
         self.report(&format!("Parsing {class_name}"));
         let saved = std::mem::replace(&mut self.context, (1, class_name.to_lowercase()));
-        let result = self.declarations_in(source, object, record);
+        let result = self
+            .declarations_in(source, object, record)
+            .map_err(source.locate_in_class());
         self.context = saved;
         result
     }
@@ -2143,112 +2190,117 @@ impl<'a> Builder<'a> {
         // The flags and types of the class's variables, for its own flags.
         let mut held: Vec<(u32, Option<VarType>)> = Vec::new();
         for statement in &program.statements {
-            match &statement.data {
-                ProgramStatement::ConstDeclaration(c) => {
-                    self.types_dirty = true;
-                    let header = const_header(&source.text, &c.data)?;
-                    let class_ref = self.core("Const")?;
-                    let (added, _) = self.add_field(
-                        class_ref,
-                        object,
-                        &header.name,
-                        OBJECT_FLAGS & !RF_PUBLIC,
-                        Const {
-                            field: PkgField::default(),
-                            value: fstring(&header.value),
-                        },
-                    )?;
-                    fields.insert(0, added);
-                }
-                ProgramStatement::EnumDeclaration(e) => {
-                    let added = self.declare_enum(object, &e.data)?;
-                    self.types_dirty = true;
-                    fields.insert(0, added);
-                }
-                ProgramStatement::StructDeclaration(s) => {
-                    let added = self.declare_struct(program, object, &s.data)?;
-                    self.types_dirty = true;
-                    fields.insert(0, added);
-                }
-                ProgramStatement::FunctionDeclaration(f) => {
-                    let (added, delegate, slot, children, overridden) =
-                        self.declare_function(source, &class_path, object, None, &f.data)?;
-                    fields.insert(0, added.clone());
-                    items.insert(
-                        0,
-                        Item::Function(FnWork {
-                            added,
-                            slot,
-                            declaration: &f.data,
-                            children,
-                            overridden,
-                        }),
-                    );
-                    if let Some(delegate) = delegate {
-                        let at = fields.iter().rposition(|a| a.property).map_or(0, |i| i + 1);
-                        fields.insert(at, delegate);
-                    }
-                }
-                ProgramStatement::StateDeclaration(st) => {
-                    let work = self.declare_state(
-                        source,
-                        &class_path,
-                        object,
-                        st,
-                        statement.span.end,
-                        &mut fields,
-                        record,
-                    )?;
-                    items.insert(0, Item::State(work));
-                }
-                ProgramStatement::VarDeclaration(v) => {
-                    // A type a variable declares is made first, and is the
-                    // class's like any other.
-                    let mut ty = &v.data.type_;
-                    if let Type::Array(inner) = ty {
-                        ty = inner;
-                    }
-                    match ty {
-                        Type::Enum(e) => {
-                            let added = self.declare_enum(object, &e.data)?;
-                            self.types_dirty = true;
-                            fields.insert(0, added);
-                        }
-                        Type::Struct(st) => {
-                            let added = self.declare_struct(program, object, &st.data)?;
-                            self.types_dirty = true;
-                            fields.insert(0, added);
-                        }
-                        _ => {}
-                    }
-                    let env = self.env_if(self.types_dirty)?;
-                    let class = env.class(&class_path)?;
-                    let headers = variable_headers(
-                        &class_name,
-                        &v.data,
-                        |n| const_value(program, &env, &class, n),
-                        |n| array_count_value(program, &env, &class, n),
-                        // Auto-instanced classes' flags are added at the end
-                        // (`auto_instance_properties`), as saving does.
-                        |_| false,
-                    )?;
-                    let types = crate::declare::variable_types(&env, &class, &v.data);
-                    for ((h, name), t) in headers.iter().zip(&v.data.names).zip(types) {
-                        let (added, flags) = self.property(
-                            &env,
-                            &class,
+            // Each declaration's error is at its line.
+            let mut declare = || -> Result<()> {
+                match &statement.data {
+                    ProgramStatement::ConstDeclaration(c) => {
+                        self.types_dirty = true;
+                        let header = const_header(&source.text, &c.data)?;
+                        let class_ref = self.core("Const")?;
+                        let (added, _) = self.add_field(
+                            class_ref,
                             object,
-                            h,
-                            &v.data.type_,
-                            name.data.size.is_some(),
+                            &header.name,
+                            OBJECT_FLAGS & !RF_PUBLIC,
+                            Const {
+                                field: PkgField::default(),
+                                value: fstring(&header.value),
+                            },
                         )?;
-                        held.push((flags, t.ok()));
-                        let at = fields.iter().rposition(|a| a.property).map_or(0, |i| i + 1);
-                        fields.insert(at, added);
+                        fields.insert(0, added);
                     }
+                    ProgramStatement::EnumDeclaration(e) => {
+                        let added = self.declare_enum(object, &e.data)?;
+                        self.types_dirty = true;
+                        fields.insert(0, added);
+                    }
+                    ProgramStatement::StructDeclaration(s) => {
+                        let added = self.declare_struct(program, object, &s.data)?;
+                        self.types_dirty = true;
+                        fields.insert(0, added);
+                    }
+                    ProgramStatement::FunctionDeclaration(f) => {
+                        let (added, delegate, slot, children, overridden) =
+                            self.declare_function(source, &class_path, object, None, &f.data)?;
+                        fields.insert(0, added.clone());
+                        items.insert(
+                            0,
+                            Item::Function(FnWork {
+                                added,
+                                slot,
+                                declaration: &f.data,
+                                children,
+                                overridden,
+                            }),
+                        );
+                        if let Some(delegate) = delegate {
+                            let at = fields.iter().rposition(|a| a.property).map_or(0, |i| i + 1);
+                            fields.insert(at, delegate);
+                        }
+                    }
+                    ProgramStatement::StateDeclaration(st) => {
+                        let work = self.declare_state(
+                            source,
+                            &class_path,
+                            object,
+                            st,
+                            statement.span.end,
+                            &mut fields,
+                            record,
+                        )?;
+                        items.insert(0, Item::State(work));
+                    }
+                    ProgramStatement::VarDeclaration(v) => {
+                        // A type a variable declares is made first, and is the
+                        // class's like any other.
+                        let mut ty = &v.data.type_;
+                        if let Type::Array(inner) = ty {
+                            ty = inner;
+                        }
+                        match ty {
+                            Type::Enum(e) => {
+                                let added = self.declare_enum(object, &e.data)?;
+                                self.types_dirty = true;
+                                fields.insert(0, added);
+                            }
+                            Type::Struct(st) => {
+                                let added = self.declare_struct(program, object, &st.data)?;
+                                self.types_dirty = true;
+                                fields.insert(0, added);
+                            }
+                            _ => {}
+                        }
+                        let env = self.env_if(self.types_dirty)?;
+                        let class = env.class(&class_path)?;
+                        let headers = variable_headers(
+                            &class_name,
+                            &v.data,
+                            |n| const_value(program, &env, &class, n),
+                            |n| array_count_value(program, &env, &class, n),
+                            // Auto-instanced classes' flags are added at the end
+                            // (`auto_instance_properties`), as saving does.
+                            |_| false,
+                        )?;
+                        let types = crate::declare::variable_types(&env, &class, &v.data);
+                        for ((h, name), t) in headers.iter().zip(&v.data.names).zip(types) {
+                            let (added, flags) = self.property(
+                                &env,
+                                &class,
+                                object,
+                                h,
+                                &v.data.type_,
+                                name.data.size.is_some(),
+                            )?;
+                            held.push((flags, t.ok()));
+                            let at = fields.iter().rposition(|a| a.property).map_or(0, |i| i + 1);
+                            fields.insert(at, added);
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
-            }
+                Ok(())
+            };
+            declare().map_err(source.locate(source.line(statement.span.start)))?;
             relink(&fields, record);
             self.synced = false;
         }
@@ -2325,7 +2377,7 @@ impl<'a> Builder<'a> {
             let parent_ref = self.object(&env.path(parent))?;
             self.editor
                 .set_super_struct(added.object, parent_ref)
-                .map_err(|e| crate::CompileError(e.to_string()))?;
+                .map_err(|e| crate::CompileError::new(e.to_string()))?;
             slot.with(|s| s.field.super_field = parent_ref);
         }
         let mut members = Vec::new();
@@ -2451,7 +2503,7 @@ impl<'a> Builder<'a> {
         added.function = true;
         self.editor
             .set_super_struct(added.object, super_ref)
-            .map_err(|e| crate::CompileError(e.to_string()))?;
+            .map_err(|e| crate::CompileError::new(e.to_string()))?;
         // Its parameters, then its return value.
         let mut children: Vec<Added> = Vec::new();
         let env = self.env_stale();
@@ -2586,7 +2638,7 @@ impl<'a> Builder<'a> {
         )?;
         self.editor
             .set_super_struct(added.object, parent_ref)
-            .map_err(|e| crate::CompileError(e.to_string()))?;
+            .map_err(|e| crate::CompileError::new(e.to_string()))?;
         class_fields.insert(0, added.clone());
         relink(class_fields, class_record);
         self.synced = false;
@@ -2751,7 +2803,7 @@ impl<'a> Builder<'a> {
         added.function = true;
         self.editor
             .set_super_struct(added.object, super_ref)
-            .map_err(|e| crate::CompileError(e.to_string()))?;
+            .map_err(|e| crate::CompileError::new(e.to_string()))?;
         // The parameters, copied.
         let mut children: Vec<Added> = Vec::new();
         for parameter in &original.parameters {
@@ -2860,7 +2912,7 @@ impl<'a> Builder<'a> {
             let result =
                 crate::compile::compile_replication(&env, &mut linker, &class, block, &source.text);
             let (found, failure) = linker.finish();
-            let replication = result?;
+            let replication = result.map_err(source.locate(source.line(statement.span.start)))?;
             if let Some(failure) = failure {
                 return Err(failure);
             }
@@ -2943,21 +2995,25 @@ impl<'a> Builder<'a> {
         for item in &mut work.items {
             match item {
                 Item::Function(function) => {
-                    let found = self.compile_function_item(source, &class_path, None, function)?;
+                    let at = source.line(function.declaration.name.span.start);
+                    let found = self
+                        .compile_function_item(source, &class_path, None, function)
+                        .map_err(source.locate(at))?;
                     depends.extend(found);
                 }
                 Item::State(state) => {
                     let state_name = state.declaration.name.string.clone();
                     for function in &mut state.functions {
-                        let found = self.compile_function_item(
-                            source,
-                            &class_path,
-                            Some(&state_name),
-                            function,
-                        )?;
+                        let at = source.line(function.declaration.name.span.start);
+                        let found = self
+                            .compile_function_item(source, &class_path, Some(&state_name), function)
+                            .map_err(source.locate(at))?;
                         depends.extend(found);
                     }
-                    let found = self.compile_state_item(source, &class_path, state)?;
+                    let at = source.line(state.declaration.name.span.start);
+                    let found = self
+                        .compile_state_item(source, &class_path, state)
+                        .map_err(source.locate(at))?;
                     depends.extend(found);
                 }
             }
@@ -3299,8 +3355,8 @@ impl<'a> Builder<'a> {
                     ),
                 };
                 let (found, failure) = linker.finish();
-                let exprs = result
-                    .map_err(|e| crate::CompileError(format!("{}.{name}: {e}", class_path)))?;
+                // Its file and line are added by the caller.
+                let exprs = result?;
                 if let Some(failure) = failure {
                     return Err(failure);
                 }
@@ -3352,12 +3408,8 @@ impl<'a> Builder<'a> {
             &source.text,
         );
         let (found, failure) = linker.finish();
-        let code = result.map_err(|e| {
-            crate::CompileError(format!(
-                "{}.{}: {e}",
-                class_path, work.declaration.name.string
-            ))
-        })?;
+        // Its file and line are added by the caller.
+        let code = result?;
         if let Some(failure) = failure {
             return Err(failure);
         }
@@ -3476,7 +3528,7 @@ impl<'a> Builder<'a> {
         if header.native {
             self.editor
                 .set_flags(object, ObjectFlags(CLASS_OBJECT_FLAGS | RF_NATIVE))
-                .map_err(|e| crate::CompileError(e.to_string()))?;
+                .map_err(|e| crate::CompileError::new(e.to_string()))?;
         }
         Ok(())
     }

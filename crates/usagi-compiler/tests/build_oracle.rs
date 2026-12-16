@@ -178,7 +178,11 @@ fn built_package_is_the_same_as_uccs() {
             )
             .expect("it parses")
             .program;
-            Source { text, program }
+            Source {
+                path: file.clone(),
+                text,
+                program,
+            }
         })
         .collect();
     let started = std::time::Instant::now();

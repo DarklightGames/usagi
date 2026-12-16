@@ -528,22 +528,32 @@ fn usagi_make(
         }
         make = make.with_cache(dir);
     }
+    // The paths in its messages are shown as UCC's are: relative to the
+    // current directory if they're in it.
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    let shown = |path: PathBuf| match std::path::absolute(&path) {
+        Ok(absolute) => match absolute.strip_prefix(&cwd) {
+            Ok(relative) if !relative.as_os_str().is_empty() => relative.to_path_buf(),
+            _ => path,
+        },
+        Err(_) => path,
+    };
+    let classes_of = |package: &Package| {
+        find_ci(root, &package.name)
+            .and_then(|dir| find_ci(&dir, "Classes"))
+            .map(shown)
+    };
     // Each package's sources are parsed while the ones before it compile.
-    make.parse_ahead(
-        packages
-            .iter()
-            .filter_map(|p| find_ci(root, &p.name).and_then(|dir| find_ci(&dir, "Classes")))
-            .collect(),
-    );
+    make.parse_ahead(packages.iter().filter_map(|p| classes_of(p)).collect());
     let kind = if options.debug { "Debug" } else { "Release" };
     for package in packages {
         line(&format!(
             "--------------------{} - {}--------------------",
             package.name, kind
         ));
-        let classes = find_ci(root, &package.name).and_then(|dir| find_ci(&dir, "Classes"));
-        let Some(classes) = classes else {
-            line(&format!("Error: {}: no Classes folder", package.name));
+        let Some(classes) = classes_of(package) else {
+            let folder = shown(root.join(&package.name));
+            line(&format!("{}: error: no Classes folder", folder.display()));
             break;
         };
         // Warnings and each class's progress, as UCC prints them.
@@ -555,8 +565,9 @@ fn usagi_make(
             &mut |warning| (output.borrow_mut())(&warning),
             &mut |progress| (output.borrow_mut())(progress),
         );
+        // Already `path:line: error: message`.
         if let Err(message) = result {
-            line(&format!("Error: {message}"));
+            line(&message);
             // Later packages need this one.
             break;
         }

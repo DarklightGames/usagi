@@ -7,8 +7,9 @@
 //! skrifa (outlines, hinting) and zeno (coverage), so the same font file
 //! gives the same pages on any system, and not GDI's pixels.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use skrifa::instance::{Location, Size};
 use skrifa::outline::{DrawSettings, HintingInstance, HintingOptions, OutlinePen, Target};
@@ -72,6 +73,11 @@ pub struct TrueTypeOptions {
     pub extend_box_left: i32,
     /// The pages' format, as the engine's `ETextureFormat` numbers it.
     pub compression: i32,
+    /// Whether pages compressed to DXT get mipmaps, as UCC's always do.
+    /// usagi's own property (`Mipmaps=False`), which UCC ignores: text is
+    /// drawn at its size, so the mipmaps are a third more data that's
+    /// barely sampled (see `docs/UCC_DIFFERENCES.md`).
+    pub mipmaps: bool,
 }
 
 impl Default for TrueTypeOptions {
@@ -103,6 +109,7 @@ impl Default for TrueTypeOptions {
             extend_box_left: 0,
             // `TEXF_RGBA8` (`Engine/Inc/UnRenderResource.h`).
             compression: 5,
+            mipmaps: true,
         }
     }
 }
@@ -148,7 +155,7 @@ impl TrueTypeOptions {
         PROPERTIES
             .iter()
             .map(|(name, _)| *name)
-            .chain(["Compression"])
+            .chain(["Compression", "Mipmaps"])
     }
 
     /// Sets property `name` (any case) from `text`, as its type's
@@ -159,6 +166,10 @@ impl TrueTypeOptions {
     pub fn import_text(&mut self, name: &str, text: &str) {
         if name.eq_ignore_ascii_case("Compression") {
             Kind::Int(|o| &mut o.compression).import(self, text);
+            return;
+        }
+        if name.eq_ignore_ascii_case("Mipmaps") {
+            Kind::Bool(|o| &mut o.mipmaps).import(self, text);
             return;
         }
         if let Some((_, kind)) = PROPERTIES
@@ -274,6 +285,10 @@ pub struct FontLibrary {
     installed: Vec<Face>,
     /// Where they were looked for, for a message.
     searched: Vec<PathBuf>,
+    /// The files [`FontLibrary::find`] has read, by path: a font is asked
+    /// for once for each of its sizes, and a collection's file can be
+    /// large (Source Han Sans's is 117 MB).
+    files: Arc<Mutex<HashMap<PathBuf, Arc<Vec<u8>>>>>,
 }
 
 /// A font the library found for a name: its file, and how to draw it.
@@ -425,6 +440,7 @@ impl FontLibrary {
             configured: read(configured),
             installed: read(installed),
             searched: configured.iter().chain(installed).cloned().collect(),
+            files: Arc::default(),
         }
     }
 
@@ -507,15 +523,25 @@ impl FontLibrary {
                 }
             ));
         };
-        let bytes =
-            std::fs::read(&face.path).map_err(|e| format!("{}: {e}", face.path.display()))?;
+        let bytes = self.read(&face.path)?;
         Ok(FoundFont {
             path: face.path,
-            bytes: Arc::new(bytes),
+            bytes,
             index: face.index,
             instance: face.instance,
             synthetic_italic: italic && !face.italic,
         })
+    }
+
+    /// The bytes of font file `path`, read the first time they're asked for.
+    fn read(&self, path: &Path) -> Result<Arc<Vec<u8>>, String> {
+        let mut files = self.files.lock().expect("the font files");
+        if let Some(bytes) = files.get(path) {
+            return Ok(Arc::clone(bytes));
+        }
+        let bytes = Arc::new(std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?);
+        files.insert(path.to_path_buf(), Arc::clone(&bytes));
+        Ok(bytes)
     }
 }
 
@@ -768,8 +794,20 @@ impl<'a> Drawer<'a> {
     }
 
     /// `TextOut`: white on the canvas, its cell's top left at `(x, y)`.
+    /// The factory leaves the DC's background mode `OPAQUE`, so GDI first
+    /// fills the cell (the character's advance by the font's height) with
+    /// the black background, wiping out what earlier characters drew over
+    /// it: one taller than the font (`〲`) reaches into the row below.
     fn draw(&self, canvas: &mut Canvas, c: u16, x: i32, y: i32) {
-        let (commands, _) = self.outline(c, x as f32, y as f32);
+        let (commands, advance) = self.outline(c, x as f32, y as f32);
+        let columns =
+            x.clamp(0, canvas.width as i32)..(x + advance.max(0)).clamp(0, canvas.width as i32);
+        for row in
+            y.clamp(0, canvas.height as i32)..(y + self.height).clamp(0, canvas.height as i32)
+        {
+            let start = row as usize * canvas.width;
+            canvas.pixels[start + columns.start as usize..start + columns.end as usize].fill(0);
+        }
         if commands.is_empty() {
             return;
         }
@@ -935,7 +973,9 @@ pub fn true_type_font(
     };
     let mut canvas = new_canvas();
     let mut characters = vec![FontCharacter::default(); count];
-    let mut pages = Vec::new();
+    // The canvases of the pages, and how many of their rows each takes:
+    // made into textures once they're all drawn, at once.
+    let mut pages: Vec<(Canvas, i32)> = Vec::new();
     let (mut x, mut y, mut row_height) = (0i32, 0i32, 0i32);
     for (ch, character) in characters.iter_mut().enumerate() {
         // An ASCII character `Chars` doesn't have is skipped.
@@ -958,14 +998,10 @@ pub fn true_type_font(
         let old_row_height = row_height;
         row_height = row_height.max(cy);
         if y + row_height > v_size {
-            pages.push(page(
-                name,
-                pages.len(),
-                &canvas,
+            pages.push((
+                std::mem::replace(&mut canvas, new_canvas()),
                 y + old_row_height,
-                options,
             ));
-            canvas = new_canvas();
             (x, y, row_height) = (0, 0, 0);
         }
         let current = pages.len();
@@ -979,7 +1015,15 @@ pub fn true_type_font(
         drawer.draw(&mut canvas, c, x, y);
         x += cx + options.x_pad;
     }
-    pages.push(page(name, pages.len(), &canvas, y + row_height, options));
+    pages.push((canvas, y + row_height));
+    let pages = {
+        use rayon::prelude::*;
+        pages
+            .par_iter()
+            .enumerate()
+            .map(|(n, (canvas, height))| page(name, n, canvas, *height, options))
+            .collect()
+    };
     Ok(TrueTypeFont {
         characters,
         remap: remap
@@ -1043,7 +1087,8 @@ fn page(font: &str, n: usize, canvas: &Canvas, height: i32, options: &TrueTypeOp
         }],
         palette: Vec::new(),
     };
-    // `Compress` makes only DXT, with mipmaps (its default).
+    // `Compress` makes only DXT, with mipmaps (its default) unless
+    // `Mipmaps` is off.
     let format = u8::try_from(options.compression)
         .map(TextureFormat::from_byte)
         .ok()
@@ -1055,7 +1100,7 @@ fn page(font: &str, n: usize, canvas: &Canvas, height: i32, options: &TrueTypeOp
         });
     if let Some(format) = format {
         image = image
-            .compress(format, true)
+            .compress(format, options.mipmaps)
             .expect("an RGBA8 image is compressed to DXT");
     }
     FontPage {

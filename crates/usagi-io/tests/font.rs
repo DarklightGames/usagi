@@ -106,11 +106,14 @@ fn fonts_are_found_by_family_or_full_name_nearest_the_weight_asked_for() {
     assert_eq!(error, "there's no font \"Nope\" in no folders");
     // A file that's gone by the time it's asked for.
     std::fs::remove_file(&bold).unwrap();
-    let library = FontLibrary::new(&[configured], &[]);
+    let library = FontLibrary::new(&[configured.clone()], &[]);
+    let unread = FontLibrary::new(&[configured], &[]);
     let _ = library.find("Sans", 300, false).unwrap();
     std::fs::remove_file(&light).unwrap();
     std::fs::remove_file(&italic).unwrap();
-    let error = library.find("Sans", 700, false).unwrap_err();
+    // A file is read once, and kept.
+    assert!(library.find("Sans", 700, false).is_ok());
+    let error = unread.find("Sans", 700, false).unwrap_err();
     assert!(error.contains("Light.TTF"), "{error}");
 }
 
@@ -212,8 +215,12 @@ fn properties_are_read_as_import_text_reads_them() {
     options.import_text("Height", "1E+2");
     assert_eq!(options.height, 100.0);
     let names: Vec<_> = TrueTypeOptions::property_names().collect();
-    assert_eq!(names.len(), 24);
+    assert_eq!(names.len(), 25);
     assert!(names.contains(&"UnicodeRange") && names.contains(&"Compression"));
+    // usagi's own, on unless turned off.
+    assert!(names.contains(&"Mipmaps") && options.mipmaps);
+    options.import_text("mipmaps", "0");
+    assert!(!options.mipmaps);
 }
 
 #[test]
@@ -494,6 +501,14 @@ fn pages_can_be_compressed_and_leant() {
     let image = &made.pages[0].image;
     assert_eq!(image.format, TextureFormat::Dxt5);
     assert!(image.levels.len() > 1);
+    // Without mipmaps: the same first level, alone.
+    let options = TrueTypeOptions {
+        mipmaps: false,
+        ..options
+    };
+    let alone = &true_type_font("F", &found, &options).unwrap().pages[0].image;
+    assert_eq!((alone.format, alone.levels.len()), (TextureFormat::Dxt5, 1));
+    assert_eq!(alone.levels[0], image.levels[0]);
     // Other formats aren't compressed to.
     for compression in [0, -1, 300] {
         let options = TrueTypeOptions {

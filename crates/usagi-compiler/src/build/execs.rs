@@ -6,8 +6,13 @@ use std::sync::Arc;
 use usagi_pkg::archive::{LazyArray, NameRef, Saver, Serialize};
 use usagi_pkg::{ObjectFlags, ObjectRef};
 
+use usagi_io::TrueTypeFont;
+
+use super::fonts::render_font;
 use super::{Builder, OBJECT_FLAGS, Source};
-use crate::exec::{Command, command, exec_lines, file_extension, is_this_package, resolve};
+use crate::exec::{
+    Command, ExecLine, command, exec_lines, file_extension, is_this_package, resolve,
+};
 use crate::{Result, bail};
 
 /// The licensee version from which a sound's native data has a
@@ -18,53 +23,102 @@ impl<'a> Builder<'a> {
     /// Runs the `#exec` lines of `source`'s class, in order. An `OBJ LOAD`
     /// into another package, and the lines UCC runs nothing for, make
     /// nothing here (`Make` deals with them).
+    ///
+    /// Its fonts (`NEW TrueTypeFontFactory`) are drawn first, all at once:
+    /// drawing one depends on nothing an earlier line makes. The objects
+    /// are still made line by line, and a font's error is the error of its
+    /// line, met in order.
     pub(super) fn run_execs(&mut self, source: &'a Source) -> Result<()> {
-        for line in exec_lines(&source.text) {
-            match command(&line.command, &self.name) {
-                Command::Load {
-                    file,
-                    package: Some(package),
-                } if is_this_package(&package, &self.name) => {
-                    self.merge_file(&package, &file)
-                        .map_err(|e| crate::CompileError(format!("`{}`: {e}", line.text)))?;
-                }
-                Command::Load { .. } | Command::Nothing(_) => {}
+        let lines = exec_lines(&source.text);
+        let mut fonts = self.render_fonts(&lines);
+        for (line, font) in lines.iter().zip(&mut fonts) {
+            self.run_exec(line, font.take())
+                .map_err(|e| e.at(&source.path, line.line))?;
+        }
+        Ok(())
+    }
+
+    /// The font each of `lines` that's a `NEW TrueTypeFontFactory` draws
+    /// (see [`render_font`]), in parallel; `None` for the others.
+    fn render_fonts(&self, lines: &[ExecLine]) -> Vec<Option<Result<TrueTypeFont>>> {
+        use rayon::prelude::*;
+        let (folder, fonts) = (self.folder.as_deref(), self.fonts.as_deref());
+        let package = self.name.as_str();
+        lines
+            .par_iter()
+            .map(|line| match command(&line.command, package) {
                 Command::New {
                     class,
-                    flags,
-                    package,
-                    file,
-                    name,
-                    ..
-                } if class.eq_ignore_ascii_case("Sound") => {
-                    self.import_sound(&line.text, flags, &package, &file, &name)
-                        .map_err(|e| crate::CompileError(format!("`{}`: {e}", line.text)))?;
-                }
-                Command::TextureImport {
-                    package,
-                    file,
-                    name,
-                    options,
-                } => {
-                    self.import_texture(&package, &file, &name, &options)
-                        .map_err(|e| crate::CompileError(format!("`{}`: {e}", line.text)))?;
-                }
-                Command::New {
-                    class,
-                    flags,
-                    package,
                     name,
                     parameters,
                     ..
                 } if class.eq_ignore_ascii_case("TrueTypeFontFactory") => {
-                    self.import_font(flags, &package, &name, &parameters)
-                        .map_err(|e| crate::CompileError(format!("`{}`: {e}", line.text)))?;
+                    Some(render_font(folder, fonts, &name, &parameters))
                 }
-                Command::New { class, .. } => {
-                    bail!("`{}` isn't supported yet (`NEW {class}`)", line.text)
-                }
-                Command::Other(words) => bail!("`{}` isn't supported yet (`{words}`)", line.text),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Runs one `#exec` line, with the font it draws if it's a
+    /// `NEW TrueTypeFontFactory` (see [`Builder::render_fonts`]).
+    fn run_exec(&mut self, line: &ExecLine, font: Option<Result<TrueTypeFont>>) -> Result<()> {
+        // What failed, after the line that ran it.
+        let quoted = |e: crate::CompileError| crate::CompileError {
+            message: format!("`{}`: {}", line.text, e.message),
+            ..e
+        };
+        match command(&line.command, &self.name) {
+            Command::Load {
+                file,
+                package: Some(package),
+            } if is_this_package(&package, &self.name) => {
+                self.merge_file(&package, &file).map_err(quoted)?;
             }
+            Command::Load { .. } | Command::Nothing(_) => {}
+            Command::New {
+                class,
+                flags,
+                package,
+                file,
+                name,
+                ..
+            } if class.eq_ignore_ascii_case("Sound") => {
+                self.import_sound(&line.text, flags, &package, &file, &name)
+                    .map_err(quoted)?;
+            }
+            Command::TextureImport {
+                package,
+                file,
+                name,
+                options,
+            } => {
+                self.import_texture(&package, &file, &name, &options)
+                    .map_err(quoted)?;
+            }
+            Command::New {
+                class,
+                flags,
+                package,
+                name,
+                parameters,
+                ..
+            } if class.eq_ignore_ascii_case("TrueTypeFontFactory") => {
+                let font = font.unwrap_or_else(|| {
+                    render_font(
+                        self.folder.as_deref(),
+                        self.fonts.as_deref(),
+                        &name,
+                        &parameters,
+                    )
+                });
+                self.import_font(flags, &package, &name, font)
+                    .map_err(quoted)?;
+            }
+            Command::New { class, .. } => {
+                bail!("`{}` isn't supported yet (`NEW {class}`)", line.text)
+            }
+            Command::Other(words) => bail!("`{}` isn't supported yet (`{words}`)", line.text),
         }
         Ok(())
     }
@@ -99,7 +153,7 @@ impl<'a> Builder<'a> {
             bail!("there's no file `{file}` in {}", folder.display());
         };
         let bytes = std::fs::read(&path)
-            .map_err(|e| crate::CompileError(format!("{}: {e}", path.display())))?;
+            .map_err(|e| crate::CompileError::new(format!("{}: {e}", path.display())))?;
         let class = self.object("Engine.Sound")?;
         let outer = self.group_export(&group)?;
         if self.editor.find_export(outer, name).is_some() {
@@ -185,7 +239,7 @@ impl<'a> Builder<'a> {
         let source = match found {
             Some(path) => {
                 let mut source = usagi_pkg::Package::open(&path)
-                    .map_err(|e| crate::CompileError(format!("{}: {e}", path.display())))?;
+                    .map_err(|e| crate::CompileError::new(format!("{}: {e}", path.display())))?;
                 source.name = name;
                 Arc::new(source)
             }
@@ -200,7 +254,7 @@ impl<'a> Builder<'a> {
             .merge(source, &self.packages, move || {
                 hooks.lock().expect("the hooks").clone()
             })
-            .map_err(|e| crate::CompileError(e.to_string()))?;
+            .map_err(|e| crate::CompileError::new(e.to_string()))?;
         for i in before..self.editor.exports().len() {
             self.made.push(self.context.clone());
             let path = self.editor_path(ObjectRef::Export(i));
@@ -232,7 +286,7 @@ impl<'a> Builder<'a> {
         let outer = self
             .editor
             .group(group)
-            .map_err(|e| crate::CompileError(e.to_string()))?;
+            .map_err(|e| crate::CompileError::new(e.to_string()))?;
         for i in before..self.editor.exports().len() {
             self.made.push(self.context.clone());
             let path = self.editor_path(ObjectRef::Export(i));
@@ -305,6 +359,7 @@ mod tests {
         .unwrap()
         .program;
         Source {
+            path: std::path::PathBuf::new(),
             text: text.to_string(),
             program,
         }
@@ -333,7 +388,7 @@ mod tests {
         .unwrap()
         .with_folder(folder);
         let source = Box::leak(Box::new(source(text)));
-        builder.run_execs(source).map_err(|e| e.0)?;
+        builder.run_execs(source).map_err(|e| e.message)?;
         let bytes = builder.editor.to_bytes(&packages).unwrap();
         Ok(Package::from_bytes(&bytes).unwrap())
     }
@@ -510,7 +565,7 @@ mod tests {
         ] {
             let got = run(&format!("class A extends Object;\n{line}\n"))
                 .unwrap_err()
-                .0;
+                .message;
             assert!(got.contains(error), "{line}: {got}");
         }
     }
@@ -522,7 +577,7 @@ mod tests {
         let source = Box::leak(Box::new(source(
             "class A extends Object;\n#exec AUDIO IMPORT FILE=a.wav\n",
         )));
-        let error = builder.run_execs(source).unwrap_err().0;
+        let error = builder.run_execs(source).unwrap_err().message;
         assert!(
             error.contains("there's no folder to find `a.wav` in"),
             "{error}"

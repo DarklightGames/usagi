@@ -2,9 +2,13 @@
 //! `UTrueTypeFontFactory` makes it (`Editor/Src/TTFontImport.cpp`; see
 //! `usagi_io::true_type_font`).
 
+use std::path::Path;
 use std::sync::Arc;
 
-use usagi_io::{editor_texture_data, font_page_tags, load_file_to_string, true_type_font};
+use usagi_io::{
+    FontLibrary, TrueTypeFont, editor_texture_data, font_page_tags, load_file_to_string,
+    true_type_font,
+};
 use usagi_pkg::{ObjectFlags, ObjectRef};
 use usagi_runtime::CompiledClasses;
 
@@ -12,49 +16,62 @@ use super::{Builder, OBJECT_FLAGS, RF_PUBLIC};
 use crate::exec::{character_files, true_type_options};
 use crate::{CompileError, Result, bail};
 
+/// Draws font `name` from the factory's properties in `parameters`, its
+/// characters' files found from `folder` and its font in `fonts`. It
+/// depends on nothing an earlier `#exec` line makes, so a class's fonts
+/// are drawn at once, before its lines run (see `Builder::run_execs`).
+pub(super) fn render_font(
+    folder: Option<&Path>,
+    fonts: Option<&FontLibrary>,
+    name: &str,
+    parameters: &str,
+) -> Result<TrueTypeFont> {
+    let mut options = true_type_options(parameters);
+    if !options.path.is_empty() && !options.wildcard.is_empty() {
+        let Some(folder) = folder else {
+            bail!("there's no folder to find `{}` in", options.path);
+        };
+        let files = character_files(folder, &options.path, &options.wildcard);
+        if files.is_empty() {
+            bail!(
+                "there are no files `{}` in `{}`, from {}",
+                options.wildcard,
+                options.path,
+                folder.display()
+            );
+        }
+        for file in files {
+            let bytes = std::fs::read(&file)
+                .map_err(|e| CompileError::new(format!("{}: {e}", file.display())))?;
+            options.file_text.extend(load_file_to_string(&bytes));
+        }
+    }
+    let Some(fonts) = fonts else {
+        bail!("there are no fonts to find \"{}\" in", options.font_name);
+    };
+    let found = fonts
+        .find(&options.font_name, options.style, options.italic)
+        .map_err(CompileError::new)?;
+    true_type_font(name, &found, &options)
+        .map_err(|e| CompileError::new(format!("{}: {e}", found.path.display())))
+}
+
 impl<'a> Builder<'a> {
     /// `NEW TrueTypeFontFactory`: font `name` in `package` (this package,
-    /// or a group in it), with `flags`, its pages inside it, from the
-    /// factory's properties in `parameters`.
+    /// or a group in it), with `flags`, its pages inside it, as `rendered`
+    /// drew it (see [`render_font`]).
     pub(super) fn import_font(
         &mut self,
         flags: u32,
         package: &str,
         name: &str,
-        parameters: &str,
+        rendered: Result<TrueTypeFont>,
     ) -> Result<()> {
         let group = self.exec_group(package)?;
         if name.is_empty() {
             bail!("the font has no name");
         }
-        let mut options = true_type_options(parameters);
-        if !options.path.is_empty() && !options.wildcard.is_empty() {
-            let Some(folder) = &self.folder else {
-                bail!("there's no folder to find `{}` in", options.path);
-            };
-            let files = character_files(folder, &options.path, &options.wildcard);
-            if files.is_empty() {
-                bail!(
-                    "there are no files `{}` in `{}`, from {}",
-                    options.wildcard,
-                    options.path,
-                    folder.display()
-                );
-            }
-            for file in files {
-                let bytes = std::fs::read(&file)
-                    .map_err(|e| CompileError(format!("{}: {e}", file.display())))?;
-                options.file_text.extend(load_file_to_string(&bytes));
-            }
-        }
-        let Some(fonts) = &self.fonts else {
-            bail!("there are no fonts to find \"{}\" in", options.font_name);
-        };
-        let found = fonts
-            .find(&options.font_name, options.style, options.italic)
-            .map_err(CompileError)?;
-        let made = true_type_font(name, &found, &options)
-            .map_err(|e| CompileError(format!("{}: {e}", found.path.display())))?;
+        let made = rendered?;
         let outer = self.group_export(&group)?;
         if self.editor.find_export(outer, name).is_some() {
             bail!("there's an object `{name}` in `{package}` already, from an earlier line");
@@ -67,7 +84,7 @@ impl<'a> Builder<'a> {
             .iter()
             .map(|page| {
                 let tags =
-                    font_page_tags(&classes, page).map_err(|e| CompileError(e.to_string()))?;
+                    font_page_tags(&classes, page).map_err(|e| CompileError::new(e.to_string()))?;
                 Ok((page, tags))
             })
             .collect::<Result<Vec<_>>>()?;
