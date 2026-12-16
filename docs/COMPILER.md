@@ -268,7 +268,11 @@ part of its path in any case, as Windows finds it.
   below GDI's bitmap (`CLR_INVALID`), as a negative `DropShadowX` reads
   the shadow of the page's right column from right of it. The glyphs are drawn by usagi
   (skrifa's hinting, zeno's rasterizer), the same on every system, at
-  `Height*96/72` pixels: their shapes aren't bit for bit GDI's, and
+  `Height*96/72` pixels: their shapes aren't bit for bit GDI's. As GDI
+  does, a control character (below space, `DEL`, and `0x80` to `0x9F`)
+  is drawn as nothing in a cell as wide as its glyph's advance (the font's
+  `.notdef`, when it doesn't map the character), so a `Chr(4)` in text
+  stays invisible; other characters the font doesn't map are `.notdef`. And
   nothing is drawn above a character's box, where it would bleed into the
   row above (see [UCC_DIFFERENCES.md](UCC_DIFFERENCES.md)). The `Font`
   has the line's flags (`RF_Public|RF_Standalone`) and the package's; its
