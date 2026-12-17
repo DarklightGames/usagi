@@ -62,6 +62,10 @@ pub struct Server {
     reported: HashMap<Uri, Reported>,
     /// Each document's last tree, from the last time it parsed.
     trees: HashMap<Uri, Tree>,
+    /// Outline requests for documents that haven't parsed yet, answered
+    /// when they have: an empty answer would stay in the editor (its
+    /// breadcrumbs and sticky scroll) until the next edit.
+    outlines: HashMap<Uri, Vec<RequestId>>,
     /// What the names in each document are, from its last tree, for
     /// highlighting.
     names: HashMap<Uri, Names>,
@@ -96,6 +100,7 @@ impl Server {
             due: HashMap::new(),
             reported: HashMap::new(),
             trees: HashMap::new(),
+            outlines: HashMap::new(),
             names: HashMap::new(),
             refresh,
             last_request: 0,
@@ -365,10 +370,12 @@ impl Server {
             }
             DocumentSymbolRequest::METHOD => match params::<DocumentSymbolParams>(request) {
                 Ok(params) => {
-                    let uri = &params.text_document.uri;
-                    let symbols = (self.documents.get(uri).zip(self.trees.get(uri)))
-                        .map(|(document, tree)| crate::outline::symbols(document, tree));
-                    Response::new_ok(id, symbols.map(DocumentSymbolResponse::Nested))
+                    let uri = params.text_document.uri;
+                    if self.documents.contains_key(&uri) && !self.trees.contains_key(&uri) {
+                        self.outlines.entry(uri).or_default().push(id);
+                        return;
+                    }
+                    self.outline(id, &uri)
                 }
                 Err(response) => response,
             },
@@ -555,6 +562,21 @@ impl Server {
         true
     }
 
+    /// The document's outline, from its last tree.
+    fn outline(&self, id: RequestId, uri: &Uri) -> Response {
+        let symbols = (self.documents.get(uri).zip(self.trees.get(uri)))
+            .map(|(document, tree)| crate::outline::symbols(document, tree));
+        Response::new_ok(id, symbols.map(DocumentSymbolResponse::Nested))
+    }
+
+    /// Answers the outline requests waiting for the document's first tree:
+    /// once it has parsed, or failed to, or closed.
+    fn answer_outlines(&mut self, uri: &Uri) {
+        for id in self.outlines.remove(uri).unwrap_or_default() {
+            self.respond(self.outline(id, uri));
+        }
+    }
+
     fn respond(&self, response: Response) {
         let _ = self.client.send(response.into());
     }
@@ -603,6 +625,7 @@ impl Server {
                 self.due.remove(&uri);
                 self.reported.remove(&uri);
                 self.trees.remove(&uri);
+                self.answer_outlines(&uri);
                 self.names.remove(&uri);
                 self.publish(uri, Vec::new(), None);
             }
@@ -690,6 +713,7 @@ impl Server {
             // The names can now be coloured by what they refer to.
             self.refresh_tokens();
         }
+        self.answer_outlines(&uri);
         // Only the problems of this version have fixes that fit the text.
         self.reported.insert(uri, Reported { version, problems });
     }
