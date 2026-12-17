@@ -2,6 +2,8 @@
 //! flags: what `usagi` and its language server read, as `docs/CLI.md`
 //! describes.
 
+mod hooks;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -10,6 +12,8 @@ use serde::{Deserialize, Serialize};
 use usagi_core::{LintSelection, Precedences};
 
 use usagi_runtime::game::find_ci;
+
+pub use hooks::{Hook, HookCommand, HookTable, ResolvedHook};
 
 /// The names a configuration file may have, in order of preference.
 pub const FILE_NAMES: [&str; 2] = ["usagi.toml", ".usagi.toml"];
@@ -97,7 +101,8 @@ pub fn format_options_with(
 /// configuration found as usual. `version` and `version-class` are read from
 /// the mod's own configuration file, `<root>/<Mod>/usagi.toml`, when building
 /// a mod, and from the usual one otherwise. `wine`, `compiler`, `target`,
-/// `progress`, `locked`, `fonts` and `minimum-usagi-version` can be in either.
+/// `progress`, `locked`, `fonts`, `minimum-usagi-version`, `pre-build`,
+/// `post-build` and `post-build-on-failure` can be in either.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct BuildConfig {
@@ -136,6 +141,15 @@ pub struct BuildConfig {
     pub progress: Option<ProgressChoice>,
     /// The oldest usagi that may build the project, `MAJOR.MINOR.PATCH`.
     pub minimum_usagi_version: Option<String>,
+    /// Commands to run before a build, in order, and before anything is
+    /// written or compiled.
+    #[serde(default)]
+    pub pre_build: Vec<Hook>,
+    /// Commands to run after a build, in order.
+    #[serde(default)]
+    pub post_build: Vec<Hook>,
+    /// Run `post-build` even if a package failed to compile. Default: false.
+    pub post_build_on_failure: Option<bool>,
 }
 
 /// What `usagi build` compiles packages with.
@@ -271,8 +285,8 @@ pub fn game_precedences(dir: &Path) -> Precedences {
 /// The configuration for a mod: `config` with the settings of the mod's own
 /// file, `<game_root>/<mod_name>/usagi.toml`, if it has one, on top.
 /// `include`, `exclude`, `strict`, `jobs`, `lint.select`, `build.wine`, `build.compiler`, `build.target`, `build.progress` and
-/// `build.minimum-usagi-version` in the mod's file replace `config`'s; `lint.extend-select`, `lint.ignore` and
-/// `lint.per-path` are added to them. Globs in both files are then relative
+/// `build.minimum-usagi-version` and `build.post-build-on-failure` in the mod's file replace `config`'s; `lint.extend-select`, `lint.ignore`,
+/// `lint.per-path`, `build.pre-build` and `build.post-build` are added to them. Globs in both files are then relative
 /// to the game directory.
 pub fn merge_mod(
     config: LoadedConfig,
@@ -325,6 +339,12 @@ pub fn merge_mod(
                 .build
                 .minimum_usagi_version
                 .or(root.build.minimum_usagi_version),
+            pre_build: [root.build.pre_build, modded.build.pre_build].concat(),
+            post_build: [root.build.post_build, modded.build.post_build].concat(),
+            post_build_on_failure: modded
+                .build
+                .post_build_on_failure
+                .or(root.build.post_build_on_failure),
         },
     };
     Ok(LoadedConfig {
@@ -498,6 +518,22 @@ pub fn load(
         fs::read_to_string(&path).map_err(|e| ConfigError(format!("{}: {}", path.display(), e)))?;
     let file: ConfigFile =
         toml::from_str(&text).map_err(|e| ConfigError(format!("{}: {}", path.display(), e)))?;
+    for (key, hooks) in [
+        ("pre-build", &file.build.pre_build),
+        ("post-build", &file.build.post_build),
+    ] {
+        for (index, hook) in hooks.iter().enumerate() {
+            hook.validate().map_err(|e| {
+                ConfigError(format!(
+                    "{}: build.{}[{}]: {}",
+                    path.display(),
+                    key,
+                    index,
+                    e
+                ))
+            })?;
+        }
+    }
     let dir = path
         .parent()
         .map_or_else(|| cwd.to_path_buf(), Path::to_path_buf);
@@ -716,5 +752,48 @@ fn check_selectors(selectors: &[String], key: &str) -> Result<(), ConfigError> {
     {
         Some(bad) => Err(ConfigError(format!("{}: unknown lint {:?}", key, bad))),
         None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn load_text(text: &str) -> Result<LoadedConfig, ConfigError> {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("usagi-config-hooks-{}-{}", std::process::id(), id));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("usagi.toml");
+        fs::write(&path, text).unwrap();
+        let result = load(Some(&path), false, &dir);
+        fs::remove_dir_all(&dir).unwrap();
+        result
+    }
+
+    #[test]
+    fn hooks_load() {
+        let config = load_text(
+            "[build]\npre-build = [\"a\"]\npost-build = [[\"b\", \"c\"]]\npost-build-on-failure = true\n",
+        )
+        .unwrap();
+        assert_eq!(config.file.build.pre_build.len(), 1);
+        assert_eq!(config.file.build.post_build.len(), 1);
+        assert_eq!(config.file.build.post_build_on_failure, Some(true));
+    }
+
+    #[test]
+    fn invalid_hook_names_its_place() {
+        let error = load_text("[build]\npre-build = [\"a\"]\npost-build = [\"b\", \"\"]\n")
+            .err()
+            .unwrap();
+        assert!(
+            error.0.contains("build.post-build[1]: a command is empty"),
+            "{}",
+            error.0
+        );
+        let error = load_text("[build]\npre-build = [{}]\n").err().unwrap();
+        assert!(error.0.contains("build.pre-build[0]"), "{}", error.0);
     }
 }

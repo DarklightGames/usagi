@@ -281,13 +281,15 @@ A build does the following:
 
 1. Takes the build lock (see [The build lock](#the-build-lock)), waiting
    for any other build in the game directory to finish.
-2. Writes the version class, if `build.version-class` is set. It isn't
+2. Runs the `build.pre-build` hooks (see [Hooks](#hooks)), before anything
+   is written or compiled.
+3. Writes the version class, if `build.version-class` is set. It isn't
    rewritten if it's unchanged.
-3. With a mod, removes the mod's packages from `<root>/System`, even if
+4. With a mod, removes the mod's packages from `<root>/System`, even if
    they match `build.locked`. UCC loads them from the mod's `System` folder,
    so a copy left in `<root>/System` by an interrupted build would be loaded
    first.
-4. With a mod, if `Default.ini` changed since the last build (or there was
+5. With a mod, if `Default.ini` changed since the last build (or there was
    no build yet), or `--clean` is given, rebuilds every package and exports
    localization. In `<root>/<Mod>/System/<Mod>.ini`, the arrays that
    `Default.ini` changes with `+Key=`/`-Key=` (`EditPackages`,
@@ -302,21 +304,21 @@ A build does the following:
    a locked one, which is taken as it is. It says which changed: `The
    target changed from 3369 to 3374: rebuilding everything`. A record from
    before usagi kept them is taken to be UCC's, for 3369.
-5. Finds the out-of-date packages, in `EditPackages` order. A package is out
+6. Finds the out-of-date packages, in `EditPackages` order. A package is out
    of date when its sources changed since it was last built (a `.uc` file was
    added, removed, renamed or edited), it hasn't been built by usagi yet, or
    its compiled package is missing.
    Every package after an out-of-date package is rebuilt too, since it may
    depend on it, unless `--ignore-dependencies` is given. A package without
    sources is never rebuilt; if it isn't compiled either, that's an error.
-6. Checks the locked packages (see below).
-7. With `--check`, parses the sources of the packages it will compile, and
+7. Checks the locked packages (see below).
+8. With `--check`, parses the sources of the packages it will compile, and
    stops if a file doesn't parse. `strict` applies. Without it, the
    compiler reports what doesn't parse.
-8. Removes the out-of-date packages and runs UCC. UCC's progress messages
+9. Removes the out-of-date packages and runs UCC. UCC's progress messages
    are hidden unless `--verbose` is given; on a terminal, they drive the
    progress bars (see [Output](#output)).
-9. With `--dumpint`, exports the localization (`.int` files) of the
+10. With `--dumpint`, exports the localization (`.int` files) of the
     packages whose sources changed and compiled, once UCC is done, as
     [`pkg dumpint`](#usagi-pkg-dumpint-paths) does: in-process, `--jobs` at
     once, without running UCC. An `.int` left in `System/` for one of them
@@ -351,12 +353,61 @@ A build does the following:
     sometimes writes every string of a package in doubled quotes
     (`Title=""Options""`, which the game reads as `"Options"`, quotes
     included); see [DEFAULTS.md](DEFAULTS.md#in-a-build).
-10. With a mod, moves the compiled packages to `<root>/<Mod>/System`, once
+11. With a mod, moves the compiled packages to `<root>/<Mod>/System`, once
     every export is done.
-11. Records each compiled package's sources in `.usagi-build.toml`, in the
+12. Records each compiled package's sources in `.usagi-build.toml`, in the
     mod folder or the game directory, with the compiler and its target. A
     package that failed to compile isn't recorded, so it's rebuilt next
     time.
+13. Runs the `build.post-build` hooks, still holding the lock.
+
+#### Hooks
+
+`build.pre-build` and `build.post-build` are lists of commands to run before
+and after a build: to generate sources, or to package the result. An entry is
+one of:
+
+```toml
+[build]
+pre-build = [
+  "python tools/gen_ids.py",                  # a string: run by the platform's shell
+  ["python", "tools/gen_more.py", "--all"],   # an array: run directly, with no shell
+  { run = "./deploy.sh", windows = "deploy.cmd", cwd = "tools", env = { MODE = "release" } },
+]
+post-build = ["echo built"]
+post-build-on-failure = false   # run post-build even if a package failed to compile
+```
+
+- A string is run with `sh -c` on Unix and `cmd /D /S /C` on Windows, so its
+  syntax is the shell's. An array is a program and its arguments, with no
+  shell and no quoting: prefer it for anything that has to behave the same
+  everywhere.
+- A table runs `run` (a string or an array), or on a system with its own key
+  (`windows`, `linux` or `macos`) that command instead. `unix` covers both
+  `linux` and `macos`; a system's own key wins over it. A table with no
+  command for the system running is skipped. `cwd` is relative to the
+  directory hooks run in by default (see below), and `env` adds environment
+  variables.
+- A hook runs in the configuration file's directory (with a mod, the game
+  directory), and in no case under Wine. Its standard input is closed; its
+  output is shown as it comes. `--verbose` shows each command before it runs.
+- Hooks run in order, stopping at the first that fails. `pre-build` runs
+  whenever a build starts, even if nothing is out of date. `post-build` runs
+  after the build's output, with the build lock still held, only if every
+  package compiled or was up to date, unless `post-build-on-failure` is set.
+  A hook that exits with a failure status fails the build (exit code 1); one
+  that can't be started is a setup problem (exit code 2). With a mod, both
+  files' hooks run, the game directory's first. `--no-hooks` skips all of them.
+- Hooks get these environment variables: `USAGI_STAGE` (`pre-build` or
+  `post-build`), `USAGI_ROOT`, `USAGI_SYSTEM_DIR`, `USAGI_MOD` and
+  `USAGI_MOD_DIR` (empty without a mod), `USAGI_COMPILER`, `USAGI_TARGET` and
+  `USAGI_VERSION` (empty if not set). `post-build` also gets `USAGI_STATUS`
+  (`success` or `failure`) and `USAGI_COMPILED` and `USAGI_FAILED`, the names of
+  the packages compiled and not compiled, separated by commas.
+
+A configuration file's hooks are code that `usagi build` runs. Only
+`usagi build` does so: the language server and every other command read the
+same files and never run them.
 
 #### Ambiguous object references
 
@@ -450,7 +501,7 @@ In a mod build, locks don't apply to the mod's own packages (the
 `+EditPackages` of its `Default.ini`), which are built in its `System` folder,
 so `locked = ["*"]` protects everything in `<root>/System` without stopping
 the mod from building. A mod's own package left in `<root>/System` is always
-removed (step 3), even if it matches `locked`. Nothing is locked by default.
+removed (step 4), even if it matches `locked`. Nothing is locked by default.
 
 #### Fonts
 
@@ -487,6 +538,7 @@ GDI (see `docs/COMPILER.md`).
 | `--ucc-dumpint` | Export localization with UCC's DumpInt commandlet, one UCC for each package, rather than in-process. |
 | `--debug` | Compile debug packages, for UDebugger. |
 | `--ignore-dependencies` | Don't rebuild the packages after one that changed. |
+| `--no-hooks` | Don't run the commands of `build.pre-build` and `build.post-build` (see [Hooks](#hooks)). |
 | `--no-cache` | With `--compiler=usagi`, compile every out-of-date package, rather than using one compiled before again (see [Reusing compiled packages](#reusing-compiled-packages)). |
 | `--check` | Parse the sources before compiling, and stop if a file doesn't parse. |
 | `--strict` / `--no-strict` | Apply strict rules, or don't (overrides `strict`): with `--check`, a file that permissive parsing would recover from doesn't parse; with `--compiler=usagi`, an object reference that several objects match, or a number whose exponent UCC doesn't read (S026), is an error (see [Ambiguous object references](#ambiguous-object-references)). |
@@ -1882,7 +1934,7 @@ Besides lint codes, a problem's code can be `parse` (a recovered problem),
 |---|---|
 | 0 | Nothing to report. Recovered problems alone don't count, unless `--strict` is used. |
 | 1 | `lint`: a lint problem, or a file that failed to parse; with `--fix`, a problem left after fixing; with `--diff`, a change to show. `parse`: a file that failed to parse. |
-| 1 | `build`: a package failed to compile, or a source file failed to parse. |
+| 1 | `build`: a package failed to compile, a source file failed to parse, or a hook failed. |
 | 1 | `format --check`: a file would change. |
 | 1 | `pkg obj`, `pkg export`, `pkg diff`: an object whose data is malformed. `pkg defaults`: a class whose defaults can't be worked out. `pkg dumpint`: a package whose localization can't be worked out, or whose `.int` file can't be read or written. `pkg diff --exit-code`: the packages differ. |
 | 2 | A usage error, a configuration error or a missing path. `pkg list`, `pkg flags`, `pkg obj`, `pkg defaults`, `pkg dumpint`, `pkg export`, `pkg diff`: a file that can't be read or isn't a valid package; `pkg dumpint`: an output folder that can't be made; `pkg flags`: an official package without `--force`; `pkg obj`, `pkg export`: an object that isn't in the package (for `pkg export`, in any of them) or isn't of the class given, or an invalid object reference; `pkg defaults`: a class that isn't in the package, or a name that isn't a class's; `pkg export`: the same package given twice, or files that can't be written. `pkg diff`: an argument that's neither a file nor a git revision, more than two revisions, a path outside the repository or not in a revision, a package that isn't stored locally (offline, an object in Git LFS that isn't in the cache, or a Git LFS pointer in the working tree), an object without wildcards that's in neither package, or `git` failing to read a file. `build`: a setup problem, such as a missing folder, or a locked package that would have to be rebuilt. `format --check`: a file that couldn't be formatted (without `--check`, such a file is reported, but doesn't fail the run); `format -`: standard input couldn't be formatted. |
@@ -1939,6 +1991,9 @@ compiler = "ucc"          # what compiles the packages: ucc or usagi (experiment
 target = "3369"           # with compiler = "usagi", the UCC build whose code it writes: "3369" or "3374". Default: "3369"
 progress = "auto"         # live progress bars: auto (on a terminal), always or never
 minimum-usagi-version = "0.8.2"  # an older usagi refuses to build (exit code 2)
+pre-build = []            # commands to run before a build; see Hooks
+post-build = []           # commands to run after one
+post-build-on-failure = false  # run post-build even if a package failed to compile
 # Without a mod, the version class is set here (with a mod, in the mod's file):
 # version = "1.2.3"
 # version-class = "MyPackage/Classes/MyBuildManifest.uc"
@@ -2002,8 +2057,8 @@ mod = "MyMod"
 ```
 
 `include`, `exclude`, `strict`, `jobs`, `lint.select`, the `format` settings, `build.wine`,
-`build.compiler`, `build.target`, `build.progress` and `build.minimum-usagi-version` in the mod's file replace the game directory's; `lint.extend-select`, `lint.ignore`,
-`lint.per-path`, `build.locked` and `build.fonts` are added to them. Globs in both files are
+`build.compiler`, `build.target`, `build.progress`, `build.minimum-usagi-version` and `build.post-build-on-failure` in the mod's file replace the game directory's; `lint.extend-select`, `lint.ignore`,
+`lint.per-path`, `build.locked`, `build.fonts`, `build.pre-build` and `build.post-build` are added to them. Globs in both files are
 relative to the game directory. When building a mod, `version` and
 `version-class` can only be set in its file, and `mod`, `root` and `ini` only
 in the game directory's; either mistake is an error. Run `usagi` from the game

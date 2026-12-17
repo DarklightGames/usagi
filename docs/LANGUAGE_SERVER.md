@@ -197,7 +197,8 @@ the packages, reporting a reference that no object matches, or several do.
   precedences. A document that isn't a file takes the first workspace
   folder's. Everything is loaded again when the editor reports that a
   `usagi.toml` changed (`workspace/didChangeWatchedFiles`, which the client
-  registers).
+  registers). The server reads `build.pre-build` and `build.post-build` with
+  the rest of the file, and never runs them: only `usagi build` does.
 - **Text and encoding.** The editor sends decoded text, so the server never
   reads the file. The VS Code extension sets `files.encoding` to
   `iso88591` for UnrealScript, to read files as UCC does. A UTF-16 file is
