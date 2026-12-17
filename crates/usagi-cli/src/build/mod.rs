@@ -22,6 +22,7 @@
 //! lock (see `lock`) before it changes anything.
 
 mod diagnostic;
+pub mod hooks;
 pub use usagi_runtime::ini;
 mod localization;
 mod lock;
@@ -92,6 +93,9 @@ pub struct Options {
     /// Font files and folders, relative to the root, looked in before the
     /// system's (`build.fonts`).
     pub fonts: Vec<PathBuf>,
+    /// The commands to run around the build (`build.pre-build` and
+    /// `build.post-build`), or none with `--no-hooks`.
+    pub hooks: hooks::Hooks,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -265,6 +269,48 @@ pub fn run(options: &Options) -> Result<bool, String> {
         &mut |message| eprintln!("{}", message),
     )?;
 
+    // Hooks run with the lock held, so that no other build starts between
+    // the hooks and the compile.
+    let hooks = &options.hooks;
+    if !hooks.run(hooks::Stage::Pre, &[])? {
+        return Ok(false);
+    }
+    let summary = build(options, &root, sys_dir, &locks)?;
+    let ok = summary.failed.is_empty();
+    if ok || hooks.post_on_failure {
+        let list = |names: &[String]| names.join(",");
+        let extra = [
+            (
+                "USAGI_STATUS".to_string(),
+                if ok { "success" } else { "failure" }.to_string(),
+            ),
+            ("USAGI_COMPILED".to_string(), list(&summary.compiled)),
+            ("USAGI_FAILED".to_string(), list(&summary.failed)),
+        ];
+        if !hooks.run(hooks::Stage::Post, &extra)? {
+            return Ok(false);
+        }
+    }
+    Ok(ok)
+}
+
+/// What a build did, for the post-build hooks.
+#[derive(Default)]
+struct Summary {
+    /// The packages UCC or usagi's compiler compiled.
+    compiled: Vec<String>,
+    /// The packages that were to be compiled, and weren't.
+    failed: Vec<String>,
+}
+
+/// Everything `run` does between the hooks.
+fn build(
+    options: &Options,
+    root: &Path,
+    sys_dir: PathBuf,
+    locks: &Locks,
+) -> Result<Summary, String> {
+    let root = root.to_path_buf();
     if let Some(class_path) = &options.version_class {
         let version = options
             .version
@@ -282,7 +328,7 @@ pub fn run(options: &Options) -> Result<bool, String> {
     let mut reporter = progress::reporter(options.progress, options.verbose, options.color);
     let reporter = reporter.as_mut();
     reporter.finding();
-    let packages = find_out_of_date(&root, &target, &locks, options)?;
+    let packages = find_out_of_date(&root, &target, locks, options)?;
     check_locks(&packages, &target)?;
     let to_compile: Vec<&Package> = packages
         .iter()
@@ -302,12 +348,15 @@ pub fn run(options: &Options) -> Result<bool, String> {
         record_compiler(&mut target.manifest, options);
         target.manifest.write(&target.manifest_path)?;
         reporter.finish(0, 0, up_to_date, None);
-        return Ok(true);
+        return Ok(Summary::default());
     }
 
     reporter.plan(&target.label, &to_compile, up_to_date);
     if options.check && !check_sources(&to_compile, options, reporter)? {
-        return Ok(false);
+        return Ok(Summary {
+            compiled: Vec::new(),
+            failed: names_of(&to_compile),
+        });
     }
     reporter.compile_started();
 
@@ -480,7 +529,20 @@ pub fn run(options: &Options) -> Result<bool, String> {
     let failed = to_compile.len() - compiled.len();
     let ucc_failed = status.filter(|status| failed > 0 && !status.success());
     reporter.finish(compiled.len(), failed, up_to_date, ucc_failed);
-    Ok(failed == 0)
+    Ok(Summary {
+        compiled: names_of(&compiled),
+        failed: names_of(
+            &to_compile
+                .iter()
+                .copied()
+                .filter(|p| !compiled.iter().any(|c| c.name == p.name))
+                .collect::<Vec<_>>(),
+        ),
+    })
+}
+
+fn names_of(packages: &[&Package]) -> Vec<String> {
+    packages.iter().map(|p| p.name.clone()).collect()
 }
 
 /// Compiles `packages` with usagi's compiler, in `EditPackages` order, as

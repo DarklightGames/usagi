@@ -1575,6 +1575,228 @@ fn made(dir: &Path) -> String {
     made
 }
 
+/// A game directory with nothing in it to compile, and `hooks` in its
+/// `[build]`: the hooks run before the build finds that out, so these tests
+/// need no UCC and run on every system.
+fn hook_game(hooks: &str) -> TempDir {
+    project(&[
+        ("usagi.toml", &format!("[build]\n{}", hooks)),
+        ("System/keep", ""),
+        ("sub/keep", ""),
+    ])
+}
+
+fn hook_build(dir: &Path, args: &[&str]) -> (i32, String) {
+    let output = usagi(dir)
+        .args(["build", "--color", "never"])
+        .args(args)
+        .output()
+        .unwrap();
+    let text =
+        String::from_utf8(output.stdout).unwrap() + &String::from_utf8(output.stderr).unwrap();
+    (output.status.code().unwrap(), text)
+}
+
+/// What the hooks wrote to `file`, one line each, without the line ends the
+/// shell gives them.
+fn hook_lines(dir: &Path, file: &str) -> Vec<String> {
+    fs::read_to_string(dir.join(file))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| line.trim().to_string())
+        .collect()
+}
+
+#[test]
+fn hooks_run_through_the_shell_and_directly() {
+    // The binary's path in a TOML literal string, which has no escapes.
+    let exe = env!("CARGO_BIN_EXE_usagi");
+    let dir = hook_game(&format!(
+        r#"pre-build = [
+    {{ unix = "echo $USAGI_STAGE>>hooks.log", windows = "echo %USAGI_STAGE%>>hooks.log" }},
+    ['{exe}', '--version'],
+    {{ unix = "echo $K>>hooks.log", windows = "echo %K%>>hooks.log", cwd = "sub", env = {{ K = "v" }} }},
+    {{ run = "echo run>>hooks.log", linux = "echo linux>>hooks.log", windows = "echo windows>>hooks.log", macos = "echo macos>>hooks.log" }},
+]
+"#
+    ));
+    let (_, out) = hook_build(dir.path(), &["--verbose"]);
+    assert_eq!(
+        hook_lines(dir.path(), "hooks.log"),
+        ["pre-build", &system()]
+    );
+    assert_eq!(hook_lines(&dir.path().join("sub"), "hooks.log"), ["v"]);
+    assert!(out.contains("Running pre-build[0]: "), "{}", out);
+    assert!(out.contains("usagi "), "{}", out);
+}
+
+/// The name of the system's own key in a hook table.
+fn system() -> String {
+    std::env::consts::OS.to_string()
+}
+
+#[test]
+fn a_failing_hook_stops_the_build() {
+    let dir =
+        hook_game("pre-build = [\"echo one>>hooks.log\", \"exit 3\", \"echo never>>hooks.log\"]\n");
+    let (code, out) = hook_build(dir.path(), &[]);
+    assert_eq!(code, 1, "{}", out);
+    assert!(
+        out.contains("build.pre-build[1] failed (exit status 3): exit 3"),
+        "{}",
+        out
+    );
+    assert_eq!(hook_lines(dir.path(), "hooks.log"), ["one"]);
+}
+
+#[test]
+fn a_hook_that_cant_start_is_a_setup_problem() {
+    let dir = hook_game("pre-build = [[\"usagi-no-such-program\"]]\n");
+    let (code, out) = hook_build(dir.path(), &[]);
+    assert_eq!(code, 2, "{}", out);
+    assert!(out.contains("build.pre-build[0]: can't run"), "{}", out);
+}
+
+#[test]
+fn no_hooks_skips_them() {
+    let dir = hook_game("pre-build = [\"echo one>>hooks.log\"]\n");
+    let (_, out) = hook_build(dir.path(), &["--no-hooks"]);
+    assert!(!dir.path().join("hooks.log").exists(), "{}", out);
+}
+
+/// The game's configuration, with `build_extra` in `[build]`.
+#[cfg(unix)]
+fn configure(root: &Path, build_extra: &str) {
+    fs::write(
+        root.join("usagi.toml"),
+        format!("[build]\nmod = \"Mod\"\nwine = \"sh\"\n{}", build_extra),
+    )
+    .unwrap();
+}
+
+#[cfg(unix)]
+fn hook_log(root: &Path) -> String {
+    fs::read_to_string(root.join("hooks.log")).unwrap_or_default()
+}
+
+#[cfg(unix)]
+#[test]
+fn build_runs_hooks_around_the_build() {
+    let dir = game();
+    let root = dir.path();
+    configure(
+        root,
+        r#"pre-build = [
+    "echo pre $USAGI_STAGE mod=$USAGI_MOD compiler=$USAGI_COMPILER >> hooks.log",
+    ["sh", "-c", "echo argv $0 >> hooks.log", "x"],
+    { run = "echo table $K $PWD >> ../hooks.log", cwd = "A", env = { K = "v" } },
+    { windows = "exit 1" },
+]
+post-build = ["echo post $USAGI_STATUS compiled=$USAGI_COMPILED failed=$USAGI_FAILED >> hooks.log"]
+"#,
+    );
+    let (code, out) = build(root, &[]);
+    assert_eq!(code, 0, "{}", out);
+    let log = hook_log(root);
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(lines[0], "pre pre-build mod=Mod compiler=ucc");
+    assert_eq!(lines[1], "argv x");
+    assert!(
+        lines[2].starts_with("table v ") && lines[2].ends_with("/A"),
+        "{}",
+        log
+    );
+    assert_eq!(lines[3], "post success compiled=A,B,C failed=");
+    assert_eq!(made(root), "A\nB\nC\n");
+
+    // With nothing to compile, both still run; `--verbose` shows each.
+    let (code, out) = build(root, &["--verbose"]);
+    assert_eq!(code, 0, "{}", out);
+    assert!(out.contains("Running pre-build[0]: echo pre"), "{}", out);
+    assert!(out.contains("Running post-build[0]: echo post"), "{}", out);
+    assert!(hook_log(root).ends_with("post success compiled= failed=\n"));
+}
+
+#[cfg(unix)]
+#[test]
+fn build_stops_at_a_failing_pre_build_hook() {
+    let dir = game();
+    let root = dir.path();
+    configure(
+        root,
+        "pre-build = [\"exit 3\", \"echo never >> hooks.log\"]\npost-build = [\"echo post >> hooks.log\"]\n",
+    );
+    let (code, out) = build(root, &[]);
+    assert_eq!(code, 1, "{}", out);
+    assert!(
+        out.contains("build.pre-build[0] failed (exit status 3): exit 3"),
+        "{}",
+        out
+    );
+    assert_eq!(hook_log(root), "");
+    assert_eq!(made(root), "");
+
+    // A hook that can't be started is a setup problem.
+    configure(root, "pre-build = [[\"usagi-no-such-program\"]]\n");
+    let (code, out) = build(root, &[]);
+    assert_eq!(code, 2, "{}", out);
+    assert!(out.contains("build.pre-build[0]: can't run"), "{}", out);
+
+    // `--no-hooks` skips them.
+    configure(root, "pre-build = [\"exit 3\"]\n");
+    let (code, out) = build(root, &["--no-hooks"]);
+    assert_eq!(code, 0, "{}", out);
+}
+
+#[cfg(unix)]
+#[test]
+fn build_runs_post_build_hooks_after_a_failure_only_if_asked() {
+    let dir = game();
+    let root = dir.path();
+    fs::write(
+        root.join("A/Classes/Broken.uc"),
+        "class Broken extends Object;\n",
+    )
+    .unwrap();
+    configure(
+        root,
+        "post-build = [\"echo post $USAGI_STATUS failed=$USAGI_FAILED >> hooks.log\"]\n",
+    );
+    let (code, out) = build(root, &[]);
+    assert_eq!(code, 1, "{}", out);
+    assert_eq!(hook_log(root), "");
+
+    configure(
+        root,
+        "post-build-on-failure = true\npost-build = [\"echo post $USAGI_STATUS failed=$USAGI_FAILED >> hooks.log\", \"exit 4\"]\n",
+    );
+    let (code, out) = build(root, &[]);
+    assert_eq!(code, 1, "{}", out);
+    let log = hook_log(root);
+    assert!(log.starts_with("post failure failed=A"), "{}", log);
+    assert!(
+        out.contains("build.post-build[1] failed (exit status 4)"),
+        "{}",
+        out
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn build_runs_the_hooks_of_a_mods_configuration_after_the_games() {
+    let dir = game();
+    let root = dir.path();
+    configure(root, "pre-build = [\"echo game >> hooks.log\"]\n");
+    fs::write(
+        root.join("Mod/usagi.toml"),
+        "[build]\npre-build = [\"echo mod >> hooks.log\"]\n",
+    )
+    .unwrap();
+    let (code, out) = build(root, &[]);
+    assert_eq!(code, 0, "{}", out);
+    assert_eq!(hook_log(root), "game\nmod\n");
+}
+
 #[cfg(unix)]
 #[test]
 fn build_compiles_only_what_changed() {

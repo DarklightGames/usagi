@@ -693,6 +693,10 @@ pub struct BuildArgs {
     #[arg(long)]
     pub ignore_dependencies: bool,
 
+    /// Don't run the commands of `build.pre-build` and `build.post-build`.
+    #[arg(long)]
+    pub no_hooks: bool,
+
     /// With `--compiler=usagi`, compile every package, rather than using a
     /// package compiled before again when nothing it was made from has
     /// changed.

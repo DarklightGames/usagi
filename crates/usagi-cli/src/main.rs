@@ -290,6 +290,9 @@ fn run(cli: Cli) -> Result<bool, String> {
             config::check_usagi_version(&config, env!("CARGO_PKG_VERSION"))
                 .map_err(|ConfigError(e)| e)?;
             let build = &config.file.build;
+            let compiler = args.compiler.or(build.compiler).unwrap_or_default();
+            let target = args.target.or(build.target).unwrap_or_default();
+            let hooks = hooks_for(&config, &root, mod_name.as_deref(), compiler, target, args);
             build::run(&build::Options {
                 root,
                 mod_name,
@@ -299,8 +302,8 @@ fn run(cli: Cli) -> Result<bool, String> {
                 break_lock: args.break_lock,
                 dumpint: args.dumpint,
                 ucc_dumpint: args.ucc_dumpint,
-                compiler: args.compiler.or(build.compiler).unwrap_or_default(),
-                target: args.target.or(build.target).unwrap_or_default(),
+                compiler,
+                target,
                 debug: args.debug,
                 ignore_dependencies: args.ignore_dependencies,
                 cache: !args.no_cache,
@@ -321,8 +324,49 @@ fn run(cli: Cli) -> Result<bool, String> {
                 version: build.version.clone(),
                 version_class: build.version_class.clone(),
                 fonts: build.fonts.clone(),
+                hooks,
             })
         }
+    }
+}
+
+/// The hooks `usagi build` runs, with the environment they run in: none with
+/// `--no-hooks`.
+fn hooks_for(
+    config: &config::LoadedConfig,
+    root: &std::path::Path,
+    mod_name: Option<&str>,
+    compiler: cli::Compiler,
+    target: cli::Target,
+    args: &cli::BuildArgs,
+) -> build::hooks::Hooks {
+    let build = &config.file.build;
+    let (pre, post) = if args.no_hooks {
+        (Vec::new(), Vec::new())
+    } else {
+        (build.pre_build.clone(), build.post_build.clone())
+    };
+    let path = build::hooks::env_path;
+    let mod_dir = mod_name.map(|name| root.join(name));
+    let env = [
+        ("USAGI_ROOT", path(root)),
+        ("USAGI_SYSTEM_DIR", path(&root.join("System"))),
+        ("USAGI_MOD", mod_name.unwrap_or_default().to_string()),
+        (
+            "USAGI_MOD_DIR",
+            mod_dir.as_deref().map(path).unwrap_or_default(),
+        ),
+        ("USAGI_COMPILER", compiler.name().to_string()),
+        ("USAGI_TARGET", target.name().to_string()),
+        ("USAGI_VERSION", build.version.clone().unwrap_or_default()),
+    ];
+    build::hooks::Hooks {
+        pre,
+        post,
+        post_on_failure: build.post_build_on_failure.unwrap_or(false),
+        dir: config.dir.clone(),
+        env: env.map(|(k, v)| (k.to_string(), v)).to_vec(),
+        verbose: args.verbose,
     }
 }
 
