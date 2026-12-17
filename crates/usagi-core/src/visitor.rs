@@ -982,7 +982,21 @@ impl Visit for AstNode<Expression> {
                 check_dyadic_expression(self, lhs, verb, rhs, visitor);
                 for (operand, is_lhs) in [(lhs, true), (rhs, false)] {
                     check_parenthesized_operand(verb, operand, is_lhs, visitor);
-                    operand.visit(visitor);
+                    match &operand.data {
+                        // UCC compiles the first operand of an expression
+                        // with the type the expression must have, and
+                        // parentheses pass it inside: in `I = (F / G) / 2`
+                        // the quotient is made an `int` before `/ 2`, which
+                        // is then an `int` division. Without them, it's a
+                        // `float` one. So parentheses on the left of any
+                        // operator but a logical one aren't reported.
+                        Expression::ParentheticalExpression(inner)
+                            if is_lhs && !is_logical(verb) =>
+                        {
+                            inner.visit(visitor)
+                        }
+                        _ => operand.visit(visitor),
+                    }
                 }
             }
             Expression::Call { operand, arguments } => {
@@ -1066,14 +1080,23 @@ impl Visit for AstNode<Expression> {
     }
 }
 
+/// Whether `verb` is `&&`, `^^` or `||`, whose operands are `bool`.
+fn is_logical(verb: &DyadicVerb) -> bool {
+    matches!(
+        verb,
+        DyadicVerb::LogicalAnd | DyadicVerb::LogicalOr | DyadicVerb::LogicalExclusiveOr
+    )
+}
+
 /// Reports parentheses around a binary expression that is an operand of
-/// `verb` and would be grouped the same without them. Only where they don't
-/// help the reader either: a comparison or arithmetic in a logical operator
-/// (`A || (B != None)`), or the same operator grouped as it would be anyway
-/// (`(A + B) + C`, and `A || (B || C)` for `&&` and `||`, which are
-/// associative). `(A && B) || C` and `A + (B * C)` are left alone. The
-/// parentheses around an operand of an assignment are reported by the
-/// statement (see `CodeStatement::Expression`).
+/// `verb`, a logical operator, and would be grouped the same without them:
+/// a comparison (`A || (B != None)`), or the same operator (`(A && B) && C`,
+/// and `A || (B || C)` for `&&` and `||`, which are associative). Only in
+/// a logical operator, where everything is `bool`: elsewhere they can change
+/// a type (see the `DyadicExpression` arm of `visit`). `(A && B) || C` is
+/// left alone, since it reads better with them. The parentheses around an
+/// operand of an assignment are reported by the statement (see
+/// `CodeStatement::Expression`).
 fn check_parenthesized_operand(
     verb: &DyadicVerb,
     operand: &AstNode<Expression>,
@@ -1089,21 +1112,14 @@ fn check_parenthesized_operand(
     else {
         return;
     };
-    if verb.is_assignment() || inner_verb.is_assignment() {
+    if !is_logical(verb) {
         return;
     }
-    let logical = |v: &DyadicVerb| {
-        matches!(
-            v,
-            DyadicVerb::LogicalAnd | DyadicVerb::LogicalOr | DyadicVerb::LogicalExclusiveOr
-        )
-    };
-    let outer = visitor.precedences.of(verb);
-    let tighter = visitor.precedences.of(inner_verb) < outer;
+    let tighter = visitor.precedences.of(inner_verb) < visitor.precedences.of(verb);
     let redundant = if inner_verb == verb {
-        is_lhs || matches!(verb, DyadicVerb::LogicalAnd | DyadicVerb::LogicalOr)
+        is_lhs || *verb != DyadicVerb::LogicalExclusiveOr
     } else {
-        logical(verb) && !logical(inner_verb) && tighter
+        !is_logical(inner_verb) && tighter
     };
     if redundant {
         let fix = unwrap_parentheses(operand.span, inner, visitor);

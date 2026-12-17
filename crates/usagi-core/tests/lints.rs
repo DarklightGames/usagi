@@ -368,9 +368,12 @@ fn redundant_parentheses_around_binary_operands() {
         "if ((A > 0) && B) {}",
         "if (A ^^ (B + 1 > 2)) {}",
         // The same operator, grouped as it would be anyway.
-        "A = (A + B) + C;",
+        "if ((A && B) && C) {}",
         "if (A || (B || C)) {}",
         "if (A && (B && C)) {}",
+        "if ((A ^^ B) ^^ C) {}",
+        // On the right of an operator they can't change a type.
+        "A = B / (C);",
     ] {
         assert_lint("R002", body);
     }
@@ -383,6 +386,13 @@ fn redundant_parentheses_around_binary_operands() {
         "A = B - (C - 1);",
         "A = B + (C - 1);",
         "if (A != (B || C)) {}",
+        "if (A ^^ (B ^^ C)) {}",
+        // On the left of an operator that isn't logical, they pass the type
+        // the expression must have inside: `(F / G)` is made an `int`
+        // before `/ 2`.
+        "I = (F / G) / 2;",
+        "I = (F) / 2;",
+        "A = (A + B) + C;",
     ] {
         assert_no_lint("R002", body);
     }
@@ -1479,8 +1489,8 @@ fn redundancy_fixes() {
     );
     assert_fix(
         "R002",
-        &class_with("    A = (-I);\n    A = (++I) * 2;\n"),
-        &class_with("    A = -I;\n    A = ++I * 2;\n"),
+        &class_with("    A = (-I);\n    A = 2 * (++I);\n"),
+        &class_with("    A = -I;\n    A = 2 * ++I;\n"),
     );
     // Around a unary expression that's the operand of `.`, `[]`, a call or
     // a postfix operator, parentheses matter.
