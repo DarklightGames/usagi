@@ -216,7 +216,7 @@ applied only with `--unsafe-fixes` as well, and an editor may offer them.
 | Code | Name | Severity | Fix | Reports |
 |---|---|---|---|---|
 | R001 | `empty-statement` | Warning | Sometimes | A lone `;`. |
-| R002 | `redundant-parentheses` | Warning | Sometimes | Parentheses that don't change the meaning of an expression. Parentheses around a unary expression that is the operand of `.`, `[]`, a call or another unary operator are needed, e.g. `(-A).B` and `-(-A)`, so they aren't reported. The fix isn't offered when a comment is inside the parentheses. |
+| R002 | `redundant-parentheses` | Warning | Sometimes | Parentheses that don't change the meaning of an expression. Parentheses around a unary expression that is the operand of `.`, `[]`, a call or another unary operator are needed, e.g. `(-A).B` and `-(-A)`, so they aren't reported. Parentheses around a binary expression that is an operand of another are reported only where they change nothing and don't help the reader: a comparison or arithmetic in `&&`, `^^` or `\|\|` (`A \|\| (B != None)`), or the same operator grouped as it would be anyway (`(A + B) + C`, `A \|\| (B \|\| C)`). Whether they change the grouping is decided by the operators' precedences, as the file was parsed. `(A && B) \|\| C` and `A + (B * C)` aren't reported. The fix isn't offered when a comment is inside the parentheses. |
 | R003 | `duplicate-modifier` | Warning | Yes | The same modifier more than once on a class, variable or function. |
 | R004 | `redundant-default-value` | Warning | Sometimes | A `defaultproperties` value equal to the type's zero value. |
 | R005 | `empty-defaultproperties` | Warning | Sometimes | An empty `defaultproperties` block. |
