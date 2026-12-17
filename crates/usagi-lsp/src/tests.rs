@@ -2102,7 +2102,10 @@ fn the_outline_from_the_last_tree() {
                     Sleep(1);\n\
                 }\n";
     client.open(&foo, text);
-    client.diagnostics();
+    // Asked before the first parse is done, the outline waits for it,
+    // rather than answering with nothing the editor would keep.
+    let mut lines = Vec::new();
+    flat(&outline(&mut client).unwrap(), &mut lines, 0);
     // (name, kind, detail, range, children), flattened depth first.
     fn flat(symbols: &[DocumentSymbol], out: &mut Vec<String>, depth: usize) {
         for s in symbols {
@@ -2122,8 +2125,6 @@ fn the_outline_from_the_last_tree() {
             flat(s.children.as_deref().unwrap_or_default(), out, depth + 1);
         }
     }
-    let mut lines = Vec::new();
-    flat(&outline(&mut client).unwrap(), &mut lines, 0);
     let expected = [
         format!(
             "Foo {:?} Some(\"extends Actor\") 0:0-12:0",

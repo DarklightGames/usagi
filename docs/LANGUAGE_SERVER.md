@@ -396,7 +396,11 @@ the packages, reporting a reference that no object matches, or several do.
      or function's type, or what a class or state extends. While the file
      is broken, a symbol whose name an edit has touched is left out with
      what it holds, and a declaration an edit changed inside stretches over
-     the edit (`Edits::forward_near`), so typing in a function keeps it;
+     the edit (`Edits::forward_near`), so typing in a function keeps it.
+     A request for a file that hasn't parsed yet waits for its first parse
+     (or its close) rather than answering with nothing: VS Code keeps an
+     empty outline until the next edit, leaving breadcrumbs and sticky
+     scroll without the class's functions;
    - hover and go-to-definition across the project (built), in
      `classes.rs`, for what the file's table can't resolve: an inherited
      name (`unresolved_uses`), another object's member (`member_uses`:
