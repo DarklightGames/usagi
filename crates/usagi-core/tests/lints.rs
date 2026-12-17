@@ -360,6 +360,47 @@ fn redundant_parentheses_are_reported_once() {
     assert_no_lint("R002", "A = (Z + 1) * 2;");
 }
 
+#[test]
+fn redundant_parentheses_around_binary_operands() {
+    // A comparison or arithmetic in a logical operator, which binds tighter.
+    for body in [
+        "if (A == 0 || !G() || (B != None) || (C != None)) {}",
+        "if ((A > 0) && B) {}",
+        "if (A ^^ (B + 1 > 2)) {}",
+        // The same operator, grouped as it would be anyway.
+        "if ((A && B) && C) {}",
+        "if (A || (B || C)) {}",
+        "if (A && (B && C)) {}",
+        "if ((A ^^ B) ^^ C) {}",
+        // On the right of an operator they can't change a type.
+        "A = B / (C);",
+    ] {
+        assert_lint("R002", body);
+    }
+    for body in [
+        // Mixing `&&` and `||`, or arithmetic operators, reads better with them.
+        "if ((A && B) || C) {}",
+        "A = B + (C * 2);",
+        // Needed: these would group differently without them.
+        "if ((A || B) && C) {}",
+        "A = B - (C - 1);",
+        "A = B + (C - 1);",
+        "if (A != (B || C)) {}",
+        "if (A ^^ (B ^^ C)) {}",
+        // On the left of an operator that isn't logical, they pass the type
+        // the expression must have inside: `(F / G)` is made an `int`
+        // before `/ 2`.
+        "I = (F / G) / 2;",
+        "I = (F) / 2;",
+        "A = (A + B) + C;",
+    ] {
+        assert_no_lint("R002", body);
+    }
+    // One problem for each pair of parentheses, with a fix.
+    let source = function("", "if (A || (B != None) || (C != None)) {}");
+    assert_eq!(only(&["R002"], &source), vec!["R002", "R002"]);
+}
+
 // Naming
 
 #[test]
@@ -1448,8 +1489,8 @@ fn redundancy_fixes() {
     );
     assert_fix(
         "R002",
-        &class_with("    A = (-I);\n    A = (++I) * 2;\n"),
-        &class_with("    A = -I;\n    A = ++I * 2;\n"),
+        &class_with("    A = (-I);\n    A = 2 * (++I);\n"),
+        &class_with("    A = -I;\n    A = 2 * ++I;\n"),
     );
     // Around a unary expression that's the operand of `.`, `[]`, a call or
     // a postfix operator, parentheses matter.

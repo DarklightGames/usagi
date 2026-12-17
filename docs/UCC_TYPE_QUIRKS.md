@@ -52,6 +52,19 @@ entry when it, or the corpus, turns one up.
   case was seen. usagi: a `None` subject isn't checked. Found by the
   mutation test.
 
+- **Parentheses pass the type an expression must have inside.** The first
+  operand of an expression is compiled with the expression's required type,
+  and `(` compiles what's inside with that type too (`Src/UnScrCom.cpp`,
+  `CompileExpr`, `Parenthesis. Recursion will handle all error checking`),
+  where an operator's right operand gets none. So with `I` an `int`,
+  `I = (F / G) / 2` makes the quotient an `int` before `/ 2`, which is an
+  `int` division, while `I = F / G / 2` is a `float` division made an `int`
+  at the end. Parentheses on the left of an operator can matter, even
+  around a single value. usagi: R002 doesn't report them there, except in
+  `&&`, `^^` and `||`, whose operands are all `bool`. Found by comparing
+  Darkest Hour's bytecode before and after R002's fixes
+  (`DHConstructionProxy.uc`).
+
 ## Names
 
 - **A class hides a struct or enum of the same name** (`FindObject` before

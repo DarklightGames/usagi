@@ -1508,7 +1508,7 @@ pub fn parse_program_with_precedences(
     let mut symbols = SymbolTable::build(&program);
     symbols.set_lines(|offset| lines.line(offset));
     let comments = crate::source::comment_ranges(contents);
-    let mut visitor = Visitor::new(contents, &symbols, &comments);
+    let mut visitor = Visitor::new(contents, &symbols, &comments, precedences);
     program.visit(&mut visitor);
     visitor.check_comments();
     let mut errors = recovered;

@@ -1,6 +1,7 @@
 use crate::ast::*;
 use crate::fix::{Edit, Fix, line_aware_deletion};
 use crate::lint::{FixAvailability, Lint};
+use crate::operators::Precedences;
 use crate::parser::ProgramError;
 
 use crate::symbols::{
@@ -72,6 +73,9 @@ pub struct Visitor<'a> {
     symbols: &'a SymbolTable,
     /// The byte ranges of the comments, in order.
     comments: &'a [std::ops::Range<usize>],
+    /// The precedences the file was parsed with, which decide whether
+    /// parentheses around a binary expression change its grouping.
+    precedences: &'a Precedences,
     code: CodeContext,
 }
 
@@ -80,12 +84,14 @@ impl<'a> Visitor<'a> {
         contents: &'a str,
         symbols: &'a SymbolTable,
         comments: &'a [std::ops::Range<usize>],
+        precedences: &'a Precedences,
     ) -> Visitor<'a> {
         Visitor {
             contents,
             errors: vec![],
             symbols,
             comments,
+            precedences,
             code: CodeContext::default(),
         }
     }
@@ -974,8 +980,24 @@ impl Visit for AstNode<Expression> {
             }
             Expression::DyadicExpression { lhs, verb, rhs } => {
                 check_dyadic_expression(self, lhs, verb, rhs, visitor);
-                lhs.visit(visitor);
-                rhs.visit(visitor);
+                for (operand, is_lhs) in [(lhs, true), (rhs, false)] {
+                    check_parenthesized_operand(verb, operand, is_lhs, visitor);
+                    match &operand.data {
+                        // UCC compiles the first operand of an expression
+                        // with the type the expression must have, and
+                        // parentheses pass it inside: in `I = (F / G) / 2`
+                        // the quotient is made an `int` before `/ 2`, which
+                        // is then an `int` division. Without them, it's a
+                        // `float` one. So parentheses on the left of any
+                        // operator but a logical one aren't reported.
+                        Expression::ParentheticalExpression(inner)
+                            if is_lhs && !is_logical(verb) =>
+                        {
+                            inner.visit(visitor)
+                        }
+                        _ => operand.visit(visitor),
+                    }
+                }
             }
             Expression::Call { operand, arguments } => {
                 if let Some(name) = called_name(self) {
@@ -1055,6 +1077,58 @@ impl Visit for AstNode<Expression> {
                 expression.visit(visitor)
             }
         }
+    }
+}
+
+/// Whether `verb` is `&&`, `^^` or `||`, whose operands are `bool`.
+fn is_logical(verb: &DyadicVerb) -> bool {
+    matches!(
+        verb,
+        DyadicVerb::LogicalAnd | DyadicVerb::LogicalOr | DyadicVerb::LogicalExclusiveOr
+    )
+}
+
+/// Reports parentheses around a binary expression that is an operand of
+/// `verb`, a logical operator, and would be grouped the same without them:
+/// a comparison (`A || (B != None)`), or the same operator (`(A && B) && C`,
+/// and `A || (B || C)` for `&&` and `||`, which are associative). Only in
+/// a logical operator, where everything is `bool`: elsewhere they can change
+/// a type (see the `DyadicExpression` arm of `visit`). `(A && B) || C` is
+/// left alone, since it reads better with them. The parentheses around an
+/// operand of an assignment are reported by the statement (see
+/// `CodeStatement::Expression`).
+fn check_parenthesized_operand(
+    verb: &DyadicVerb,
+    operand: &AstNode<Expression>,
+    is_lhs: bool,
+    visitor: &mut Visitor,
+) {
+    let Expression::ParentheticalExpression(inner) = &operand.data else {
+        return;
+    };
+    let Expression::DyadicExpression {
+        verb: inner_verb, ..
+    } = &inner.data
+    else {
+        return;
+    };
+    if !is_logical(verb) {
+        return;
+    }
+    let tighter = visitor.precedences.of(inner_verb) < visitor.precedences.of(verb);
+    let redundant = if inner_verb == verb {
+        is_lhs || *verb != DyadicVerb::LogicalExclusiveOr
+    } else {
+        !is_logical(inner_verb) && tighter
+    };
+    if redundant {
+        let fix = unwrap_parentheses(operand.span, inner, visitor);
+        visitor.report_with_optional_fix(
+            Lint::RedundantParentheses,
+            "Redundant parenthetical expression",
+            inner.span,
+            fix,
+        )
     }
 }
 
