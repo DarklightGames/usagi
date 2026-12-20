@@ -99,8 +99,8 @@ The index is also built when a lint that looks at other classes is selected
 `S020 unassigned-out-argument`, `S023 default-as-out-argument`,
 `S024 implicit-narrowing`, `R019 redundant-default-property`,
 `R020 unused-function`, `R021 unused-variable`,
-`R022 variable-set-but-never-read`, `R023 unused-const`, and `C022 undeclared-name`,
-`C023 missing-argument`, `C024 too-many-arguments`,
+`R022 variable-set-but-never-read`, `R023 unused-const`, `P002 could-be-const`, and
+`C022 undeclared-name`, `C023 missing-argument`, `C024 too-many-arguments`,
 `C025 type-mismatch`, `C026 unresolved-object-reference` and
 `S025 ambiguous-object-reference`, which are selected by default, so the index
 is built by default). Those lints but C022 to C026 and S025 are **opt-in**, as is

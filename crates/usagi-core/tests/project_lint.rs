@@ -3358,3 +3358,446 @@ fn a_states_const_used_by_a_subclasss_state() {
     );
     assert_eq!(unused_consts(&[OBJECT, parent], "P"), ["DELAY", "STEP"]);
 }
+
+// P002 could-be-const.
+
+/// The `(name, message)` of each P002 problem in the last source.
+fn consts(sources: &[&str]) -> Vec<(String, String)> {
+    let p = project(sources);
+    let last = sources.last().unwrap();
+    let class = p.classes().last().unwrap();
+    project_lint::lint(&p, class, last)
+        .into_iter()
+        .filter(|e| e.lint == Some(Lint::CouldBeConst))
+        .map(|e| (last[e.span.start..e.span.end].to_string(), e.message))
+        .collect()
+}
+
+/// The names of the variables of the last source that could be consts.
+fn const_names(sources: &[&str]) -> Vec<String> {
+    consts(sources).into_iter().map(|(name, _)| name).collect()
+}
+
+const CORE: &str = "class Object;\n\
+    struct Vector { var float X, Y, Z; };\n\
+    struct Rotator { var int Pitch, Yaw, Roll; };\n\
+    struct Range { var float Min, Max; };\n\
+    enum EColor { C_Red, C_Blue };\n\
+    native function GetAxes(rotator A, out vector X, out vector Y, out vector Z);\n\
+    native function Log(coerce string S);\n";
+
+const GUN: &str = "class Gun extends Object;\n\
+    var float Speed;\n\
+    var int Ammo;\n\
+    var bool bAuto;\n\
+    var byte Mode;\n\
+    var string Label;\n\
+    var name Kind;\n\
+    var vector Offset;\n\
+    var rotator Aim;\n\
+    var range Spread;\n\
+    var int Logged;\n\
+    var int Unset;\n\
+    var int Assigned;\n\
+    var int Compound;\n\
+    var int Stepped;\n\
+    var int StepStatement;\n\
+    var vector Moved;\n\
+    var vector Axis;\n\
+    var int Indexed[2];\n\
+    var array<int> Dynamic;\n\
+    var int ReadDefault;\n\
+    var int WrittenDefault;\n\
+    var() int Editable;\n\
+    var config int Configured;\n\
+    var localized string Text;\n\
+    var travel int Traveled;\n\
+    var int Replicated;\n\
+    var Object Thing;\n\
+    var EColor Color;\n\
+    var int Overridden;\n\
+    var int SetByOther;\n\
+    var vector NudgedByOther;\n\
+    var int DefaultReadByOther;\n\
+    var int GivenToUnknown;\n\
+    replication { reliable if (true) Replicated; }\n\
+    function F()\n\
+    {\n\
+    \x20   local vector Y, Z;\n\
+    \x20   local int I;\n\
+    \x20   Assigned = 1;\n\
+    \x20   Compound += 1;\n\
+    \x20   I = Stepped++;\n\
+    \x20   StepStatement++;\n\
+    \x20   Moved.X = 1;\n\
+    \x20   GetAxes(Aim, Axis, Y, Z);\n\
+    \x20   Log(Logged);\n\
+    \x20   I = Default.ReadDefault;\n\
+    \x20   Default.WrittenDefault = 2;\n\
+    \x20   Mystery(GivenToUnknown);\n\
+    \x20   I = Speed + Ammo + Mode + Offset.X + Spread.Min;\n\
+    \x20   if (bAuto) Log(Label $ Kind);\n\
+    }\n\
+    defaultproperties\n\
+    {\n\
+    \x20   Speed=5\n\
+    \x20   Ammo=30\n\
+    \x20   bAuto=True\n\
+    \x20   Mode=2\n\
+    \x20   Label=\"Rifle \\\"X\\\" \\\\\"\n\
+    \x20   Kind=Rifle\n\
+    \x20   Offset=(X=1,Y=-2.5,Z=0.125)\n\
+    \x20   Aim=(Yaw=16384)\n\
+    \x20   Spread=(Min=0.5,Max=2)\n\
+    \x20   Logged=7\n\
+    \x20   Assigned=1\n\
+    \x20   Compound=1\n\
+    \x20   Stepped=1\n\
+    \x20   StepStatement=1\n\
+    \x20   Moved=(X=1)\n\
+    \x20   Axis=(X=1)\n\
+    \x20   Indexed(0)=1\n\
+    \x20   Dynamic(0)=1\n\
+    \x20   ReadDefault=1\n\
+    \x20   WrittenDefault=1\n\
+    \x20   Editable=1\n\
+    \x20   Configured=1\n\
+    \x20   Text=\"Hi\"\n\
+    \x20   Traveled=1\n\
+    \x20   Replicated=1\n\
+    \x20   Thing=Object'Core.Object'\n\
+    \x20   Color=C_Blue\n\
+    \x20   Overridden=1\n\
+    \x20   SetByOther=1\n\
+    \x20   NudgedByOther=(X=1)\n\
+    \x20   DefaultReadByOther=1\n\
+    \x20   GivenToUnknown=1\n\
+    }\n";
+
+const GUN_USER: &str = "class Shooter extends Object;\n\
+    function F(Gun G)\n\
+    {\n\
+    \x20   local int I;\n\
+    \x20   G.SetByOther = 2;\n\
+    \x20   G.NudgedByOther.X = 2;\n\
+    \x20   I = class'Gun'.default.DefaultReadByOther;\n\
+    }\n";
+
+const GUN_CHILD: &str = "class Pistol extends Gun;\n\
+    defaultproperties\n\
+    {\n\
+    \x20   Overridden=2\n\
+    }\n";
+
+#[test]
+fn variables_only_their_defaults_set() {
+    assert_eq!(
+        const_names(&[CORE, GUN_USER, GUN_CHILD, GUN]),
+        [
+            "Speed", "Ammo", "bAuto", "Mode", "Label", "Kind", "Offset", "Aim", "Logged"
+        ]
+    );
+}
+
+#[test]
+fn the_message_gives_the_const() {
+    let messages: Vec<String> = consts(&[CORE, GUN_USER, GUN_CHILD, GUN])
+        .into_iter()
+        .map(|(_, message)| message)
+        .collect();
+    let literal = |message: &str| {
+        let start = message.find("`const ").unwrap() + 1;
+        let end = start + message[start..].find(";`").unwrap();
+        message[start..end].to_string()
+    };
+    assert_eq!(
+        messages.iter().map(|m| literal(m)).collect::<Vec<_>>(),
+        [
+            "const SPEED = 5.0",
+            "const AMMO = 30",
+            "const AUTO = true",
+            "const MODE = 2",
+            "const LABEL = \"Rifle \\\"X\\\" \\\\\"",
+            "const KIND = 'Rifle'",
+            "const OFFSET = vect(1.0, -2.5, 0.125)",
+            "const AIM = rot(0, 16384, 0)",
+            "const LOGGED = 7",
+        ]
+    );
+    assert_eq!(
+        messages[0],
+        "`Speed` is only set in `defaultproperties`, and never changed: it could be \
+         `const SPEED = 5.0;`, which takes no space in each object"
+    );
+    assert!(
+        messages[2]
+            .ends_with("; it's always `true`, so code that tests it always goes the same way"),
+        "{}",
+        messages[2]
+    );
+}
+
+#[test]
+fn could_be_const_leaves_out() {
+    // Without the whole chain, a parent's code may change it.
+    let orphan = "class Orphan extends Missing;\nvar int A;\ndefaultproperties\n{\n    A=1\n}\n";
+    assert!(const_names(&[CORE, orphan]).is_empty());
+    // Native code may change a native class's variables.
+    let native = "class N extends Object native;\nvar int A;\ndefaultproperties\n{\n    A=1\n}\n";
+    assert!(const_names(&[CORE, native]).is_empty());
+    // A `Begin Object` block's property is matched by name.
+    let gun = "class Gun extends Object;\nvar int A;\nvar int B;\n\
+        defaultproperties\n{\n    A=1\n    B=1\n}\n";
+    let maker = "class Maker extends Object;\n\
+        defaultproperties\n{\n    Begin Object Class=Gun Name=G\n        A=2\n    End Object\n}\n";
+    assert_eq!(const_names(&[CORE, maker, gun]), ["B"]);
+    // A use of a member of something whose type isn't known may be of any
+    // variable of that name.
+    let user =
+        "class User extends Object;\nfunction F() { Mystery().A = 2; X = Unknown.default.B; }\n";
+    assert!(const_names(&[CORE, user, gun]).is_empty());
+    // An argument that isn't `out` doesn't change it; a cast isn't a call.
+    let cast = "class Gun extends Object;\nvar int A;\n\
+        function F() { local Object O; O = Gun(A); }\n\
+        defaultproperties\n{\n    A=1\n}\n";
+    assert_eq!(const_names(&[CORE, cast]), ["A"]);
+    // A suppression comment works as for other project lints.
+    let quiet = "class Q extends Object;\n// usagi: ignore[P002]\nvar int A;\n\
+        defaultproperties\n{\n    A=1\n}\n";
+    assert!(const_names(&[CORE, quiet]).is_empty());
+}
+
+#[test]
+fn could_be_const_needs_a_literal() {
+    let core = format!("{CORE}struct Plane {{ var float X, W; }};\n");
+    let gun = "class Gun extends Object;\n\
+        var bool bOff;\n\
+        var float Huge;\n\
+        var vector Far;\n\
+        var Plane Flat;\n\
+        var name Quoted;\n\
+        defaultproperties\n\
+        {\n\
+        \x20   bOff=False\n\
+        \x20   Huge=1e39\n\
+        \x20   Far=(X=1e39)\n\
+        \x20   Flat=(W=1)\n\
+        \x20   Quoted=\"Rif'le\"\n\
+        }\n";
+    // A float too big to hold has no literal; nor has a struct but
+    // `Object`'s `Vector`, `Rotator` and `Range`, nor a name with a quote.
+    assert_eq!(const_names(&[&core, gun]), ["bOff"]);
+    // A `Vector` of another class's isn't the one `vect` makes.
+    let own = "class Own extends Object;\n\
+        struct Vector { var float X, Y, Z; };\n\
+        var Vector V;\n\
+        defaultproperties\n{\n    V=(X=1)\n}\n";
+    assert!(const_names(&[CORE, own]).is_empty());
+}
+
+/// The last source with P002's fixes applied, and the names of the
+/// variables reported without one.
+fn make_consts(sources: &[&str]) -> (String, Vec<String>) {
+    let p = project(sources);
+    let last = sources.last().unwrap();
+    let class = p.classes().last().unwrap();
+    let errors: Vec<_> = project_lint::lint(&p, class, last)
+        .into_iter()
+        .filter(|e| e.lint == Some(Lint::CouldBeConst))
+        .collect();
+    let fixes: Vec<_> = errors.iter().filter_map(|e| e.fix.as_ref()).collect();
+    for fix in &fixes {
+        assert_eq!(fix.applicability, Applicability::Unsafe);
+    }
+    let unfixed = (errors.iter())
+        .filter(|e| e.fix.is_none())
+        .map(|e| last[e.span.start..e.span.end].to_string())
+        .collect();
+    (usagi_core::fix::apply(last, fixes).0, unfixed)
+}
+
+/// [`make_consts`] again until nothing changes: each fix takes the lines
+/// from the declaration to `defaultproperties`, so one is applied a time.
+fn make_all_consts(sources: &[&str]) -> String {
+    let (head, last) = sources.split_at(sources.len() - 1);
+    let mut text = last[0].to_string();
+    loop {
+        let mut all = head.to_vec();
+        all.push(&text);
+        let (fixed, _) = make_consts(&all);
+        if fixed == text {
+            return text;
+        }
+        text = fixed;
+    }
+}
+
+#[test]
+fn making_a_variable_a_const() {
+    let gun = "class Gun extends Object;\n\
+        var float Speed; // how fast\n\
+        var bool bUseFlash;\n\
+        var int A, MaxAmmo, C;\n\
+        var int First, Last;\n\
+        function F(Gun G)\n\
+        {\n\
+        \x20   local float X;\n\
+        \x20   X = Speed * Self.Speed + G.Speed + MaxAmmo + First + Last;\n\
+        \x20   if (bUseFlash) X = 0;\n\
+        \x20   A = 1;\n\
+        \x20   C = 1;\n\
+        }\n\
+        defaultproperties\n\
+        {\n\
+        \x20   Speed=5\n\
+        \x20   bUseFlash=True\n\
+        \x20   MaxAmmo=30\n\
+        \x20   First=1\n\
+        \x20   Last=2\n\
+        }\n";
+    assert_eq!(make_consts(&[CORE, gun]).1, Vec::<String>::new());
+    assert_eq!(
+        make_all_consts(&[CORE, gun]),
+        "class Gun extends Object;\n\
+        const SPEED = 5.0; // how fast\n\
+        const USE_FLASH = true;\n\
+        var int A, C;\n\
+        const MAX_AMMO = 30;\n\
+        const LAST = 2;\n\
+        const FIRST = 1;\n\
+        function F(Gun G)\n\
+        {\n\
+        \x20   local float X;\n\
+        \x20   X = SPEED * Self.SPEED + G.SPEED + MAX_AMMO + FIRST + LAST;\n\
+        \x20   if (USE_FLASH) X = 0;\n\
+        \x20   A = 1;\n\
+        \x20   C = 1;\n\
+        }\n\
+        defaultproperties\n\
+        {\n\
+        }\n"
+    );
+}
+
+#[test]
+fn a_const_fix_only_in_one_file() {
+    // Another class reads it: the fix, in one file, can't rename that.
+    let gun = "class Gun extends Object;\nvar int Ammo;\n\
+        defaultproperties\n{\n    Ammo=1\n}\n";
+    let user = "class User extends Object;\nfunction int F(Gun G) { return G.Ammo; }\n";
+    assert_eq!(make_consts(&[CORE, user, gun]).1, ["Ammo"]);
+    // A subclass reads it.
+    let child = "class Pistol extends Gun;\nfunction int F() { return Ammo; }\n";
+    assert_eq!(make_consts(&[CORE, child, gun]).1, ["Ammo"]);
+    // A comment on its `defaultproperties` line would be lost.
+    let commented = "class Gun extends Object;\nvar int Ammo;\n\
+        defaultproperties\n{\n    Ammo=1 // full\n}\n";
+    assert_eq!(make_consts(&[CORE, commented]).1, ["Ammo"]);
+    // A comment in a declaration of several names.
+    let several = "class Gun extends Object;\nvar int A, /* x */ Ammo;\n\
+        function F() { A = 1; }\n\
+        defaultproperties\n{\n    Ammo=1\n}\n";
+    assert_eq!(make_consts(&[CORE, several]).1, ["Ammo"]);
+    // The new name is a local's where it's used.
+    let taken = "class Gun extends Object;\nvar int MaxAmmo;\n\
+        function int F() { local int MAX_AMMO; return MaxAmmo; }\n\
+        defaultproperties\n{\n    MaxAmmo=1\n}\n";
+    assert_eq!(make_consts(&[CORE, taken]).1, ["MaxAmmo"]);
+}
+
+#[test]
+fn variables_nothing_sets() {
+    let gun = "class Gun extends Object;\n\
+        var int Count;\n\
+        var bool bReady;\n\
+        var string Label;\n\
+        var name Kind;\n\
+        var vector Offset;\n\
+        var int ReadElsewhere;\n\
+        var int Unused;\n\
+        function F()\n\
+        {\n\
+        \x20   if (bReady) Log(Count $ Label $ Kind $ Offset.X);\n\
+        }\n";
+    let user = "class User extends Object;\nfunction int F(Gun G) { return G.ReadElsewhere; }\n";
+    let found = consts(&[CORE, user, gun]);
+    let messages: Vec<&str> = found.iter().map(|(_, m)| m.as_str()).collect();
+    assert_eq!(
+        messages,
+        [
+            "`Count` is never set, so it's always `0`: it could be `const COUNT = 0;`, which \
+             takes no space in each object",
+            "`bReady` is never set, so it's always `false`: it could be `const READY = false;`, \
+             which takes no space in each object; code that tests it always goes the same way",
+            "`Label` is never set, so it's always `\"\"`: it could be `const LABEL = \"\";`, \
+             which takes no space in each object",
+            "`Kind` is never set, so it's always `'None'`: it could be `const KIND = 'None';`, \
+             which takes no space in each object",
+            "`Offset` is never set, so it's always `vect(0.0, 0.0, 0.0)`: it could be \
+             `const OFFSET = vect(0.0, 0.0, 0.0);`, which takes no space in each object",
+            "`ReadElsewhere` is never set, so it's always `0`: it could be \
+             `const READ_ELSEWHERE = 0;`, which takes no space in each object",
+        ]
+    );
+    // Another class reads `ReadElsewhere`, so it has no fix; nothing reads
+    // `Unused`, which is R021's.
+    assert_eq!(make_consts(&[CORE, user, gun]).1, ["ReadElsewhere"]);
+}
+
+#[test]
+fn making_a_const_of_a_variable_nothing_sets() {
+    // No `defaultproperties`, and the file ends on the declaration's line.
+    let gun = "class Gun extends Object;\n\
+        function int F() { return Count + Other; }\n\
+        var int Other, Count;";
+    assert_eq!(
+        make_all_consts(&[CORE, gun]),
+        "class Gun extends Object;\n\
+        function int F() { return COUNT + OTHER; }\n\
+        const OTHER = 0;\n\
+        const COUNT = 0;"
+    );
+}
+
+#[test]
+fn a_formatted_file_stays_formatted_after_the_fix() {
+    let core = "class Object;\n\
+        struct Vector { var float X, Y, Z; };\n\
+        struct Rotator { var int Pitch, Yaw, Roll; };\n";
+    let gun = "class Gun extends Object;\n\
+        var float Speed; // how fast\n\
+        var bool bUseFlash;\n\
+        var int A, MaxAmmo, C;\n\
+        var Vector Offset;\n\
+        var Rotator Aim;\n\
+        var int Count;\n\
+        function F()\n\
+        {\n\
+        \x20   local float X;\n\
+        \x20   X = Speed + MaxAmmo + Offset.X + Aim.Yaw + Count;\n\
+        \x20   if (bUseFlash) { X = 0; }\n\
+        \x20   A = 1;\n\
+        \x20   C = 1;\n\
+        }\n\
+        defaultproperties\n\
+        {\n\
+        \x20   Speed=5\n\
+        \x20   bUseFlash=true\n\
+        \x20   MaxAmmo=30\n\
+        \x20   Offset=(X=1,Y=-2,Z=3)\n\
+        \x20   Aim=(Yaw=100)\n\
+        }\n";
+    let options = usagi_core::format::FormatOptions::default();
+    let formatted = usagi_core::format::format_text(gun, &options).unwrap();
+    let fixed = make_all_consts(&[core, &formatted]);
+    assert!(
+        fixed.contains("const OFFSET = vect(1.0, -2.0, 3.0);"),
+        "{fixed}"
+    );
+    assert!(fixed.contains("const USE_FLASH = true;"), "{fixed}");
+    assert!(fixed.contains("const AIM = rot(0, 100, 0);"), "{fixed}");
+    assert_eq!(
+        usagi_core::format::format_text(&fixed, &options).unwrap(),
+        fixed
+    );
+}
