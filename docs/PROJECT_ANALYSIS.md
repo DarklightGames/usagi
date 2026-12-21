@@ -66,6 +66,19 @@ Done (steps 0 to 4, the graph of 6 and the first typing of 7, of [Order of work]
   `--descendants` and `--depth` to cut a readable part out of thousands of
   classes (see [CLI.md](CLI.md#usagi-graph-paths)).
 
+- P002 `could-be-const`, from the uses R021 looks at, with two more things
+  the table keeps (and keeps when it's trimmed): whether a use of a name it
+  declares is through `Default.` (`Reference::instance`, as
+  `UnresolvedUse::instance`), and the names in code that may change though
+  their use is a read (`SymbolTable::changes`): the `X` of `X.Y = ...`,
+  `X[0] = ...` and `X++` inside an expression, and of `X`, `X.Y` and `X[0]`
+  given to a call, with the call, which the project lint looks up to see if
+  that argument is `out`. Its fix renames the variable's uses in its own
+  file only, so it's offered only when no other class uses it; it checks the
+  new name as a rename does (`project_refs::check_rename`, which reads only
+  what a trimmed table keeps), not with `project_refs::uses`, which reads
+  what trimming drops.
+
 - Classes' defaults, worked out from source (`usagi_core::defaults`), and the
   lint that needed them: R019 `redundant-default-property`, opt-in, the first
   project lint with a fix. See [DEFAULTS.md](DEFAULTS.md). Its class source,

@@ -384,6 +384,43 @@ fn undeclared_names_are_reported_by_default() {
 }
 
 #[test]
+fn could_be_const_is_opt_in_and_fixed() {
+    let pawn = "class Pawn extends Object;\nvar int MaxArmor;\n\
+        function int F() { return MaxArmor; }\n\
+        defaultproperties\n{\n    MaxArmor=5\n}\n";
+    let dir = project(&[
+        ("Core/Classes/Object.uc", BASE),
+        ("Mod/Classes/Pawn.uc", pawn),
+    ]);
+    // Not by default, or by `ALL` or its category.
+    assert_eq!(concise(dir.path(), &[]), "");
+    assert_eq!(concise(dir.path(), &["--select", "ALL"]), "");
+    assert_eq!(concise(dir.path(), &["--select", "performance"]), "");
+    assert_eq!(
+        concise(dir.path(), &["--select", "P002"]),
+        "Mod/Classes/Pawn.uc:2:9: P002 `MaxArmor` is only set in `defaultproperties`, and \
+         never changed: it could be `const MAX_ARMOR = 5;`, which takes no space in each object\n"
+    );
+    // The fix may change what the code does, so only with `--unsafe-fixes`.
+    usagi(dir.path())
+        .args(["lint", "--select", "P002", "--fix"])
+        .output()
+        .unwrap();
+    let path = dir.path().join("Mod").join("Classes").join("Pawn.uc");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), pawn);
+    usagi(dir.path())
+        .args(["lint", "--select", "P002", "--fix", "--unsafe-fixes"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "class Pawn extends Object;\nconst MAX_ARMOR = 5;\n\
+         function int F() { return MAX_ARMOR; }\n\
+         defaultproperties\n{\n}\n"
+    );
+}
+
+#[test]
 fn undeclared_default_properties_are_opt_in() {
     let dir = project(&[
         ("Core/Classes/Object.uc", BASE),

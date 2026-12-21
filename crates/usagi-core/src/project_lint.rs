@@ -18,6 +18,7 @@ use crate::parser::ProgramError;
 use crate::project::Declaration;
 use crate::project::Name;
 use crate::project::{ClassId, Lookup, Parent, Project};
+use crate::project_refs::{Subject, Use, UseKind, Uses, check_rename};
 use crate::suppression::Suppressions;
 use crate::symbols::{
     Access, MemberOf, MemberUse, Namespace, Operand, ReferenceKind, ScopeId, ScopeKind, SymbolId,
@@ -25,6 +26,7 @@ use crate::symbols::{
 };
 use crate::typing::{self, Typed};
 use crate::{LineIndex, source};
+use convert_case::{Case, Casing};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 use usagi_runtime::import::Applied;
@@ -52,6 +54,9 @@ pub struct Context<'p> {
     /// The uses of variables and consts in the project, worked out when
     /// R021, R022 or R023 first needs them.
     value_uses: OnceLock<ValueUses>,
+    /// How the project changes its variables, worked out when P002 first
+    /// needs it.
+    changed_values: OnceLock<ChangedValues>,
     /// Whether the game's compiled packages declare a class of a name,
     /// when they were given: C022 checks calls only then, since a call may
     /// be a cast to such a class.
@@ -92,6 +97,7 @@ impl<'p> Context<'p> {
             defaults: Defaults::new(SourceClasses::new(project, library)),
             function_uses: OnceLock::new(),
             value_uses: OnceLock::new(),
+            changed_values: OnceLock::new(),
             compiled: None,
             objects: None,
             source_packages: OnceLock::new(),
@@ -110,6 +116,12 @@ impl<'p> Context<'p> {
     /// The uses of variables and consts in the project.
     fn value_uses(&self) -> &ValueUses {
         self.value_uses.get_or_init(|| ValueUses::of(self.project))
+    }
+
+    /// How the project changes its variables.
+    fn changed_values(&self) -> &ChangedValues {
+        self.changed_values
+            .get_or_init(|| ChangedValues::of(self.project))
     }
 
     /// The packages the project has source for, in lowercase.
@@ -197,6 +209,9 @@ fn checks(
     }
     if any(&[Lint::CouldBeStatic]) {
         could_be_static(project, class, &mut errors);
+    }
+    if any(&[Lint::CouldBeConst]) {
+        could_be_const(context, class, source, &mut errors);
     }
     if any(&[Lint::ActorReferenceInObject]) {
         actor_references_in_objects(project, class, &mut errors);
@@ -2254,4 +2269,442 @@ fn unused_consts(
             choices: Vec::new(),
         });
     }
+}
+
+/// How the project changes its variables, for P002: what's changed in code,
+/// what's read through `default.`, and what's set in `defaultproperties`
+/// other than the declaring class's.
+#[derive(Default)]
+struct ChangedValues {
+    /// The variables assigned or stepped in code, changed through a part of
+    /// them (`X.Y = ...`, `X[0] = ...`), or given to a call that may assign
+    /// them (an `out` argument, or a function that can't be found).
+    changed: HashSet<Declaration>,
+    /// The variables whose default is read: `Default.X`, `Obj.Default.X`,
+    /// `Class'Foo'.Default.X`.
+    default_read: HashSet<Declaration>,
+    /// The variables a subclass's `defaultproperties` sets.
+    defaulted_elsewhere: HashSet<Declaration>,
+    /// The variables used in code of a class other than their own, which
+    /// P002's fix, in one file, can't rename.
+    used_elsewhere: HashSet<Declaration>,
+    /// The names of such uses that may be of any variable of that name,
+    /// because what they're of isn't known (and of the properties a
+    /// `Begin Object` block sets, whose class isn't followed).
+    changed_names: HashSet<Name>,
+    default_read_names: HashSet<Name>,
+    defaulted_names: HashSet<Name>,
+    used_names: HashSet<Name>,
+}
+
+impl ChangedValues {
+    fn of(project: &Project) -> ChangedValues {
+        let mut values = ChangedValues::default();
+        for class in project.classes() {
+            let table = project.table(class);
+            // The names in code that may change through a part of them, or
+            // a call, by where they start.
+            let changes: HashSet<usize> = (table.changes().iter())
+                .filter(|change| match &change.call {
+                    None => true,
+                    Some(call) => !cannot_assign(
+                        project,
+                        class,
+                        call.scope,
+                        &(call.callee.clone(), call.index),
+                    ),
+                })
+                .map(|change| change.span.start)
+                .collect();
+            let mut add =
+                |used: Used, name: &str, kind: ReferenceKind, start: usize, default: bool| {
+                    let changed = kind == ReferenceKind::Write
+                        || (kind == ReferenceKind::Read && changes.contains(&start));
+                    let default_read = default && kind == ReferenceKind::Read;
+                    let (declared, names) = match used {
+                        Used::Declared(value) => (Some(value), None),
+                        // Unknown: any variable of that name may be meant.
+                        _ => (None, project.interned(name)),
+                    };
+                    let elsewhere = declared.is_none_or(|value| value.class != class);
+                    for (yes, set, set_names) in [
+                        (changed, &mut values.changed, &mut values.changed_names),
+                        (
+                            elsewhere,
+                            &mut values.used_elsewhere,
+                            &mut values.used_names,
+                        ),
+                        (
+                            default_read,
+                            &mut values.default_read,
+                            &mut values.default_read_names,
+                        ),
+                    ] {
+                        if yes {
+                            set.extend(declared);
+                            set_names.extend(names);
+                        }
+                    }
+                };
+            for reference in table.references() {
+                let value = Declaration {
+                    class,
+                    symbol: reference.symbol,
+                };
+                let start = reference.span.start;
+                add(
+                    Used::Declared(value),
+                    &reference.text,
+                    reference.kind,
+                    start,
+                    !reference.instance,
+                );
+            }
+            for name in table.unresolved_uses() {
+                let used = inherited(project, class, name.scope, &name.namespaces, &name.name);
+                let start = name.span.start;
+                add(used, name.name.as_str(), name.kind, start, !name.instance);
+            }
+            for member in table.member_uses() {
+                let used = member_used(project, class, member);
+                let default = matches!(member.of, MemberOf::Default(_));
+                add(
+                    used,
+                    member.name.as_str(),
+                    member.kind,
+                    member.span.start,
+                    default,
+                );
+            }
+            // A subclass's `defaultproperties` sets what a parent declares.
+            for name in table.unresolved_default_properties() {
+                match used(project.lookup(class, Namespace::Value, &name.name)) {
+                    Used::Declared(value) => {
+                        values.defaulted_elsewhere.insert(value);
+                    }
+                    _ => values
+                        .defaulted_names
+                        .extend(project.interned(name.name.as_str())),
+                }
+            }
+            // A subobject's, those of its class.
+            for name in table.object_defaults() {
+                values
+                    .defaulted_names
+                    .extend(project.interned(name.as_str()));
+            }
+        }
+        values
+    }
+}
+
+/// The modifiers of a variable that P002 leaves alone, besides
+/// [`USED_FROM_OUTSIDE`]: the engine sets a `travel` variable when the
+/// player moves to another level.
+const NEVER_CONST: &[VarModifier] = &[VarModifier::Travel];
+
+/// The text of a const whose value is `value`, of a variable of `type_`, as
+/// UCC reads a const's value: a single literal (`CompileConst`,
+/// `Editor/Src/UnScrCom.cpp`). A const has its literal's type, not the
+/// variable's, so a `float` is written with a `.`. It's written as the
+/// formatter writes it (`true`, `vect(1.0, 2.0, 3.0)`), so that formatting
+/// doesn't change a fixed file. `None` for a type a
+/// const can't have, a value that can't be written, or one longer than UCC
+/// keeps (1023 characters).
+fn const_literal(
+    project: &Project,
+    class: ClassId,
+    type_: &TypeRef,
+    value: &Value,
+) -> Option<String> {
+    // UCC reads a number's exponent only in `defaultproperties`, so no
+    // exponent: Rust writes a float in full. An `int` is a rotator's part.
+    let number = |value: &Value| -> Option<String> {
+        match value {
+            Value::Int(i) => Some(i.to_string()),
+            Value::Float(f) if f.is_finite() => {
+                let text = f.to_string();
+                Some(if text.contains('.') {
+                    text
+                } else {
+                    text + ".0"
+                })
+            }
+            _ => None,
+        }
+    };
+    let text = match (type_, value) {
+        (TypeRef::Pod(PodType::Bool), Value::Bool(b)) => {
+            if *b { "true" } else { "false" }.to_string()
+        }
+        (TypeRef::Pod(PodType::Byte), Value::Byte(b)) => b.to_string(),
+        (TypeRef::Pod(PodType::Int | PodType::Float), _) => number(value)?,
+        (TypeRef::Pod(PodType::Name), Value::Name(n)) if !n.contains('\'') => format!("'{n}'"),
+        (TypeRef::Pod(PodType::String), Value::Str(s)) => {
+            format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+        }
+        (TypeRef::Named(name), Value::Struct(slots)) => {
+            // `vect` and `rot` make struct literals, of `Object`'s structs
+            // (`GetToken`, `Editor/Src/UnScrCom.cpp`). So does `rng`, of a
+            // `Range`, but usagi's parser and compiler don't read it.
+            let literal = match name.as_str().to_ascii_lowercase().as_str() {
+                "vector" => "vect",
+                "rotator" => "rot",
+                _ => return None,
+            };
+            let declared = project.resolve_type(class, name).found();
+            if declared.is_none_or(|d| !project.name(d.class).eq_ignore_ascii_case("Object")) {
+                return None;
+            }
+            let parts = slots.iter().map(number).collect::<Option<Vec<_>>>()?;
+            format!("{literal}({})", parts.join(", "))
+        }
+        _ => return None,
+    };
+    (text.len() < 1024).then_some(text)
+}
+
+/// P002: a variable that only its own class's `defaultproperties` sets, or
+/// that code reads but nothing sets (so it's always zero), so that every
+/// object of the class (and of its subclasses) holds the same value, which
+/// a `const` would hold without taking space in each. One that nothing
+/// reads or sets is R021's.
+///
+/// Only variables of a class whose whole chain is in the project and that
+/// isn't native, and only those a const can stand for: not `var()` ones,
+/// which a level may set; not native, `config`, `localized`, `input`,
+/// `automated`, `deprecated` or `travel` ones, which the engine sets; not
+/// replicated ones; not arrays; and only of a type a literal can have
+/// (not an enum, an object or a class). Not one whose default is read
+/// (`Default.X`), which a const doesn't have. A use is looked up as R021's
+/// is, and where what it's of isn't known, any variable of that name is
+/// kept.
+fn could_be_const(
+    context: &Context,
+    class: ClassId,
+    source: Option<&str>,
+    errors: &mut Vec<ProgramError>,
+) {
+    let lint = Lint::CouldBeConst;
+    let project = context.project;
+    let table = project.table(class);
+    if !project.is_complete(class) || table.class().is_some_and(|c| c.is_native) {
+        return;
+    }
+    let mut defaults = None;
+    for (id, symbol) in table.iter() {
+        let SymbolKind::Variable {
+            type_,
+            array_size: None,
+            size_const: None,
+            modifiers,
+            category: None,
+        } = &symbol.kind
+        else {
+            continue;
+        };
+        if symbol.scope != ScopeId::CLASS
+            || (USED_FROM_OUTSIDE.iter().chain(NEVER_CONST)).any(|m| modifiers.contains(m))
+        {
+            continue;
+        }
+        // Whether its class's `defaultproperties` sets it, and its class's
+        // code reads it; it isn't replicated.
+        let (mut defaulted, mut read, mut replicated) = (false, false, false);
+        for reference in table.references_to(id) {
+            defaulted |= reference.kind == ReferenceKind::DefaultProperty;
+            read |= reference.kind == ReferenceKind::Read;
+            replicated |= reference.kind == ReferenceKind::Replication;
+        }
+        let variable = Declaration { class, symbol: id };
+        let name = project
+            .interned(symbol.name.as_str())
+            .expect("a declared name is interned");
+        let values = context.changed_values();
+        // Code of another class may read it.
+        read |= values.used_elsewhere.contains(&variable) || values.used_names.contains(&name);
+        if !(defaulted || read)
+            || replicated
+            || values.changed.contains(&variable)
+            || values.changed_names.contains(&name)
+            || values.default_read.contains(&variable)
+            || values.default_read_names.contains(&name)
+            || values.defaulted_elsewhere.contains(&variable)
+            || values.defaulted_names.contains(&name)
+        {
+            continue;
+        }
+        let defaults =
+            defaults.get_or_insert_with(|| context.defaults().of(&ClassRef::Source(class)));
+        let Some(literal) = (defaults.as_ref())
+            .and_then(|values| values.find(symbol.name.as_str(), 0))
+            .and_then(|value| const_literal(project, class, type_, value))
+        else {
+            continue;
+        };
+        let is_bool = matches!(type_, TypeRef::Pod(PodType::Bool));
+        let what = match defaulted {
+            true => "is only set in `defaultproperties`, and never changed".to_string(),
+            false => format!("is never set, so it's always `{literal}`"),
+        };
+        let always = match (is_bool, defaulted) {
+            (false, _) => String::new(),
+            (true, true) => {
+                format!("; it's always `{literal}`, so code that tests it always goes the same way")
+            }
+            (true, false) => "; code that tests it always goes the same way".to_string(),
+        };
+        let constant = const_name(symbol.name.as_str(), is_bool);
+        let fix = source.and_then(|source| {
+            let edits = const_edits(context, variable, &constant, &literal, source)?;
+            Some(Fix {
+                title: format!("Make `{}` the const `{constant}`", symbol.name.as_str()),
+                edits,
+                applicability: Applicability::Unsafe,
+            })
+        });
+        errors.push(ProgramError {
+            message: format!(
+                "`{}` {what}: it could be `const {constant} = {literal};`, which takes no \
+                 space in each object{always}",
+                symbol.name.as_str(),
+            ),
+            span: symbol.span,
+            severity: lint.severity(),
+            lint: Some(lint),
+            fix,
+            choices: Vec::new(),
+        });
+    }
+}
+
+/// The name of the const P002 makes of a variable: in SCREAMING_SNAKE_CASE,
+/// as N001 wants a const's, and without a `bool`'s `b` (`bUseFlash` is
+/// `USE_FLASH`).
+fn const_name(name: &str, is_bool: bool) -> String {
+    let name = match name.strip_prefix('b') {
+        Some(rest) if is_bool && rest.starts_with(|c: char| c.is_ascii_uppercase()) => rest,
+        _ => name,
+    };
+    name.to_case(Case::Constant)
+}
+
+/// P002's fix, in the text of `variable`'s class's file, `source`: the
+/// variable's declaration becomes `const NAME = literal;` (a declaration of
+/// several names loses this one, and the const goes on the next line), the
+/// `defaultproperties` lines that set it go, and the code that reads it
+/// reads `NAME`.
+///
+/// `None` if that can't be done in the one file, or without losing a
+/// comment: code of another class uses the variable (or a use of that name
+/// may be of it), a `defaultproperties` line that sets it has something
+/// else on it, or a declaration of several names has a comment in it. And
+/// `None` if the new name would be taken for something else, as a rename
+/// would refuse it (see [`check_rename`]).
+fn const_edits(
+    context: &Context,
+    variable: Declaration,
+    constant: &str,
+    literal: &str,
+    source: &str,
+) -> Option<Vec<Edit>> {
+    let project = context.project;
+    let class = variable.class;
+    let table = project.table(class);
+    let symbol = project.symbol(variable);
+    let name = project
+        .interned(symbol.name.as_str())
+        .expect("a declared name is interned");
+    let values = context.changed_values();
+    if values.used_elsewhere.contains(&variable) || values.used_names.contains(&name) {
+        return None;
+    }
+    // The code that reads it, as a name or a member (`Self.X`, `Other.X`).
+    let mut found = Vec::new();
+    for reference in table.references_to(variable.symbol) {
+        if reference.kind != ReferenceKind::DefaultProperty {
+            let span = reference.span.start..reference.span.end;
+            found.push(Use {
+                class,
+                span,
+                kind: UseKind::Reference,
+            });
+        }
+    }
+    for member in table.member_uses() {
+        if member_used(project, class, member) == Used::Declared(variable) {
+            let span = member.span.start..member.span.end;
+            found.push(Use {
+                class,
+                span,
+                kind: UseKind::Member,
+            });
+        }
+    }
+    let uses = Uses {
+        found,
+        uncertain: Vec::new(),
+    };
+    check_rename(project, Subject::Declaration(variable), constant, &uses).ok()?;
+    let mut edits: Vec<Edit> = (uses.found.into_iter())
+        .map(|used| Edit::replace(used.span, constant))
+        .collect();
+    // The `defaultproperties` lines that set it, if any do.
+    if let Some((block, _)) = table.default_properties() {
+        let parsed = context.defaults().source().default_properties(class);
+        for assignment in &parsed.assignments {
+            if assignment.name.eq_ignore_ascii_case(symbol.name.as_str()) {
+                let span = block + assignment.span.start..block + assignment.span.end;
+                edits.push(Edit::delete(line_deletion(source, span)?));
+            }
+        }
+    }
+    // The declaration.
+    let declaration = table
+        .declaration_span(variable.symbol)
+        .expect("a variable's declaration has a span");
+    let text = format!("const {constant} = {literal};");
+    let shared = table.iter().any(|(other, s)| {
+        other != variable.symbol
+            && matches!(s.kind, SymbolKind::Variable { .. })
+            && table
+                .declaration_span(other)
+                .is_some_and(|d| d.start == declaration.start)
+    });
+    if !shared {
+        edits.push(Edit::replace(declaration.start..declaration.end, text));
+        return Some(edits);
+    }
+    if !source::comment_ranges(&source[declaration.start..declaration.end]).is_empty() {
+        return None;
+    }
+    // `A, ` of `A, B`, or `, B`.
+    let after = &source[symbol.span.end..declaration.end];
+    let removed = match after.trim_start().strip_prefix(',') {
+        Some(rest) => symbol.span.start..declaration.end - rest.trim_start().len(),
+        None => {
+            let before = &source[declaration.start..symbol.span.start];
+            let comma = before
+                .rfind(',')
+                .expect("a name after the first follows a comma");
+            declaration.start + comma..symbol.span.end
+        }
+    };
+    edits.push(Edit::delete(removed));
+    // The const, on a line of its own after the declaration's, indented as
+    // it is.
+    let line_start = source[..declaration.start].rfind('\n').map_or(0, |i| i + 1);
+    let indent: String = (source[line_start..].chars())
+        .take_while(|c| *c == ' ' || *c == '\t')
+        .collect();
+    let edit = match source[declaration.end..].find('\n') {
+        Some(i) => {
+            let line_end = declaration.end + i + 1;
+            Edit::replace(line_end..line_end, format!("{indent}{text}\n"))
+        }
+        // The file ends on the declaration's line.
+        None => Edit::replace(source.len()..source.len(), format!("\n{indent}{text}")),
+    };
+    edits.push(edit);
+    Some(edits)
 }

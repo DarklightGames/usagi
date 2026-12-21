@@ -281,6 +281,37 @@ pub struct Reference {
     /// The scope it's in: a function's or a state's for a name in code, the
     /// class's elsewhere (`defaultproperties`, the replication block).
     pub scope: ScopeId,
+    /// Whether it's used on an object: false for `Default.X` (and
+    /// `Self.Default.X`) and `Static.F()`, which use the class's default
+    /// value or function.
+    pub instance: bool,
+}
+
+/// A name in code whose value may be changed through a part of it, or by a
+/// call, though its use is recorded as a read
+/// ([`ReferenceKind::Read`]): the `X` of `X.Y = ...`, `X[0] = ...` and
+/// `X++` inside an expression, or of `X`, `X.Y` and `X[0]` given to a call.
+/// Every name along the way counts: `A.B` in `A.B.C = 1`, as a struct's
+/// member is part of it (an object's isn't, but which it is isn't known
+/// here).
+#[derive(Debug, Clone)]
+pub struct Change {
+    /// The span of the name, as its use records it.
+    pub span: AstSpan,
+    /// The call it's given to, if that's how it may change: only if the
+    /// argument is `out`.
+    pub call: Option<ChangeByCall>,
+}
+
+/// A call a [`Change`]'s name is given to, as an argument.
+#[derive(Debug, Clone)]
+pub struct ChangeByCall {
+    /// The scope the call is in, to look the callee's name up in.
+    pub scope: ScopeId,
+    /// The function called (a name or a member, `Obj.F`).
+    pub callee: Operand,
+    /// Which argument, from 0.
+    pub index: usize,
 }
 
 /// What an expression is, as far as the file can tell, for finding its type
@@ -571,6 +602,9 @@ pub struct SymbolTable {
     unresolved_uses: Vec<UnresolvedUse>,
     /// The members used in code of anything but `Self`.
     member_uses: Vec<MemberUse>,
+    /// The names in code whose value may change through a part of them, or
+    /// by a call.
+    changes: Vec<Change>,
     /// The span of each function's and const's whole declaration (see
     /// [`SymbolTable::declaration_span`]).
     declaration_spans: HashMap<SymbolId, AstSpan>,
@@ -790,6 +824,7 @@ impl SymbolTable {
             unresolved_defaults: Vec::new(),
             unresolved_uses: Vec::new(),
             member_uses: Vec::new(),
+            changes: Vec::new(),
             declaration_spans: HashMap::new(),
             ignored_functions: Vec::new(),
             instance_uses: HashMap::new(),
@@ -925,6 +960,13 @@ impl SymbolTable {
     /// variables used.
     pub fn member_uses(&self) -> &[MemberUse] {
         &self.member_uses
+    }
+
+    /// The names in code whose value may change through a part of them, or
+    /// by a call they're given to, though their uses are recorded as reads;
+    /// in order.
+    pub fn changes(&self) -> &[Change] {
+        &self.changes
     }
 
     /// The span of `symbol`'s whole declaration: a function's, from its
@@ -1662,6 +1704,7 @@ impl Resolver<'_> {
                 text: name.string.clone(),
                 kind,
                 scope: self.scope,
+                instance,
             });
         } else if matches!(
             kind,
@@ -2271,6 +2314,7 @@ impl Resolver<'_> {
                 true
             }
             Expression::MemberAccess { operand, target } => {
+                self.changed(operand, None);
                 self.member(Via::Object, operand, target, ReferenceKind::Write);
                 true
             }
@@ -2278,10 +2322,45 @@ impl Resolver<'_> {
                 operand: Some(operand),
                 target,
             } => {
+                self.changed(operand, None);
                 self.member(Via::Default, operand, target, ReferenceKind::Write);
                 true
             }
             _ => false,
+        }
+    }
+
+    /// Records the names that changing `place` may change (see [`Change`]):
+    /// every name along the way to it (`X`, `Self.X`, `Default.X`,
+    /// `Obj.X`, and `Obj` too), through elements of arrays; nothing for an
+    /// expression that isn't a place, such as a call.
+    fn changed(&mut self, place: &AstNode<Expression>, call: Option<ChangeByCall>) {
+        let mut place = place;
+        loop {
+            let (span, next) = match &place.data {
+                Expression::Identifier(name) => (name.span, None),
+                Expression::MemberAccess { operand, target }
+                | Expression::DefaultAccess {
+                    operand: Some(operand),
+                    target,
+                } => (target.span, Some(operand).filter(|o| !is_self(o))),
+                Expression::DefaultAccess {
+                    operand: None,
+                    target,
+                } => (target.span, None),
+                Expression::ArrayAccess { operand, .. }
+                | Expression::ParentheticalExpression(operand) => {
+                    place = operand.as_ref();
+                    continue;
+                }
+                _ => return,
+            };
+            let call = call.clone();
+            self.table.changes.push(Change { span, call });
+            match next {
+                Some(next) => place = next.as_ref(),
+                None => return,
+            }
         }
     }
 
@@ -2427,6 +2506,7 @@ impl Resolver<'_> {
                 text: label.string.clone(),
                 kind: ReferenceKind::Name,
                 scope: self.scope,
+                instance: true,
             });
         }
     }
@@ -2468,6 +2548,12 @@ impl Resolver<'_> {
                     index,
                 });
             }
+            let call = ChangeByCall {
+                scope: self.scope,
+                callee: callee.clone(),
+                index,
+            };
+            self.changed(argument, Some(call));
             self.expression(argument);
         }
     }
@@ -2584,9 +2670,12 @@ impl Resolver<'_> {
                 );
                 self.expression(type_);
             }
-            Expression::MonadicPreExpression { operand, .. }
-            | Expression::MonadicPostExpression { operand, .. } => {
+            Expression::MonadicPreExpression { operand, verb }
+            | Expression::MonadicPostExpression { operand, verb } => {
                 self.operator_use(expression);
+                if matches!(verb, MonadicVerb::Increment | MonadicVerb::Decrement) {
+                    self.changed(operand, None);
+                }
                 self.expression(operand)
             }
             Expression::DyadicExpression { lhs, verb, rhs } => {
@@ -2612,6 +2701,9 @@ impl Resolver<'_> {
                 // Compound assignments (`X += 1`) read `X`, but only to
                 // update it, so they count as writes.
                 if !(verb.is_assignment() && self.write_target(lhs)) {
+                    if verb.is_assignment() {
+                        self.changed(lhs, None);
+                    }
                     self.expression(lhs);
                 }
                 self.expression(rhs);

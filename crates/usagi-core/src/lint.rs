@@ -131,6 +131,7 @@ macro_rules! lints {
                         | Lint::ImplicitNarrowing
                         | Lint::NonExhaustiveSwitch
                         | Lint::CouldBeStatic
+                        | Lint::CouldBeConst
                         | Lint::ActorReferenceInObject
                         | Lint::UnassignedObjectLocal
                         | Lint::UnassignedBoolCondition
@@ -284,6 +285,8 @@ lints! {
     // Performance
     ActorIteratorInPerFrameFunction = ("P001", "actor-iterator-in-per-frame-function", Performance, Warning, Never,
         "`foreach AllActors`/`DynamicActors` in a function called every frame, such as `Tick`."),
+    CouldBeConst = ("P002", "could-be-const", Performance, Warning, Sometimes,
+        "A variable that only its class's `defaultproperties` sets, or that nothing sets, which could be a `const` and take no space in each object. Opt-in."),
 
     // Redundancy
     EmptyStatement = ("R001", "empty-statement", Redundancy, Warning, Sometimes,
