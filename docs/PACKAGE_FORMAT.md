@@ -1418,9 +1418,12 @@ by their declarations (`Packages::properties`) and written with
 `write_properties`, and its native data is read by its type and written
 through `SaveHooks`. A function given to `merge` gives hooks to apply after
 that, each time the package is written, for a package that's reordered later
-(the compiler's). What can't be moved this way is refused before anything is
-changed: a class, an object with a state frame, a property declaration, data
-no type reads, and a tag whose value is bytes that may hold names or objects
+(the compiler's). An object's state frame (an actor's, in a map) is written
+first, by `StateFrame`, its objects changed as well; where it is in its
+function's code doesn't change, since the code doesn't. What can't be moved
+this way is refused before anything is changed: a class, a property
+declaration, data no type reads, and a tag whose value is bytes that may hold
+names or objects
 (`Value::Raw`, `Value::Array`), as is a package of another version, an object
 at a path that's taken (by anything but a group), or an import of the package
 merged into. The native data is read once at the merge, so writing it can't
@@ -1429,6 +1432,39 @@ textures, materials, sounds, sound groups, static and skeletal meshes,
 animations, models and Karma data), every object of the result is the same as
 the one it came from, with each name and object compared by what it is
 rather than its index.
+
+`PackageEditor::compose(like, picks)` makes a package from objects of other
+packages, as a merge of two versions of one package writes it
+(`usagi-merge`, see [MERGE.md](MERGE.md)): its summary is `like`'s (with a new
+GUID), its exports are the picks in their order, each written again as `merge`
+writes them, its imports are those the picks use (in their package's order),
+and its names those of every package picked from. A pick's references to
+objects of its own package become references to the pick of the same class and
+path, whichever package that's from, so objects of two versions refer to each
+other as they did in their own. Each level (`Engine.Level`) picked is made
+again: its actors are its own package's that are picked, in its order (its
+empty slots kept), then the picks that are actors of another package's level,
+in the order of the picks. A pick of an animation set (`Engine.MeshAnimation`)
+can name the sequences to make it of (`Pick::sequences`), from any package,
+each with its keys: the set is its own (its properties, version and
+skeleton) but for its sequences, whose names and notifies' objects become
+this package's. Before anything is made, it's refused if a package picked
+from is of another version, two picks have the same class and path, a pick
+can't be written this way, a level of a package picked from doesn't read, a
+sequence is of what isn't an animation set (or isn't there, or its set's
+skeleton isn't the pick's, by its bones' names, flags and parents), or a
+pick refers to an object of its own package that isn't picked (a pick made
+of sequences, to what its other data and those sequences' notifies refer
+to): the error lists the first ten such references and how many more there
+are. A level's
+actors aren't such references, and neither are the objects of a volatile
+property (`VOLATILE_PROPERTIES`, such as an actor's `Touching`), which are
+written as none.
+
+`Packages::references(package, export)` is what an object needs: the objects
+its data refers to (its state frame, tagged properties and native data, through
+the same types and `SaveHooks` that write them), each once, but those of its
+volatile properties.
 
 `PackageEditor::save` writes the file, compressed if its extension is `.uz2`:
 to a file beside it first (`<path>.usagi-tmp`), then moved over `path`, so a

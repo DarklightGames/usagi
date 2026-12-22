@@ -77,8 +77,8 @@ pub use class::{
     Struct, TextBuffer,
 };
 pub use crc::str_crc;
-pub use edit::set_package_flags;
-pub use editor::{Changes, PackageEditor, Reorder};
+pub use edit::{set_package_flags, set_package_flags_in};
+pub use editor::{Changes, PackageEditor, Pick, Reorder, Sequence};
 pub use error::{Error, Result};
 pub use flags::{ObjectFlags, PackageFlags};
 pub use geometry::{

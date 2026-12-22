@@ -433,7 +433,7 @@ fn imports(package: &Package) -> Vec<String> {
 /// What identifies an export in either package: its class's path and its
 /// path without the package's name (so packages of different names can be
 /// compared), lowercase.
-fn key(package: &Package, export: usize) -> (String, String) {
+pub(crate) fn key(package: &Package, export: usize) -> (String, String) {
     let path = package
         .path(ObjectRef::Export(export))
         .expect("an export")
@@ -650,6 +650,10 @@ enum Media {
     Sound(Sound, String),
     /// A sound group's package, or its sounds' references.
     SoundGroup(Option<String>, Option<Vec<String>>),
+    /// Any other type's data, as its type writes it with every name and
+    /// object as `0` and at offset 0, and the names (lowercase) and objects
+    /// (as references) it holds, in order.
+    Other(Vec<u8>, Vec<String>, Vec<String>),
 }
 
 impl Media {
@@ -739,7 +743,9 @@ impl<'a> Object<'a> {
                     .map(|(group, after)| (Media::sound_group(package, group), after)),
             )
         } else {
-            None
+            crate::editor::canonical_native(side.packages, package, export).map(
+                |(bytes, names, objects)| Ok((Media::Other(bytes, names, objects), data.len())),
+            )
         };
         match read {
             Some(Ok((media, after))) => native.read = Some((media, &data[after..])),
@@ -787,7 +793,7 @@ fn is_a(side: &Side, export: usize, class: &str) -> bool {
 /// Why a property of an export is volatile, if it is: its name (without a
 /// static array's index) is in [`VOLATILE_PROPERTIES`], declared by the
 /// export's class or a superclass.
-fn volatile_reason(side: &Side, export: usize, t3d_name: &str) -> Option<&'static str> {
+pub(crate) fn volatile_reason(side: &Side, export: usize, t3d_name: &str) -> Option<&'static str> {
     let name = t3d_name.split('(').next().expect("a name");
     VOLATILE_PROPERTIES
         .iter()

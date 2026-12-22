@@ -1722,7 +1722,9 @@ first. Strings in double quotes, and property comments, keep their case.
     These are listed, with why, in `crates/usagi-pkg/src/volatile.rs`; so far
     `M` of the texture modifiers `TexOscillator`, `TexPanner`,
     `VariableTexPanner`, `TexRotator` and `TexScaler`, and of their
-    subclasses, which their `GetMatrix` sets whenever it's used;
+    subclasses, which their `GetMatrix` sets whenever it's used, and an
+    actor's `Touching`, `PhysicsVolume` and `LastRenderTime`, which are set
+    again when a map is loaded to play;
   - its native data, the bytes after its properties: changed or not, with its
     sizes. Textures (`Engine.Texture` and its subclasses, as far as the
     classes can be found) are compared by their mipmaps' pixels and sizes,
@@ -1731,10 +1733,11 @@ first. Strings in double quotes, and property comments, keep their case.
     bytes: these hold the offset in the file where their data ends (see
     [PACKAGE_FORMAT.md](PACKAGE_FORMAT.md#absolute-offsets-inside-export-data)),
     or objects and names by their index, which change whenever the rest of
-    the package does. Other native data is compared as bytes, so data that
-    holds file offsets, or names and objects by their index (such as a static
-    or skeletal mesh's), can show as changed when only the rest of the
-    package did;
+    the package does. Other native data that usagi has a type for (a static
+    or skeletal mesh, a model, polygons, a level, ...) is compared as its type
+    writes it, with its names and objects compared by what they are rather
+    than their index, and its file offsets as if it were at the start of the
+    file. Native data no type reads is compared as bytes;
   - with `--all`, its index, where its data is, a size that changed only in
     how references are stored, and its volatile properties.
 
