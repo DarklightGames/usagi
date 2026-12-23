@@ -13,13 +13,17 @@
 //! - **Only the lints enabled** for the document run, so that a lint that
 //!   looks at the whole project (R020, R021) costs nothing unless selected.
 //! - **C022 checks calls** with the names of the classes in the game's
-//!   compiled packages, read once per game.
+//!   compiled packages, and S025 and C026 object references with their
+//!   objects. The packages are read again when they change
+//!   (`compiled.rs`), and then the main loop has every open document
+//!   linted again.
 
 use std::collections::{HashMap, HashSet};
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
-use crossbeam_channel::{Receiver, Sender};
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use lsp_server::{Message, RequestId, Response};
 use lsp_types::{InlayHint, InlayHintKind, InlayHintLabel, Uri};
 use usagi_core::operators::Precedences;
@@ -29,6 +33,7 @@ use usagi_core::symbols::SymbolTable;
 use usagi_core::{Lint, ProgramError};
 
 use crate::classes::{Index, modified, package_of};
+use crate::compiled::{Compiled, POLL};
 use crate::document::Document;
 use crate::edits::Edits;
 use crate::worker::Done;
@@ -124,7 +129,19 @@ pub fn spawn(
         .stack_size(usagi_core::STACK_SIZE)
         .spawn(move || {
             let mut projects = Projects::default();
-            while let Ok(ask) = asked.recv() {
+            let mut check = Instant::now() + POLL;
+            loop {
+                if Instant::now() >= check {
+                    if projects.compiled.poll() {
+                        let _ = done.send(Done::PackagesChanged);
+                    }
+                    check = Instant::now() + POLL;
+                }
+                let ask = match asked.recv_deadline(check) {
+                    Ok(ask) => ask,
+                    Err(RecvTimeoutError::Timeout) => continue,
+                    Err(RecvTimeoutError::Disconnected) => break,
+                };
                 // Of the runs waiting, only each document's latest counts.
                 let mut batch: Vec<Ask> = std::iter::once(ask).chain(asked.try_iter()).collect();
                 let mut seen = HashSet::new();
@@ -212,9 +229,8 @@ struct Indexed {
 pub struct Projects {
     /// By the source roots.
     indexed: HashMap<Vec<PathBuf>, Indexed>,
-    /// Each game's compiled packages, and the classes they declare, in
-    /// lowercase, by its folder; `None` if the game can't be found.
-    compiled: HashMap<PathBuf, Option<(usagi_pkg::Packages, HashSet<String>)>>,
+    /// Each game's compiled packages.
+    compiled: Compiled,
     /// The project of full tables a rename's check built, for the rename
     /// that follows it.
     renaming: Option<Renaming>,
@@ -559,49 +575,42 @@ fn answer_rename(
 
 impl Projects {
     fn problems(&mut self, request: &Request) -> Option<Vec<ProgramError>> {
-        let compiled = (self.compiled.entry(request.game_dir.clone()))
-            .or_insert_with(|| compiled_classes(&request.game_dir));
         let indexed = (self.indexed.entry(request.roots.clone()))
             .or_insert_with(|| Indexed::new(&request.roots));
         indexed.refresh(&request.roots, &request.precedences);
         let (project, class) = indexed.project_with(&request.path, request.table.clone())?;
-        let is_compiled = |name: &str| {
-            compiled
-                .as_ref()
-                .is_some_and(|(_, names)| names.contains(&name.to_lowercase()))
-        };
-        let objects = |class: &str, path: &str| {
-            compiled
-                .as_ref()
-                .and_then(|(packages, _)| packages.objects_named(class, path))
-        };
-        let library = usagi_runtime::NoLibrary;
-        let mut context = Context::new(project, &library);
-        if compiled.is_some() {
-            context = context.with_compiled(&is_compiled).with_objects(&objects);
-        }
         let enabled = |lint| request.lints.contains(&lint);
-        Some(project_lint::lint_selected(
-            &context,
-            class,
-            &request.text,
-            &enabled,
-        ))
+        let library = usagi_runtime::NoLibrary;
+        // Reading a package panics if it's malformed in a way nothing checks,
+        // or was replaced after its tables were read. The project is only
+        // read here, so it's as it was.
+        let lint = |compiled: Option<&(usagi_pkg::Packages, HashSet<String>)>| {
+            panic::catch_unwind(AssertUnwindSafe(|| {
+                let context = Context::new(project, &library);
+                let Some((packages, names)) = compiled else {
+                    return project_lint::lint_selected(&context, class, &request.text, &enabled);
+                };
+                let is_compiled = |name: &str| names.contains(&name.to_lowercase());
+                let objects = |class: &str, path: &str| packages.objects_named(class, path);
+                let context = context.with_compiled(&is_compiled).with_objects(&objects);
+                project_lint::lint_selected(&context, class, &request.text, &enabled)
+            }))
+            .ok()
+        };
+        let dir = &request.game_dir;
+        // Again with the packages as they are now, then without them.
+        lint(self.compiled.get(dir))
+            .or_else(|| {
+                self.compiled.reload(dir);
+                lint(self.compiled.get(dir))
+            })
+            .or_else(|| lint(None))
     }
 }
 
 /// The text of the file at `path`, as the parser reads it.
 fn read(path: &Path) -> Option<String> {
     Some(usagi_core::source::decode(&std::fs::read(path).ok()?))
-}
-
-/// The compiled packages of the game at `dir`, and the names of the
-/// classes they declare, if it's a game.
-fn compiled_classes(dir: &Path) -> Option<(usagi_pkg::Packages, HashSet<String>)> {
-    let game = usagi_runtime::Game::find(dir)?;
-    let packages = usagi_pkg::Packages::new(game.paths);
-    let names = usagi_runtime::class_names(&packages);
-    Some((packages, names))
 }
 
 impl Indexed {

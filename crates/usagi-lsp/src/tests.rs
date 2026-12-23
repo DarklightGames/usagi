@@ -2176,3 +2176,95 @@ fn the_outline_from_the_last_tree() {
     );
     assert_eq!(lines.len(), expected.len() - 2);
 }
+
+/// Waits for diagnostics of `uri` whose C022s and C026s are on the lines
+/// `expected`, skipping others: how often a document is linted again depends
+/// on when the packages are checked.
+fn wait_for(client: &mut Client, uri: &Uri, expected: &[(&str, u32)]) {
+    loop {
+        let published = client.diagnostics();
+        let found: Vec<_> = (published.diagnostics.iter())
+            .filter_map(|d| Some((code(d)?, d.range.start.line)))
+            .filter(|(code, _)| ["C022", "C026"].contains(code))
+            .collect();
+        if published.uri == *uri && found == expected {
+            return;
+        }
+    }
+}
+
+/// Gives a file a time `seconds` from now, as saving it again would.
+fn touch(path: &Path, seconds: u64) {
+    let time = std::time::SystemTime::now() + Duration::from_secs(seconds);
+    let file = std::fs::File::options().write(true).open(path).unwrap();
+    file.set_modified(time).unwrap();
+}
+
+#[test]
+fn open_documents_are_linted_again_when_a_package_changes() {
+    use crate::common::builder::Builder;
+    let game = crate::library::tests::game();
+    let system = game.path().join("System");
+    let my_tex = game.path().join("Textures").join("MyTex.utx");
+    let mine = game.path().join("Mine").join("Classes");
+    std::fs::create_dir_all(&mine).unwrap();
+    let text = "class Foo extends Object;\nvar Texture T;\ndefaultproperties\n{\n    T=Texture'MyTex.Moon'\n}\n";
+    std::fs::write(mine.join("Foo.uc"), text).unwrap();
+    let foo = uri(&mine.join("Foo.uc"));
+    let mut client = Client::start(None);
+    client.open(&foo, text);
+    wait_for(&mut client, &foo, &[("C026", 4)]);
+
+    // Nothing is edited from here on. The object is added, and removed.
+    crate::library::tests::textures(game.path(), &["Moon"]);
+    touch(&my_tex, 10);
+    wait_for(&mut client, &foo, &[]);
+    crate::library::tests::textures(game.path(), &[]);
+    touch(&my_tex, 20);
+    wait_for(&mut client, &foo, &[("C026", 4)]);
+
+    // A package that's new, with a class.
+    client.change(&foo, 2, range((4, 0), (4, 99)), "    T=Texture'New.Sun'");
+    wait_for(&mut client, &foo, &[("C026", 4)]);
+    let mut b = Builder::new();
+    let engine = b.package("Engine");
+    let texture = b.import("Core", "Class", engine, "Texture");
+    b.export(texture, 0, "Sun");
+    b.write(&game.path().join("Textures"), "New.utx");
+    // Its folder's time may be too coarse to differ; the next package's
+    // time isn't.
+    touch(&system.join("Core.u"), 30);
+    wait_for(&mut client, &foo, &[]);
+    client.shutdown();
+}
+
+#[test]
+fn the_project_lints_go_on_when_reading_a_package_fails() {
+    use crate::common::builder::Builder;
+    let game = crate::library::tests::game();
+    let mine = game.path().join("Mine").join("Classes");
+    std::fs::create_dir_all(&mine).unwrap();
+    // A path with no texture of the name reads no class's data.
+    let text = "class Foo extends Object;\nvar Texture T;\ndefaultproperties\n{\n    T=Texture'MyTex.Moon'\n}\n";
+    std::fs::write(mine.join("Foo.uc"), text).unwrap();
+    let foo = uri(&mine.join("Foo.uc"));
+    let mut client = Client::start(None);
+    client.open(&foo, text);
+    wait_for(&mut client, &foo, &[("C026", 4)]);
+
+    // `Engine.u` changes but keeps its time, so that only reading its data
+    // (`Texture`'s parent, to see that it isn't a `Sound`) finds out.
+    let system = game.path().join("System");
+    let engine = system.join("Engine.u");
+    let time = std::fs::metadata(&engine).unwrap().modified().unwrap();
+    let mut b = Builder::new();
+    b.class("Other", 0, 0, Vec::new());
+    b.write(&system, "Engine.u");
+    let file = std::fs::File::options().write(true).open(&engine).unwrap();
+    file.set_modified(time).unwrap();
+    client.change(&foo, 2, range((4, 0), (4, 99)), "\n    T=Sound'MyTex.Sky'");
+    wait_for(&mut client, &foo, &[("C026", 5)]);
+    client.change(&foo, 3, range((0, 0), (0, 0)), "\n");
+    wait_for(&mut client, &foo, &[("C026", 6)]);
+    client.shutdown();
+}

@@ -133,6 +133,7 @@ impl Server {
                     Ok(Done::Analysed(analysed)) => self.analysed(analysed),
                     Ok(Done::Classified(classified)) => self.classified(classified),
                     Ok(Done::Linted(linted)) => self.linted(linted),
+                    Ok(Done::PackagesChanged) => self.analyse_all(),
                     Err(_) => {}
                 },
                 recv(timer) -> _ => self.start_due(),
@@ -632,12 +633,18 @@ impl Server {
             DidChangeWatchedFiles::METHOD => {
                 // The client watches only configuration files.
                 let _ = self.jobs.send(Job::Reload);
-                let now = Instant::now();
-                for uri in self.documents.keys() {
-                    self.due.insert(uri.clone(), now);
-                }
+                self.analyse_all();
             }
             _ => {}
+        }
+    }
+
+    /// Has every open document parsed and linted again now, as something
+    /// besides its text changed.
+    fn analyse_all(&mut self) {
+        let now = Instant::now();
+        for uri in self.documents.keys() {
+            self.due.insert(uri.clone(), now);
         }
     }
 

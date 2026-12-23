@@ -84,6 +84,9 @@ pub enum Done {
     Analysed(Analysed),
     Classified(Classified),
     Linted(crate::project::Linted),
+    /// A game's packages changed: what the project lints said of open
+    /// documents may be out of date.
+    PackagesChanged,
 }
 
 /// What the names a document uses but doesn't declare are, by where each

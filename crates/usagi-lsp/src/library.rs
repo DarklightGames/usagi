@@ -12,12 +12,12 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::SystemTime;
 
 use usagi_pkg::{ObjectRef, Package, Packages, Scope, native_class, package_name};
 use usagi_runtime::game::Game;
 
 use crate::completion::Context;
+use crate::times::Times;
 
 /// The most items offered at once. With more, the list is incomplete, and
 /// the editor asks again as more is typed.
@@ -63,9 +63,8 @@ struct GameEntry {
     packages: Packages,
     /// Each package's file, by its name in lowercase.
     files: HashMap<String, PathBuf>,
-    /// The folders on the game's paths and the package files read, with
-    /// their modification times when they were first looked at.
-    watched: HashMap<PathBuf, Option<SystemTime>>,
+    /// The folders on the game's paths and the package files read.
+    watched: Times,
     /// The paths of each object's parent, in lowercase, by package name in
     /// lowercase: which exports are under which path.
     children: HashMap<String, Arc<HashMap<String, Vec<usize>>>>,
@@ -74,18 +73,12 @@ struct GameEntry {
     chains: HashMap<String, Arc<Vec<String>>>,
 }
 
-fn modified(path: &Path) -> Option<SystemTime> {
-    std::fs::metadata(path).and_then(|m| m.modified()).ok()
-}
-
 impl GameEntry {
     fn new(game: &Game) -> GameEntry {
+        let watched = Times::of_folders(&game.paths);
         let packages = Packages::new(game.paths.clone());
         let files = (packages.available().into_iter())
             .map(|path| (package_name(&path).to_lowercase(), path))
-            .collect();
-        let watched = (game.paths.iter())
-            .map(|p| (p.dir.clone(), modified(&p.dir)))
             .collect();
         GameEntry {
             packages,
@@ -94,12 +87,6 @@ impl GameEntry {
             children: HashMap::new(),
             chains: HashMap::new(),
         }
-    }
-
-    fn is_current(&self) -> bool {
-        self.watched
-            .iter()
-            .all(|(path, time)| modified(path) == *time)
     }
 
     fn package(&mut self, name: &str) -> Option<Arc<Package>> {
@@ -111,8 +98,7 @@ impl GameEntry {
     /// Watches the file of the package `name` from now on.
     fn watch(&mut self, name: &str) {
         if let Some(file) = self.files.get(&name.to_lowercase()) {
-            let time = modified(file);
-            self.watched.entry(file.clone()).or_insert(time);
+            self.watched.watch(file);
         }
     }
 
@@ -223,7 +209,7 @@ impl Library {
         if self
             .games
             .get(&key)
-            .is_some_and(|entry| !entry.is_current())
+            .is_some_and(|entry| !entry.watched.is_current())
         {
             self.games.remove(&key);
         }

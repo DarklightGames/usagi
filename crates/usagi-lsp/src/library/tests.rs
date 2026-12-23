@@ -48,7 +48,7 @@ pub(crate) fn game() -> TempDir {
 /// Writes `MyTex.utx`: textures `Walls.Brick`, `Walls.Stone`,
 /// `Walls.Cracked.Crack`, `Old.Brick` and `Sky`, `Boom` (a sound), `Rock` (a static mesh, a class the engine declares in
 /// C++ alone), `Knot` (a `Loop`), and `more` textures at the top.
-fn textures(root: &Path, more: &[&str]) {
+pub(crate) fn textures(root: &Path, more: &[&str]) {
     let mut b = Builder::new();
     let engine = b.package("Engine");
     let texture = b.import("Core", "Class", engine, "Texture");
