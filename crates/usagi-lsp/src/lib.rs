@@ -8,6 +8,7 @@
 
 mod analysis;
 mod classes;
+mod compiled;
 mod completion;
 mod document;
 mod edits;
@@ -20,6 +21,7 @@ mod project;
 mod semantic;
 mod server;
 mod signature;
+mod times;
 mod worker;
 
 use std::path::{Path, PathBuf};

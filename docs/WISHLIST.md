@@ -172,11 +172,9 @@ across the hierarchy. Things to settle first:
   `file:` URI. The same preview would suit hover on an object reference.
 * Finish the project lints in the editor (milestone 5,
   [LANGUAGE_SERVER.md](LANGUAGE_SERVER.md#milestones)):
-  * Read the game's packages again after a build. C022's class names
-    (`usagi_runtime::class_names`) are read once per game, so a class a
-    build adds is unknown until the server restarts.
-  * Lint the other open documents again when a class they use changes.
-    Only the edited document is linted now.
+  * Lint the other open documents again when the source of a class they
+    use changes. Only the edited document is linted now (all of them are
+    when a compiled package changes).
   * Use the unsaved text of open documents the project lints don't run on.
     The project has an open document's text once it has been linted (or
     asked for inlay hints or a rename), but a file outside the

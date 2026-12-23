@@ -521,19 +521,32 @@ the packages, reporting a reference that no object matches, or several do.
      (`project_lint::lint_selected`): C022 to C026 and S025 by default,
      the others when the configuration selects them.
    - **C022 checks calls** with the names of the classes in the game's
-     compiled packages (`usagi_runtime::class_names`, read once per game,
-     from `Settings::game_dir`), as `usagi lint` does; and **S025 and C026
+     compiled packages (`usagi_runtime::class_names`, from
+     `Settings::game_dir`), as `usagi lint` does; and **S025 and C026
      check object references** against the same packages
      (`Packages::objects_named`): several objects matching one, or none.
+   - **Packages that change** (`compiled.rs`). Every package file on the
+     game's paths, and their folders, are watched by modification time
+     alone: any change of it counts, as an edited package is often as long
+     as it was.
+     - Before each run, the packages are read again if one changed.
+     - The project thread also checks every 1.5 seconds, for any editor and
+       wherever the packages are, which a file watcher in the client
+       wouldn't cover. When a change is found, and the next check finds
+       nothing newer (the file isn't still being written), every open
+       document is linted again. So a reference to an object just added to
+       a package stops being an error a few seconds after it's saved.
+     - If reading a package panics (it was replaced after its tables were
+       read, or it's malformed), the packages are read again and the lints
+       run again; if that fails too, they run without the packages.
    - **Publishing.** A document's problems are published twice: its own
      after the parse, then with the project lints' once they've run. Until
      they have, the last run's stay, moved with the edits, so they don't
      flicker.
-   - **Not yet** (on the [wishlist](WISHLIST.md#language-server)): a
-     class's packages read again after a build (the class names are read
-     once), other documents linted again when a class they use changes,
-     and the unsaved text of open documents the project lints don't run on
-     (outside the configuration's `include`).
+   - **Not yet** (on the [wishlist](WISHLIST.md#language-server)):
+     other open documents linted again when the source of a class they use
+     changes, and the unsaved text of open documents the project lints
+     don't run on (outside the configuration's `include`).
    - **Inlay hints (built, `textDocument/inlayHint`):** each argument's
      name before it at a call (`Hit(Damage: 3, bFatal: true)`), from the
      function's declaration, found through the index as S023 finds it
