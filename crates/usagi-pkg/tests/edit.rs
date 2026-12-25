@@ -1,7 +1,7 @@
 mod common;
 
 use common::{SummaryBytes, uz2};
-use usagi_pkg::{Error, Package, PackageFlags, set_package_flags};
+use usagi_pkg::{Error, Package, PackageFlags, set_package_flags, set_package_flags_in};
 
 #[test]
 fn sets_the_flags_of_a_package() {
@@ -24,6 +24,22 @@ fn sets_the_flags_of_a_package() {
         Package::read(&path).unwrap().summary.package_flags,
         PackageFlags(0x25)
     );
+}
+
+#[test]
+fn sets_the_flags_of_a_package_in_memory() {
+    let before = SummaryBytes::default().bytes();
+    let mut after = before.clone();
+    set_package_flags_in(&mut after, PackageFlags(0x5)).unwrap();
+    assert_eq!(after[8..12], 5u32.to_le_bytes());
+    assert_eq!(after[..8], before[..8]);
+    assert_eq!(after[12..], before[12..]);
+    let mut text = b"not a package at all".to_vec();
+    assert!(matches!(
+        set_package_flags_in(&mut text, PackageFlags(1)),
+        Err(Error::NotAPackage { .. })
+    ));
+    assert_eq!(text, b"not a package at all");
 }
 
 #[test]

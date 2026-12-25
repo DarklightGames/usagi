@@ -1,0 +1,50 @@
+# How usagi-merge sorts the objects that differ into groups. Each group can
+# be taken from one side with one key, and its objects chosen one by one.
+#
+# Copy this file to `usagi-merge.toml` at the top of the repository (or pass
+# `--groups FILE`) to change the groups; `usagi-merge --print-groups` prints
+# it. Each `[[group]]` is a rule: the first rule whose conditions all hold
+# names an object's group, and an object no rule matches is in "Other".
+#
+# Conditions, each optional (a list holds if any of its globs matches; globs
+# ignore case and use `*`, `?` and `[...]`):
+#
+#   map            true: only in a map (a package with a level);
+#                  false: only in other packages
+#   class          the object's class, with its package: "Engine.Light"
+#   class-package  the package its class is in: "DH_*". "@project" stands
+#                  for the project's own packages: the `include` globs of
+#                  the nearest usagi.toml above the package that has them
+#   subclass-of    the class or one of its superclasses: "Engine.Actor"
+#   path           the object's path in the package: "Walls.*"
+#
+# `choice` is the choice a group starts with: "ours", "theirs" or "auto"
+# (the default, which takes the package's choice).
+#
+# A group's name may use {group} (the first part of the object's path, or
+# "(top)" for an object at the top of the package), {class} ("Engine.Light"),
+# {class-name} ("Light") and {class-package} ("Engine").
+
+# In a map: the editor's viewports, which move whenever someone looks
+# around. Ours, unless chosen otherwise.
+[[group]]
+name = "Editor views"
+choice = "ours"
+map = true
+class = ["Engine.Camera"]
+
+# The objects of the project's own classes...
+[[group]]
+name = "Game"
+map = true
+class-package = ["@project"]
+
+# ...and everything else: brushes, BSP, static meshes, lights, lighting,
+# paths, terrain, and the engine's and the base game's actors.
+[[group]]
+name = "Engine"
+map = true
+
+# Any other package (textures, meshes, sounds): by its groups.
+[[group]]
+name = "{group}"

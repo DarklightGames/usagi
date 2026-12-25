@@ -2313,6 +2313,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "usagi-merge"
+version = "0.8.2"
+dependencies = [
+ "clap",
+ "crossterm",
+ "flate2",
+ "globset",
+ "ratatui",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml",
+ "usagi-pkg",
+ "usagi-runtime",
+]
+
+[[package]]
 name = "usagi-pkg"
 version = "0.8.2"
 dependencies = [
