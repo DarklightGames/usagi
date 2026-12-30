@@ -140,6 +140,25 @@ It writes 3369's code, unless told to write another build's (`Target`, on
   `skip_loop` (`compile.rs`) does it once the loop is laid out, telling
   UCC's `Outer` contexts apart by a skip they're given meanwhile.
 
+Once the packages are compiled, `usagi build` records them in the game's
+cache (`.ucl` files), as `ucc make` does
+(`UCacheManager::CreatePackageEntry`, `Engine/Src/UnCacheManager.cpp`):
+`usagi_runtime::ucl` makes the records from the compiled packages. `ucc make`
+loads classes without their config or localization, so the records hold just
+what the packages do. What the source doesn't say:
+
+- A package is recorded in `CacheRecords.ucl` if a class in
+  `Engine.CacheManager`'s `DefaultContent` has a path that starts with its
+  name. 3369's source compares the file's name (`XGame.u`), but the UCCs
+  of Red Orchestra and of OldUnreal's UT2004 compare the package's, so
+  `XGame` and even `UTV` are recorded there.
+- Descriptions registered in `.int` files aren't used: only the game reads
+  them (`InitRegObjects`).
+
+The check: from the packages UCC compiled, the records of Darkest Hour (747),
+of six of Red Orchestra's packages (138) and of a test package with the
+corner cases (11) are UCC's byte for byte.
+
 ### 7. `#exec` commands
 
 A class's `#exec`, `#AlwaysExec` and `#ForceExec` lines are commands to

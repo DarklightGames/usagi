@@ -20,6 +20,8 @@ const NOISE_PREFIXES: &[&str] = &[
     "Vehicle exported successfully:",
     "Mutator exported successfully:",
     "Game exported successfully:",
+    "Crosshair exported successfully:",
+    "Announcer exported successfully:",
     "... deferring",
 ];
 

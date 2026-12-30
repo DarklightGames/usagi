@@ -376,3 +376,13 @@ fn enum_values_are_found_as_a_user_would_write_them() {
     assert_eq!(big.find("V299"), None);
     assert_eq!(big.find("V255"), Some(255));
 }
+
+#[test]
+fn only_a_struct_has_members() {
+    let value = Value::Struct(vec![Value::Int(1), Value::Bool(true)]);
+    assert_eq!(
+        value.members(),
+        Some(&[Value::Int(1), Value::Bool(true)][..])
+    );
+    assert_eq!(Value::Unknown.members(), None);
+}

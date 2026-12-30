@@ -15,8 +15,8 @@ use crate::{ClassSource, CompiledClasses, Defaults, MAX_CHAIN, Values};
 /// `CLASS_Localized`: the class has localized properties. A class inherits
 /// it (`CLASS_Inherit`).
 const CLASS_LOCALIZED: u32 = 0x0000_0020;
-/// `CLASS_NoCacheExport`.
-const CLASS_NO_CACHE_EXPORT: u32 = 0x0080_0000;
+/// `CLASS_NoCacheExport` (`cacheexempt`): the class has no cache record.
+pub(crate) const CLASS_NO_CACHE_EXPORT: u32 = 0x0080_0000;
 /// `RF_PerObjectLocalized`: the object is localized by its own name.
 const RF_PER_OBJECT_LOCALIZED: u32 = 0x0000_0100;
 /// `RF_NotForClient` and `RF_NotForServer`: DumpInt leaves the object out.
@@ -69,10 +69,7 @@ pub fn dump_int(
     instances: bool,
 ) -> Result<IntDump, String> {
     let packages = &**defaults.source().packages();
-    let mut classes = Classes {
-        packages,
-        flags: HashMap::new(),
-    };
+    let mut classes = Classes::new(packages);
     let exports = package.exports();
     let mut commandlets = Vec::new();
     let mut objects = Vec::new();
@@ -207,7 +204,7 @@ fn object_lines<'p>(
 }
 
 /// A class as UnrealScript refers to it.
-fn reference(scope: &Scope) -> String {
+pub(crate) fn reference(scope: &Scope) -> String {
     scope.package.reference(ObjectRef::Export(scope.export))
 }
 
@@ -226,15 +223,22 @@ fn is_commandlet(class: &Scope) -> bool {
 }
 
 /// Classes' own flags, each read once.
-struct Classes<'p> {
+pub(crate) struct Classes<'p> {
     packages: &'p Packages,
     flags: HashMap<(String, usize), u32>,
 }
 
-impl Classes<'_> {
+impl<'p> Classes<'p> {
+    pub(crate) fn new(packages: &'p Packages) -> Classes<'p> {
+        Classes {
+            packages,
+            flags: HashMap::new(),
+        }
+    }
+
     /// A class and its superclasses, nearest first, with each one's own
     /// flags.
-    fn chain(&mut self, class: &Scope) -> Result<Vec<(Scope, u32)>, String> {
+    pub(crate) fn chain(&mut self, class: &Scope) -> Result<Vec<(Scope, u32)>, String> {
         let mut chain = Vec::new();
         let mut current = class.clone();
         for _ in 0..MAX_CHAIN {

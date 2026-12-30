@@ -17,7 +17,8 @@ game's `Paths` from `usagi_runtime::Game`.
 
 Tests are in `tests/cli.rs`. The others build a game with `usagi-pkg`'s test
 builder: `code.rs` (`pkg obj --code`), `import_texture.rs`, `diff_outside.rs`
-(`pkg diff` of a copy outside the game), `object_references.rs` (S025 and
+(`pkg diff` of a copy outside the game), `ucl.rs` (a build's `.ucl` files and a
+mod's first configuration), `object_references.rs` (S025 and
 C026) and `precedences.rs` (grouping by the game's operators).
 
 ## `usagi build`
@@ -27,6 +28,7 @@ C026) and `precedences.rs` (grouping by the game's operators).
 | `mod.rs` | The steps, in order, for a mod or for the game itself, and the `build.locked` checks. |
 | `ucc.rs` | Running UCC, and its DumpInt with `--ucc-dumpint`. |
 | `localization.rs` | Exporting localization in-process (`usagi_runtime::dump_int`). |
+| `ucl.rs` | With usagi's compiler, recording the compiled packages in `.ucl` files (`usagi_runtime::ucl`). |
 | `diagnostic.rs` | UCC's errors rewritten as `path:line: error: message`, with local paths. |
 | `progress.rs` | Output: plain lines, or live progress bars on a terminal. |
 | `lock.rs` | An OS lock on `<root>/.usagi-build.lock`: one build at a time per game directory. |

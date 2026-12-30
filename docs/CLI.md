@@ -266,8 +266,10 @@ package's sources are in `<root>/<Package>/Classes`. A build is one of two
 kinds:
 
 - **A mod** (`--mod NAME` or `build.mod`): the mod is the folder
-  `<root>/<Mod>`. The INI is the mod's `System/<Mod>.ini`, which UCC makes
-  from the game's and the mod's `System/Default.ini`. Packages compiled
+  `<root>/<Mod>`. The INI is the mod's `System/<Mod>.ini`, which is made
+  from the game's and the mod's `System/Default.ini` if it doesn't exist
+  yet: by UCC, or with `--compiler=usagi`, by usagi in the same way (step
+  5). Packages compiled
   already in `<root>/System` are the game's, and are skipped. The compiled
   packages and localization files are moved to `<root>/<Mod>/System`.
 - **The game itself** (no mod, or `--no-mod`): the INI is `build.ini` in
@@ -296,7 +298,17 @@ A build does the following:
    `ServerPackages`, `Paths`, ...) are recomputed from the game's
    `System/Default.ini`. Every other setting in the file is kept. If the game
    has no `System/Default.ini`, `<Mod>.ini` is removed, and UCC makes a new
-   one. Without a mod, `--clean` rebuilds every package and exports
+   one (with `--compiler=usagi`, it's left as it is).
+
+   With `--compiler=usagi`, if `<Mod>.ini` or `<Mod>User.ini` is missing,
+   makes it as UCC does when it starts: from the game's own INI
+   (`System/<Product>.ini`, by the `Product` of `Default.ini`, e.g.
+   `RedOrchestra.ini`) or else its `Default.ini`, changed by the mod's
+   `Default.ini`; and from the game's `User.ini` or else its `DefUser.ini`,
+   changed by the mod's `DefUser.ini`. Without the game's `Default.ini`,
+   a missing `<Mod>.ini` is an error.
+
+   Without a mod, `--clean` rebuilds every package and exports
    localization.
 
    Otherwise, if the compiler (`--compiler`) or its target (`--target`)
@@ -318,6 +330,20 @@ A build does the following:
 9. Removes the out-of-date packages and runs UCC. UCC's progress messages
    are hidden unless `--verbose` is given; on a terminal, they drive the
    progress bars (see [Output](#output)).
+
+   Once the packages are compiled, their mutators, game types, weapons,
+   vehicles, crosshairs and announcers are recorded in `.ucl` files, which
+   the game lists them from. UCC does it itself (`ucc make`), and with
+   `--compiler=usagi`, usagi does the same: a package's records are in
+   `<Package>.ucl`, in the first folder of the INI's `CacheRecordPath` (the
+   mod's `System`, if the mod's `Default.ini` puts it first) or whichever of
+   its folders has the file already. A class's record replaces the one it had, and
+   the others in the file are kept, even those of classes that are gone. A
+   package that starts the path of a class the engine lists as the game's
+   own (`DefaultContent` of `Engine.CacheManager`), such as `XGame`, is
+   recorded in `CacheRecords.ucl` instead. A package with nothing to record
+   gets no file, and one that can't be recorded is a warning. Packages that
+   are up to date aren't recorded again; `--clean` records them all.
 10. With `--dumpint`, exports the localization (`.int` files) of the
     packages whose sources changed and compiled, once UCC is done, as
     [`pkg dumpint`](#usagi-pkg-dumpint-paths) does: in-process, `--jobs` at

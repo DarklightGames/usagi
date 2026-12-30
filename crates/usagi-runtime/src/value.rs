@@ -101,6 +101,15 @@ impl Value {
             Type::Map | Type::Unknown => Value::Unknown,
         }
     }
+
+    /// A struct's values, one for each slot of its layout; `None` for any
+    /// other value.
+    pub fn members(&self) -> Option<&[Value]> {
+        match self {
+            Value::Struct(members) => Some(members),
+            _ => None,
+        }
+    }
 }
 
 /// A zero for each slot of a layout.

@@ -41,16 +41,7 @@ impl ConfigFile {
         for line in text.split(['\r', '\n']) {
             if line.len() >= 2 && line.starts_with('[') && line.ends_with(']') {
                 let name = &line[1..line.len() - 1];
-                current = Some(match file.find(name) {
-                    Some(i) => i,
-                    None => {
-                        file.sections.push(Section {
-                            name: name.to_string(),
-                            pairs: Vec::new(),
-                        });
-                        file.sections.len() - 1
-                    }
-                });
+                current = Some(file.section_index(name));
             } else if let (Some(i), Some((key, value))) = (current, line.split_once('=')) {
                 let value = unquote(value.trim_end_matches(' '));
                 file.sections[i]
@@ -59,6 +50,39 @@ impl ConfigFile {
             }
         }
         file
+    }
+
+    /// Changes the file by the text of another, as `FConfigFile::Combine`
+    /// does to make a mod's configuration from the game's and the mod's
+    /// `Default.ini`: `+Key=Value` adds the value unless the key has it (in
+    /// any case), `-Key=Value` takes it out, and `Key=Value` replaces the
+    /// key's last value, or adds it.
+    pub fn combine(&mut self, text: &str) {
+        for section in ConfigFile::read(text).sections {
+            let i = self.section_index(&section.name);
+            let pairs = &mut self.sections[i].pairs;
+            for (key, value) in section.pairs {
+                let same = |(k, v): &(String, String), key: &str| {
+                    k.eq_ignore_ascii_case(key) && v.eq_ignore_ascii_case(&value)
+                };
+                if let Some(key) = key.strip_prefix('+') {
+                    if !pairs.iter().any(|pair| same(pair, key)) {
+                        pairs.push((key.to_string(), value));
+                    }
+                } else if let Some(key) = key.strip_prefix('-') {
+                    pairs.retain(|pair| !same(pair, key));
+                } else {
+                    // The last: the engine's map finds the one added last.
+                    match pairs
+                        .iter_mut()
+                        .rfind(|(k, _)| k.eq_ignore_ascii_case(&key))
+                    {
+                        Some((_, old)) => *old = value,
+                        None => pairs.push((key, value)),
+                    }
+                }
+            }
+        }
     }
 
     /// The section named `name` (in any case).
@@ -72,22 +96,25 @@ impl ConfigFile {
             .position(|section| section.name.eq_ignore_ascii_case(name))
     }
 
+    /// The section named `name` (in any case), added at the end if there's
+    /// none.
+    fn section_index(&mut self, name: &str) -> usize {
+        self.find(name).unwrap_or_else(|| {
+            self.sections.push(Section {
+                name: name.to_string(),
+                pairs: Vec::new(),
+            });
+            self.sections.len() - 1
+        })
+    }
+
     /// Sets a key's value, as `FConfigCacheIni::SetString` does: in the
     /// section named `section`, added at the end if there's none, the first
     /// value of `key` is replaced unless it's already `value` in some case,
     /// or `value` is added at the end. Whether the file changed (its
     /// `Dirty`).
     pub fn set_string(&mut self, section: &str, key: &str, value: &str) -> bool {
-        let i = match self.find(section) {
-            Some(i) => i,
-            None => {
-                self.sections.push(Section {
-                    name: section.to_string(),
-                    pairs: Vec::new(),
-                });
-                self.sections.len() - 1
-            }
-        };
+        let i = self.section_index(section);
         let pairs = &mut self.sections[i].pairs;
         match pairs.iter_mut().find(|(k, _)| k.eq_ignore_ascii_case(key)) {
             None => {

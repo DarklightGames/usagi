@@ -284,7 +284,7 @@ runtime doesn't model yet still pass through unchanged.
 - **`usagi-runtime`** holds the data model (layouts, values, defaults, text,
   localization), and now the packages' `ClassSource` (`CompiledClasses`,
   which owns the layout and enum caches that `Packages` used to hold),
-  `dump_int`, `ClassInfo` and `ClassIndex`. Sessions, config and JSON
+  `dump_int`, a package's cache records (`ucl`), `ClassInfo` and `ClassIndex`. Sessions, config and JSON
   (behind a `serde` feature, as `usagi-pkg` has) are to come here.
 - **`usagi-pkg` stays the package format**: reading packages, and later
   writing them. For the runtime it made public what it uses: a struct's own
