@@ -45,6 +45,10 @@ or isn't needed.
   (`--global-order`, `--global-names`, `--global-objects`): the exports'
   content is the same (see
   [COMPILER.md](COMPILER.md#trying-the-compiler-usagi-compile)).
+- **The case of names in `.ucl` files.** UCC writes a class's name in the
+  case it first met it in anywhere, in any package or `.uc` file's name;
+  usagi, as the package it compiled has it. The game finds classes in any
+  case. It can change the order of the lines too, which are sorted by case.
 
 ## Stricter than UCC
 

@@ -440,3 +440,20 @@ fn an_export_writes_nothing_if_nothing_changes() {
         [section("Menu", &[("Title", "\"Hi\"")])]
     );
 }
+
+/// As `FConfigFile::Combine` makes a mod's configuration.
+#[test]
+fn a_file_is_combined_with_anothers_changes() {
+    let mut file =
+        ConfigFile::read("[Core.System]\nPaths=a\nPaths=b\nPaths=B\n[Two]\nKey=1\nKey=2\n");
+    file.combine(
+        "Before=any section\n[core.system]\n-paths=B\n+Paths=\"A\"\n+Paths=c\n\
+         [Two]\nkey=3\nNew=4\n[Three]\n+Key=5\n",
+    );
+    assert_eq!(
+        file.write(),
+        "[Core.System]\r\nPaths=a\r\nPaths=c\r\n\r\n\
+         [Two]\r\nKey=1\r\nKey=3\r\nNew=4\r\n\r\n\
+         [Three]\r\nKey=5\r\n\r\n"
+    );
+}

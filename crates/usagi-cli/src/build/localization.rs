@@ -32,6 +32,31 @@ pub fn search_paths(sys_dir: &Path, ini: &Path, mod_sys_dir: Option<&Path>) -> V
         .collect()
 }
 
+/// A package's path and contents, or why it can't be read.
+type Read = Result<(PathBuf, Arc<Package>), String>;
+
+/// Reads the packages `names` from their `.u` files in `sys_dir`, with the
+/// packages they depend on found by `paths`.
+pub fn load(
+    sys_dir: &Path,
+    paths: Vec<SearchPath>,
+    names: &[&str],
+) -> (CompiledClasses, Vec<Read>) {
+    let packages = Arc::new(Packages::new(paths));
+    // Every package is added before any is used, as a later one may extend
+    // an earlier one's classes.
+    let read = names
+        .iter()
+        .map(|name| {
+            let path = find_ci(sys_dir, &format!("{}.u", name))
+                .ok_or_else(|| format!("{}.u isn't in {}", name, sys_dir.display()))?;
+            let package = Package::read(&path).map_err(|e| format!("{}: {}", path.display(), e))?;
+            Ok((path, packages.add(package)))
+        })
+        .collect();
+    (CompiledClasses::new(packages), read)
+}
+
 /// Exports each package's localization, from its `.u` in `sys_dir` to its
 /// `.int` there, `jobs` at once, ticking `ticker` for each. The packages
 /// they depend on are found by `paths`.
@@ -42,21 +67,9 @@ pub fn export(
     jobs: usize,
     ticker: &Ticker,
 ) -> Vec<DumpResult> {
-    let packages = Arc::new(Packages::new(paths));
-    // Every package is added before any is exported, as a later one may
-    // extend an earlier one's classes.
-    let read: Vec<Result<(PathBuf, Arc<Package>), String>> = names
-        .iter()
-        .map(|name| {
-            let path = find_ci(sys_dir, &format!("{}.u", name))
-                .ok_or_else(|| format!("{}.u isn't in {}", name, sys_dir.display()))?;
-            let package = Package::read(&path).map_err(|e| format!("{}: {}", path.display(), e))?;
-            Ok((path, packages.add(package)))
-        })
-        .collect();
-    let classes = CompiledClasses::new(packages);
+    let (classes, read) = load(sys_dir, paths, names);
     let defaults = Defaults::new(&classes);
-    let export = |(name, read): (&&str, &Result<(PathBuf, Arc<Package>), String>)| {
+    let export = |(name, read): (&&str, &Read)| {
         let outcome = read
             .as_ref()
             .map_err(String::clone)

@@ -5,8 +5,8 @@
 //! packages to `<root>/System`.
 //!
 //! - With a mod (`<root>/<Mod>`), the INI is the mod's `System/<Mod>.ini`
-//!   (made by UCC from the game's and the mod's `Default.ini`), the game's own
-//!   packages (compiled already in `<root>/System`) are skipped, and the
+//!   (made from the game's and the mod's `Default.ini`, by UCC or by usagi's
+//!   compiler, whichever builds first), the game's own packages (compiled already in `<root>/System`) are skipped, and the
 //!   compiled packages are moved to `<root>/<Mod>/System`.
 //! - Without one, the INI is one of the game's (`build.ini`), and the
 //!   compiled packages stay in `<root>/System`.
@@ -29,6 +29,7 @@ mod lock;
 mod manifest;
 mod progress;
 mod ucc;
+mod ucl;
 mod version;
 
 use std::fs;
@@ -44,6 +45,7 @@ use crate::output;
 use ini::{Ini, Op};
 use manifest::Manifest;
 use progress::Reporter;
+use usagi_runtime::localization::{ConfigFile, decode, encode};
 
 /// The file that records which packages are up to date, in the mod folder
 /// or the game directory.
@@ -447,6 +449,19 @@ fn build(
             }
             reporter.ucc_line(line)
         })?;
+        // As UCC does once it's done, even if a package failed.
+        let names: Vec<&str> = to_compile
+            .iter()
+            .map(|p| p.name.as_str())
+            .filter(|name| find_ci(&sys_dir, &format!("{}.u", name)).is_some())
+            .collect();
+        ucl::export(
+            &sys_dir,
+            &target.ini_path,
+            target.out_dir.as_deref(),
+            &names,
+            &mut |line| reporter.ucc_line(line),
+        );
         None
     };
     export_compiled(compiling.take());
@@ -726,9 +741,13 @@ fn mod_target(
     }
     if clean {
         manifest.packages.clear();
-        update_mod_config(&sys_dir, &mod_default, &config_path)?;
+        update_mod_config(&sys_dir, &mod_default, &config_path, options.compiler)?;
     } else {
         rebuild_for_compiler(&mut manifest, options);
+    }
+    if options.compiler == crate::cli::Compiler::Usagi {
+        // UCC makes its own.
+        make_mod_configs(&sys_dir, &mod_sys_dir, mod_name)?;
     }
 
     let config = config_path
@@ -845,16 +864,76 @@ fn find_game_ini(sys_dir: &Path) -> Result<PathBuf, String> {
     }
 }
 
+/// Makes the mod's `<Mod>.ini` and `<Mod>User.ini`, whichever are missing, as
+/// UCC does when it starts (`appInit`, `Core/Src/UnMisc.cpp`): the game's
+/// `<Game>.ini` and `User.ini`, or the `Default.ini` and `DefUser.ini` those
+/// are made from, changed by the mod's `Default.ini` and `DefUser.ini`.
+fn make_mod_configs(sys_dir: &Path, mod_sys_dir: &Path, mod_name: &str) -> Result<(), String> {
+    let read = |path: &Path| {
+        fs::read(path)
+            .map(|bytes| decode(&bytes))
+            .map_err(|e| format!("{}: {}", path.display(), e))
+    };
+    let make = |name: String, base: Option<PathBuf>, change: &str| {
+        let path = mod_sys_dir.join(&name);
+        let Some(base) = base.filter(|_| !path.is_file()) else {
+            return Ok(());
+        };
+        println!(
+            "Making {} from the game's {}",
+            name,
+            base.file_name().unwrap_or_default().to_string_lossy()
+        );
+        let mut config = ConfigFile::read(&read(&base)?);
+        if let Some(change) = find_ci(mod_sys_dir, change) {
+            config.combine(&read(&change)?);
+        }
+        fs::write(&path, encode(&config.write())).map_err(|e| format!("{}: {}", path.display(), e))
+    };
+    // The game's own INI is named in the engine (`UT2004.ini`), and is the
+    // `Product` of its `Default.ini`.
+    let default = find_ci(sys_dir, "Default.ini");
+    let game = default
+        .as_ref()
+        .and_then(|path| Ini::read(path).ok())
+        .and_then(|ini| ini.values("Engine.Engine", "Product", Op::Set).pop())
+        .and_then(|product| find_ci(sys_dir, &format!("{}.ini", product)));
+    let config = format!("{}.ini", mod_name);
+    if default.is_none() && !mod_sys_dir.join(&config).is_file() {
+        return Err(format!(
+            "{} can't be made: there's no Default.ini in {}",
+            config,
+            sys_dir.display()
+        ));
+    }
+    make(config, game.or(default), "Default.ini")?;
+    let user = find_ci(sys_dir, "User.ini").or_else(|| find_ci(sys_dir, "DefUser.ini"));
+    make(format!("{}User.ini", mod_name), user, "DefUser.ini")
+}
+
 /// Updates the arrays (`EditPackages`, `ServerPackages`, `Paths`, ...) that
 /// the mod's `Default.ini` changes in the mod's generated configuration,
 /// keeping every other setting. Without the game's `Default.ini` to start
-/// from, the configuration is removed instead, and UCC makes a new one.
-fn update_mod_config(sys_dir: &Path, mod_default: &Ini, config_path: &Path) -> Result<(), String> {
+/// from, the configuration is removed instead, and UCC makes a new one; with
+/// usagi's compiler, which couldn't, it's left as it is.
+fn update_mod_config(
+    sys_dir: &Path,
+    mod_default: &Ini,
+    config_path: &Path,
+    compiler: crate::cli::Compiler,
+) -> Result<(), String> {
     if !config_path.is_file() {
         return Ok(());
     }
     let error = |path: &Path, e: io::Error| format!("{}: {}", path.display(), e);
     let Some(base_path) = find_ci(sys_dir, "Default.ini") else {
+        if compiler == crate::cli::Compiler::Usagi {
+            println!(
+                "Not updating {} (the game's Default.ini is missing)",
+                config_path.display()
+            );
+            return Ok(());
+        }
         println!(
             "Removing {} (the game's Default.ini is missing, so it can't be updated)",
             config_path.display()
