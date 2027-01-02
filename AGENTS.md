@@ -22,6 +22,7 @@ writes package files.
 | `usagi-lsp` | The language server, run by `usagi lsp`. | `pkg`, `runtime`, `core`, `io`, `config` |
 | `usagi-cli` | The `usagi` binary. | all of the above |
 | `usagi-tui` | A terminal UI for browsing a game's packages and classes; not published. | `pkg`, `runtime`, `io` |
+| `usagi-merge` | Merging two versions of a package object by object, as a git mergetool, with a terminal UI; not published. | `pkg`, `runtime` |
 | `editors/vscode` | A VS Code extension that runs `usagi lsp`. | — |
 
 The engine's source (UT2004 build 3369) *may* be checked out next to this
@@ -58,6 +59,7 @@ same change as the code:
 | The compiler | `docs/COMPILER.md` |
 | The language server | `docs/LANGUAGE_SERVER.md` |
 | The TUI's panes and keys | `docs/TUI.md` |
+| `usagi-merge`: how it merges, its groups, keys, options and plan files | `docs/MERGE.md` |
 | A surprising UCC type rule found by a check | `docs/UCC_TYPE_QUIRKS.md` |
 | Where usagi's compiler differs from UCC (an extension, different output, stricter) | `docs/UCC_DIFFERENCES.md` |
 | The index of uses behind renaming | `docs/RENAME.md` |
@@ -120,6 +122,6 @@ it to the Visual Studio Marketplace. Before tagging, set to the tag's version:
 
 - `version` in the root `Cargo.toml` (the crates inherit it);
 - the `version` of every internal `usagi-*` dependency in the crates'
-  `Cargo.toml` files (dev-dependencies, and `usagi-tui`, which isn't
-  published, may leave it out);
+  `Cargo.toml` files (dev-dependencies, and `usagi-tui` and `usagi-merge`,
+  which aren't published, may leave it out);
 - `version` in `editors/vscode/package.json`.

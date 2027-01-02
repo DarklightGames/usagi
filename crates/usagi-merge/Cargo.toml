@@ -1,0 +1,34 @@
+[package]
+name = "usagi-merge"
+description = "Merging two versions of an Unreal Engine 2 package, object by object"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+readme = "../../README.md"
+keywords = ["unreal", "package", "merge", "git", "tui"]
+categories = ["game-development", "command-line-utilities"]
+repository.workspace = true
+publish = false
+
+[lib]
+name = "usagi_merge"
+path = "src/lib.rs"
+
+[[bin]]
+name = "usagi-merge"
+path = "src/main.rs"
+
+[dependencies]
+usagi-pkg = { path = "../usagi-pkg", version = "0.8.2" }
+usagi-runtime = { path = "../usagi-runtime", version = "0.8.2" }
+ratatui = "0.30.2"
+crossterm = "0.29.0"
+clap = { version = "4.6.10", features = ["derive"] }
+globset = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+
+[dev-dependencies]
+flate2 = "1"
+tempfile = "3.27.0"

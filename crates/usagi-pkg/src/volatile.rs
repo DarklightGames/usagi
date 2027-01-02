@@ -42,4 +42,10 @@ volatile_properties! {
     Engine.VariableTexPanner.M => "set from the time by GetMatrix whenever it's used",
     Engine.TexRotator.M => "set from the time by GetMatrix whenever it's used",
     Engine.TexScaler.M => "set from its scale and offset by GetMatrix whenever it's used",
+    // When a map is loaded to play, every actor's touching list is emptied,
+    // its physics volume set to the level's default and its last render
+    // time to 0 (`UGameEngine::LoadMap`, `Engine/Src/UnGame.cpp:2612`).
+    Engine.Actor.Touching => "emptied by LoadMap when the map is loaded to play",
+    Engine.Actor.PhysicsVolume => "set to the default physics volume by LoadMap",
+    Engine.Actor.LastRenderTime => "set to 0 by LoadMap",
 }

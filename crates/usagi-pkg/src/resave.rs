@@ -285,6 +285,8 @@ fn native_type(class: &str) -> Option<(&'static str, Native)> {
 pub(crate) struct Parts {
     /// Whether it has no data at all.
     pub(crate) empty: bool,
+    /// Its state frame, if it has one (`RF_HasStack`: an actor in a map).
+    pub(crate) frame: Option<StateFrame>,
     pub(crate) tags: Vec<Property>,
     pub(crate) native: Option<(Native, usize)>,
 }
@@ -296,15 +298,16 @@ impl Packages {
     ///
     /// [`Error::InvalidData`] if the data is malformed, and
     /// [`Error::Unwritable`] if it's what can't be moved to another package
-    /// this way: a class, an object with a state frame, a property
-    /// declaration, data after its tags that no type reads, or a tag whose
-    /// value is bytes that may hold names or objects.
+    /// this way: a class, a property declaration, data after its tags that
+    /// no type reads, or a tag whose value is bytes that may hold names or
+    /// objects.
     pub(crate) fn parts(&self, package: &Arc<Package>, export: usize) -> Result<Parts> {
         let what = || package.reference(ObjectRef::Export(export));
         let unwritable = |why: &str| Error::Unwritable(format!("{} {why}", what()));
         if package.export_data(export).is_empty() {
             return Ok(Parts {
                 empty: true,
+                frame: None,
                 tags: Vec::new(),
                 native: None,
             });
@@ -312,9 +315,7 @@ impl Packages {
         if package.exports()[export].class == ObjectRef::Null {
             return Err(unwritable("is a class"));
         }
-        if package.state_frame(export)?.0.is_some() {
-            return Err(unwritable("has a state frame"));
-        }
+        let (frame, _) = package.state_frame(export)?;
         let mut properties = self
             .properties(package, export)
             .expect("the state frame they start after was read above");
@@ -355,6 +356,7 @@ impl Packages {
         }
         Ok(Parts {
             empty: false,
+            frame,
             tags,
             native: native.map(|(_, write)| (write, end)),
         })

@@ -13,6 +13,11 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+mod compose;
+
+pub(crate) use compose::canonical_native;
+pub use compose::{Pick, Sequence};
+
 use crate::archive::{NameRef, SaveHooks, Saver};
 use crate::resave::Parts;
 use crate::tables::Tables;
@@ -1132,34 +1137,95 @@ impl MergeMap {
         licensee: u16,
         offset: usize,
     ) -> Vec<u8> {
-        if parts.empty {
-            return Vec::new();
-        }
         let hooks = Arc::new(Then {
             map: Arc::clone(self),
             then,
         });
-        let tags: Vec<crate::Property> = parts
-            .tags
-            .iter()
-            .map(|tag| crate::Property {
-                value: remap(&tag.value, hooks.as_ref()),
-                ..tag.clone()
-            })
-            .collect();
         let mut names = MergedNames { hooks: &hooks };
-        let mut data = write_properties(&tags, &mut names)
-            .expect("tags read from a package can be written, with its names");
-        if let Some((native, start)) = parts.native {
-            let mut ar = Saver::new(version, licensee)
-                .at(offset + data.len())
-                .hooked(Some(hooks.clone() as Arc<dyn SaveHooks>));
-            native(source, &mut ar, export, start)
-                .expect("native data read once already can be read again");
-            data.extend(ar.into_bytes());
-        }
-        data
+        let at = Placement {
+            version,
+            licensee,
+            offset,
+        };
+        write_parts(source, export, parts, hooks.clone(), &mut names, at)
     }
+}
+
+/// The versions of the package data is written for, and where it is in
+/// the file.
+#[derive(Clone, Copy)]
+pub(crate) struct Placement {
+    pub(crate) version: u16,
+    pub(crate) licensee: u16,
+    pub(crate) offset: usize,
+}
+
+/// The data of export `export` of `source`, read as `parts`, written with
+/// its objects and names changed by `hooks` (and its tags' names looked up
+/// in `names`), at `at`. `native`, if given, writes the native data in place
+/// of its type.
+pub(crate) fn write_parts(
+    source: &Package,
+    export: usize,
+    parts: &Parts,
+    hooks: Arc<dyn SaveHooks>,
+    names: &mut dyn Names,
+    at: Placement,
+) -> Vec<u8> {
+    write_parts_with(source, export, parts, hooks, names, at, None)
+}
+
+/// Writes native data at the end of [`write_parts_with`]'s saver.
+pub(crate) type WriteNative<'a> = &'a dyn Fn(&mut Saver);
+
+/// [`write_parts`], with the native data written by `native` if it's given.
+pub(crate) fn write_parts_with(
+    source: &Package,
+    export: usize,
+    parts: &Parts,
+    hooks: Arc<dyn SaveHooks>,
+    names: &mut dyn Names,
+    at: Placement,
+    native: Option<WriteNative>,
+) -> Vec<u8> {
+    if parts.empty {
+        return Vec::new();
+    }
+    let mut data = match &parts.frame {
+        Some(frame) => {
+            let mut ar = Saver::new(at.version, at.licensee)
+                .at(at.offset)
+                .hooked(Some(Arc::clone(&hooks)));
+            ar.put(frame.clone());
+            ar.into_bytes()
+        }
+        None => Vec::new(),
+    };
+    let tags: Vec<crate::Property> = parts
+        .tags
+        .iter()
+        .map(|tag| crate::Property {
+            value: remap(&tag.value, hooks.as_ref()),
+            ..tag.clone()
+        })
+        .collect();
+    data.extend(
+        write_properties(&tags, names)
+            .expect("tags read from a package can be written, with its names"),
+    );
+    if let Some((write, start)) = parts.native {
+        let mut ar = Saver::new(at.version, at.licensee).at(at.offset + data.len());
+        match native {
+            Some(native) => native(&mut ar),
+            None => {
+                ar = ar.hooked(Some(hooks));
+                write(source, &mut ar, export, start)
+                    .expect("native data read once already can be read again");
+            }
+        }
+        data.extend(ar.into_bytes());
+    }
+    data
 }
 
 /// A tag's value with its objects changed by `hooks` (its names are

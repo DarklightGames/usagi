@@ -25,7 +25,8 @@ read-only.
 | `src/archive.rs` | `Archive` and `Serialize`: native data read and written by one function per type, as the engine does (`Loader`, `Saver`), `FString`, `LazyArray`. |
 | `src/uz2.rs` | `.uz2` compression. |
 | `src/edit.rs` | Changing package files in place (`set_package_flags`). |
-| `src/editor.rs` | `PackageEditor`: adds names, imports and exports and writes the package again, or `snapshot`s it. |
+| `src/editor.rs` | `PackageEditor`: adds names, imports and exports and writes the package again, or `snapshot`s it; `merge`s another package into it. |
+| `src/editor/compose.rs` | `PackageEditor::compose`: a package made of objects of other packages (two versions of one, for usagi-merge), its levels' actors made again, and animation sets made of sequences from any of them; `Packages::references`: what an object needs. |
 | `src/resave.rs` | `Package::resave`: an export's data written again for another offset, through the types that read it. Never copies data it can't read with a type. |
 | `src/properties.rs` | Tagged properties (`Package::properties`), read by their declarations when found, and as T3D. |
 | `src/tagged.rs` | `write_properties`: tagged properties written as the engine writes them. |

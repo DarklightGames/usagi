@@ -289,6 +289,45 @@ fn merged_data_follows_the_hooks_after_it() {
     check(&package, &packages);
 }
 
+#[test]
+fn an_actor_s_state_frame_is_merged() {
+    let dir = TempDir::new().unwrap();
+    kinds(dir.path());
+    let packages = packages(dir.path());
+    let mut b = Builder::new();
+    let engine = b.package("Engine");
+    let actor = b.import("Core", "Class", engine, "Actor");
+    let tick = b.import("Core", "Function", actor, "Tick");
+    let thing = b.export(actor, 0, "Thing");
+    b.set_flags(thing, RF_HAS_STACK | 0x0007_0004);
+    let frame = usagi_pkg::StateFrame {
+        node: ObjectRef::from_raw(tick),
+        state_node: ObjectRef::from_raw(tick),
+        probe_mask: 3,
+        latent_action: 0,
+        offset: Some(-1),
+    };
+    let data = [b.saved(frame), vec![0]].concat();
+    b.set_data(thing, data);
+    let mut source = Package::from_bytes(&b.bytes()).unwrap();
+    source.name = "Things".into();
+    let mut editor = editor();
+    // Imports here first, so that the frame's refer to others.
+    editor
+        .import("Core", "Package", ObjectRef::Null, "Other")
+        .unwrap();
+    editor.merge(Arc::new(source), &packages, || None).unwrap();
+    let (package, _) = merged(&editor, dir.path());
+    let (frame, _) = package.state_frame(find(&package, "Thing")).unwrap();
+    let frame = frame.unwrap();
+    assert_eq!(
+        package.full_path(frame.node).as_deref(),
+        Some("Engine.Actor.Tick")
+    );
+    assert_eq!(frame.state_node, frame.node);
+    assert_eq!(frame.probe_mask, 3);
+}
+
 /// `Things` with `Bad`, an object whose data is `data`, of class
 /// `class_package.class`, with `flags`.
 fn with_bad(
@@ -339,12 +378,6 @@ fn what_cant_be_merged_is_refused_and_nothing_changes() {
                 Arc::new(package)
             },
             "is a class",
-        ),
-        (
-            with_bad("Engine", "Actor", RF_HAS_STACK | 0x0007_0004, |b| {
-                b.saved(usagi_pkg::StateFrame::default())
-            }),
-            "has a state frame",
         ),
         // Data that doesn't read: a state frame, a tag, a sound.
         (

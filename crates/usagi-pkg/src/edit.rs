@@ -26,9 +26,7 @@ pub fn set_package_flags(path: &Path, flags: PackageFlags) -> Result<()> {
     let bytes = std::fs::read(path)?;
     if is_uz2(path) {
         let mut package = uz2::decompress(&bytes)?;
-        Summary::read(&package)?;
-        package[PACKAGE_FLAGS_OFFSET..PACKAGE_FLAGS_OFFSET + 4]
-            .copy_from_slice(&flags.0.to_le_bytes());
+        set_package_flags_in(&mut package, flags)?;
         std::fs::write(path, uz2::compress(&package))?;
     } else {
         Summary::read(&bytes)?;
@@ -40,5 +38,13 @@ pub fn set_package_flags(path: &Path, flags: PackageFlags) -> Result<()> {
                     .and_then(|_| file.write_all(&flags.0.to_le_bytes()))
             })?;
     }
+    Ok(())
+}
+
+/// Sets the flags of a package in memory (not compressed). Only the flags
+/// change.
+pub fn set_package_flags_in(bytes: &mut [u8], flags: PackageFlags) -> Result<()> {
+    Summary::read(bytes)?;
+    bytes[PACKAGE_FLAGS_OFFSET..PACKAGE_FLAGS_OFFSET + 4].copy_from_slice(&flags.0.to_le_bytes());
     Ok(())
 }
